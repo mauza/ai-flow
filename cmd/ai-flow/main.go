@@ -234,6 +234,7 @@ func serverCmd(ctx context.Context, args []string) error {
 		slog.Info("notifications on", "ntfy", env.Notify.Ntfy.URL, "topic", env.Notify.Ntfy.Topic, "events", env.Notify.Events, "digest", strings.TrimSpace(digest))
 	}
 	qt := quota.New(cfg, st)
+	eng.SetUpstreamUnavailable(qt.Unavailable)
 	llmc := llm.New(cfg)
 	llmc.OnUsage = func(ctx context.Context, model string, in, out, cached int64) {
 		if err := st.RecordLLMUsage(context.WithoutCancel(ctx), model, in, out, cached, "control-plane"); err != nil {

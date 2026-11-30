@@ -108,6 +108,7 @@ type Engine struct {
 	refresher   func(ctx context.Context, namespace, app string) error
 	ledgerMu    sync.Mutex
 	northStar   func(ctx context.Context, project string) string
+	unavailable resolve.CheckUpstreamQuota
 	taskCreator func(ctx context.Context, t ChildTask) (taskID string, created bool, err error)
 
 	polls    map[string]time.Time            // run/seq → last poll of a waiting action
@@ -127,6 +128,12 @@ func New(cfg *config.Config, st *store.Store, l Launcher, h *hub.Hub, gh *github
 func (e *Engine) Tick(ctx context.Context) { e.tick(ctx) }
 
 func (e *Engine) SetHooks(h Hooks) { e.hooks = h }
+
+// SetUpstreamUnavailable wires live quota into new run admission.
+// Set it before serving run requests.
+func (e *Engine) SetUpstreamUnavailable(check resolve.CheckUpstreamQuota) {
+	e.unavailable = check
+}
 
 // SetNorthStar attaches a callback returning a project's product north star
 // (see internal/northstar), shown to every agent and llm step.
@@ -264,11 +271,12 @@ func (e *Engine) CreateRun(ctx context.Context, flowName string, version int, ta
 	if err != nil {
 		return nil, fmt.Errorf("flow %s: %w", flowName, err)
 	}
-	res, err := e.resolve(fv)
+	cfg := e.cfg.Current()
+	res, err := resolveVersion(fv, cfg)
 	if err != nil {
 		return nil, err
 	}
-	if issues := resolve.Validate(res, e.cfg.Current()); resolve.HasErrors(issues) {
+	if issues := resolve.Validate(res, cfg); resolve.HasErrors(issues) {
 		var msgs []string
 		for _, i := range issues {
 			if i.Severity == resolve.Error {
@@ -276,6 +284,9 @@ func (e *Engine) CreateRun(ctx context.Context, flowName string, version int, ta
 			}
 		}
 		return nil, fmt.Errorf("flow has errors: %s", strings.Join(msgs, "; "))
+	}
+	if issues, _ := resolve.AdmitModels(res, cfg, e.unavailable); len(issues) > 0 {
+		return nil, &QuotaHoldError{Issues: issues}
 	}
 	if taskID == "" {
 		taskID = fv.TaskID
@@ -285,7 +296,7 @@ func (e *Engine) CreateRun(ctx context.Context, flowName string, version int, ta
 		ID: id, FlowName: fv.Name, FlowVersion: fv.Version, TaskID: taskID, Project: res.Flow.Metadata.Project,
 		Status: store.RunQueued, Branch: "ai-flow/" + ids.Slug(fv.Name, 40) + "-" + strings.TrimPrefix(id, "r-")[:6], Base: res.Base,
 	}
-	r.Snapshot, err = e.snapshot(res)
+	r.Snapshot, err = snapshot(res, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -298,20 +309,66 @@ func (e *Engine) CreateRun(ctx context.Context, flowName string, version int, ta
 	return r, nil
 }
 
-func (e *Engine) resolve(fv *store.FlowVersion) (*resolve.Resolved, error) {
+// QuotaHoldError means the otherwise valid flow cannot currently start on
+// its resolved models or declared quota fallbacks.
+type QuotaHoldError struct {
+	Issues []resolve.Issue
+}
+
+func (err *QuotaHoldError) Error() string {
+	msgs := make([]string, 0, len(err.Issues))
+	for _, issue := range err.Issues {
+		msgs = append(msgs, issue.String())
+	}
+	return "quota hold: " + strings.Join(msgs, "; ")
+}
+
+func resolveVersion(fv *store.FlowVersion, cfg *config.Config) (*resolve.Resolved, error) {
 	f, err := flow.Parse([]byte(fv.YAML))
 	if err != nil {
 		return nil, rejection{err}
 	}
-	return resolve.Resolve(f, e.cfg.Current()), nil
+	return resolve.Resolve(f, cfg), nil
 }
 
 func (e *Engine) begin(ctx context.Context, r *store.Run) error {
-	res, err := e.Resolved(ctx, r)
+	snap, err := e.loadSnapshot(ctx, r)
 	if err != nil {
 		return err
 	}
-	if r.Resumes > 0 {
+	cfg := e.cfg.Current()
+	if err := snap.validate(cfg, r.ID); err != nil {
+		return err
+	}
+	res := snap.Resolved
+	var rebound []byte
+	if r.Resumes == 0 {
+		// Quota can change while the run waits for a slot. Only change the
+		// pinned bindings if every node can be admitted and the run starts.
+		issues, changed := resolve.AdmitModels(res, cfg, e.unavailable)
+		if len(issues) > 0 {
+			msg := (&QuotaHoldError{Issues: issues}).Error()
+			if r.Error != msg {
+				if err := e.store.UpdateRun(ctx, r.ID, map[string]any{"error": msg}); err != nil {
+					return err
+				}
+				e.publishRun(r)
+			}
+			return nil
+		}
+		if changed {
+			// Keep the pinned images and fingerprint version; only the set
+			// of model/harness dependencies can change during admission.
+			snap.Dependencies, err = executionDependencies(res, cfg, snap.Version)
+			if err != nil {
+				return err
+			}
+			rebound, err = json.Marshal(snap)
+			if err != nil {
+				return err
+			}
+		}
+	} else {
 		// A resume queued for a slot: its pending visit is where it goes on.
 		if v, err := e.store.LastVisit(ctx, r.ID); err == nil && v.Seq > r.ResumeSeq && v.Status == store.VisitPending {
 			if err := e.store.SetRunState(ctx, r, store.RunRunning, "", store.Now()); err != nil {
@@ -323,10 +380,13 @@ func (e *Engine) begin(ctx context.Context, r *store.Run) error {
 		}
 	}
 	stamp := store.Now()
-	if err := e.store.SetRunState(ctx, r, store.RunRunning, "", stamp); err != nil {
+	if err := e.store.StartRun(ctx, r, stamp, rebound); err != nil {
 		return err
 	}
-	r.Status, r.StartedAt = store.RunRunning, stamp
+	if rebound != nil {
+		r.Snapshot = rebound
+	}
+	r.Status, r.StartedAt, r.Error = store.RunRunning, stamp, ""
 	e.event(ctx, r, "", "started", "Run started")
 	if t := e.task(ctx, r); t != nil {
 		e.hub.Publish(hub.Event{Type: "task", ID: t.ID})
@@ -1295,14 +1355,15 @@ func (e *Engine) ResumeOn(ctx context.Context, runID string, version int, refres
 		if err != nil {
 			return nil, fmt.Errorf("%s v%d: %w", r.FlowName, version, err)
 		}
-		if res, err = e.resolve(fv); err != nil {
+		cfg := e.cfg.Current()
+		if res, err = resolveVersion(fv, cfg); err != nil {
 			return nil, fmt.Errorf("cannot resume on v%d: %w", version, err)
 		}
 		res.Base = r.Base // the run's branch was cut from it
 		if issues := resolve.Validate(res, e.cfg.Current()); resolve.HasErrors(issues) {
 			return nil, fmt.Errorf("cannot resume on v%d: %v", version, issues)
 		}
-		snap, err := e.snapshot(res)
+		snap, err := snapshot(res, cfg)
 		if err != nil {
 			return nil, err
 		}

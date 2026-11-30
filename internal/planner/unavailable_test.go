@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,6 +55,7 @@ func TestPlanRepairsUnavailableResolvedModels(t *testing.T) {
 	cfg.Catalog.Presets["codebase-audit"].Node.Model = "held"
 	cfg.Projects["sandbox"].Spec.Allow.Models = []string{"test", "held"}
 	calls := 0
+	var exhausted atomic.Bool
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Messages []llm.Message
@@ -65,7 +67,14 @@ func TestPlanRepairsUnavailableResolvedModels(t *testing.T) {
 		}
 		calls++
 		reply := start
-		if calls == 2 {
+		if calls == 1 {
+			if !strings.Contains(req.Messages[0].Content, "- `held`:") {
+				t.Error("precondition: selected model should still be in the initial menu")
+			}
+			// The first candidate has selected the preset's model, but quota
+			// runs out before the planner can validate the reply.
+			exhausted.Store(true)
+		} else if calls == 2 {
 			for _, want := range []string{"audit_audit", "held", "2026-11-30T12:00:00Z", "override"} {
 				if !strings.Contains(req.Messages[len(req.Messages)-1].Content, want) {
 					t.Errorf("repair prompt missing %q: %+v", want, req.Messages[len(req.Messages)-1])
@@ -80,7 +89,7 @@ func TestPlanRepairsUnavailableResolvedModels(t *testing.T) {
 	p := New(cfg, llm.New(cfg), nil)
 	req := Request{FlowName: "test", Project: "sandbox", Title: "Test"}
 	until := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
-	p.SetUpstreamUnavailable(func(up string) (time.Time, bool) { return until, up == "held" })
+	p.SetUpstreamUnavailable(func(up string) (time.Time, bool) { return until, up == "held" && exhausted.Load() })
 	res, err := p.Plan(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)

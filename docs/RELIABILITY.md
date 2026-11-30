@@ -44,7 +44,11 @@ skill's files. Descriptions, notes, planner hints (size, tool use, cost
 label), prices and `max_concurrency` can change while runs are active.
 Settings refuses an edit that would fail active runs, naming them, unless you
 confirm it. Current project/catalog authorization is checked when resolving
-pinned settings. Concurrency admission remains current.
+pinned settings. Concurrency admission remains current. When a new queued run
+gets a slot, the engine rechecks quota against its pinned models. If there is no
+usable declared fallback, the run stays queued with the hold reason and does not
+occupy a slot. If a fallback is selected, its bindings are persisted with the
+start; the saved flow and pinned runtime images are unchanged.
 
 Existing databases migrate automatically. Legacy runs adopt the current
 configuration once, recording a `snapshot_adopted` event; their original

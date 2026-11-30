@@ -206,37 +206,7 @@ func (p *Planner) validate(src string, generated bool) []resolve.Issue {
 	if !generated {
 		return resolve.Validate(resolved, cfg)
 	}
-	issues := resolve.ValidatePlanned(resolved, cfg)
-	if p.unavailable == nil {
-		return issues
-	}
-	for _, id := range resolved.Order {
-		n := resolved.Nodes[id]
-		if n.Type != flow.TypeAgent && n.Type != flow.TypeLLM {
-			continue
-		}
-		for i, name := range append([]string{n.LLM.Model}, n.LLM.Fallbacks...) {
-			model := cfg.Catalog.Models[name]
-			if model == nil {
-				continue
-			}
-			until, held := p.unavailable(model.Upstream)
-			if !held {
-				continue
-			}
-			field := "model"
-			hint := "override it with an available project model or choose a different preset or template"
-			if i > 0 {
-				field = "llm.fallbacks"
-				hint = "replace the fallback with an available project model or choose a different preset or template"
-			}
-			issues = append(issues, resolve.Issue{
-				Severity: resolve.Error, Node: id, Field: field,
-				Message: fmt.Sprintf("resolved model %q uses upstream %q, held until %s; %s", name, model.Upstream, until.UTC().Format(time.RFC3339), hint),
-			})
-		}
-	}
-	return issues
+	return append(resolve.ValidatePlanned(resolved, cfg), resolve.ModelQuotaIssues(resolved, cfg, p.unavailable)...)
 }
 
 // normalize parses the model's YAML, pins identity fields, and re-renders it

@@ -24,12 +24,12 @@ type executionSnapshot struct {
 	Dependencies string `json:"dependencies"`
 }
 
-func (e *Engine) snapshot(res *resolve.Resolved) ([]byte, error) {
+func snapshot(res *resolve.Resolved, cfg *config.Config) ([]byte, error) {
 	images := map[string]string{}
 	for _, n := range res.Nodes {
-		images[n.Runtime] = e.cfg.Current().Catalog.Runtimes[n.Runtime].Image
+		images[n.Runtime] = cfg.Catalog.Runtimes[n.Runtime].Image
 	}
-	deps, err := executionDependencies(res, e.cfg.Current(), snapshotVersion)
+	deps, err := executionDependencies(res, cfg, snapshotVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -172,13 +172,14 @@ func (e *Engine) loadSnapshot(ctx context.Context, r *store.Run) (*executionSnap
 				}
 				return nil, err
 			}
-			res, err := e.resolve(fv)
+			cfg := e.cfg.Current()
+			res, err := resolveVersion(fv, cfg)
 			if err != nil {
 				return nil, err
 			}
 			// The branch base was already pinned on the run even in version 0.
 			res.Base = r.Base
-			data, err = e.snapshot(res)
+			data, err = snapshot(res, cfg)
 			if err != nil {
 				return nil, err
 			}
@@ -210,20 +211,26 @@ func (e *Engine) Resolved(ctx context.Context, r *store.Run) (*resolve.Resolved,
 	if err != nil {
 		return nil, err
 	}
-	res := snap.Resolved
-	current := *res
-	current.Project = e.cfg.Current().Projects[res.Flow.Metadata.Project]
-	if issues := resolve.Validate(&current, e.cfg.Current()); resolve.HasErrors(issues) {
-		return nil, rejectf("pinned execution is not currently authorized/valid: %v", issues)
-	}
-	deps, err := executionDependencies(res, e.cfg.Current(), snap.Version)
-	if err != nil {
+	if err := snap.validate(e.cfg.Current(), r.ID); err != nil {
 		return nil, err
 	}
-	if deps != snap.Dependencies {
-		return nil, rejectf("execution configuration drift for run %s; create a new run with the intended settings", r.ID)
+	return snap.Resolved, nil
+}
+
+func (snap *executionSnapshot) validate(cfg *config.Config, runID string) error {
+	current := *snap.Resolved
+	current.Project = cfg.Projects[current.Flow.Metadata.Project]
+	if issues := resolve.Validate(&current, cfg); resolve.HasErrors(issues) {
+		return rejectf("pinned execution is not currently authorized/valid: %v", issues)
 	}
-	return res, nil
+	deps, err := executionDependencies(snap.Resolved, cfg, snap.Version)
+	if err != nil {
+		return err
+	}
+	if deps != snap.Dependencies {
+		return rejectf("execution configuration drift for run %s; create a new run with the intended settings", runID)
+	}
+	return nil
 }
 
 // PinnedResolved returns the resolved flow pinned in r's snapshot without
