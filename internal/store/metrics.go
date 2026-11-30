@@ -46,14 +46,34 @@ type RunMetrics struct {
 	Tokens             map[string][2]int64 // gross, uncached
 }
 
-// RunMetrics reads unpaginated lifecycle and spend aggregates from one SQLite snapshot.
-func (s *Store) RunMetrics(ctx context.Context) (RunMetrics, error) {
-	out := RunMetrics{Tokens: map[string][2]int64{}}
+// ReadSnapshot runs read-only queries on one SQLite transaction. The reader
+// is valid only during fn; use it instead of Store to avoid reacquiring the
+// single connection.
+func (s *Store) ReadSnapshot(ctx context.Context, fn func(*Reader) error) error {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return out, err
+		return err
 	}
 	defer tx.Rollback()
+	if err := fn(&Reader{q: tx}); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// RunMetrics reads unpaginated lifecycle and spend aggregates from one snapshot.
+func (s *Store) RunMetrics(ctx context.Context) (RunMetrics, error) {
+	var out RunMetrics
+	err := s.ReadSnapshot(ctx, func(reader *Reader) error {
+		var err error
+		out, err = reader.RunMetrics(ctx)
+		return err
+	})
+	return out, err
+}
+
+func (r *Reader) RunMetrics(ctx context.Context) (RunMetrics, error) {
+	out := RunMetrics{Tokens: map[string][2]int64{}}
 	for _, q := range []struct {
 		sql string
 		dst *[]RunMetric
@@ -61,7 +81,7 @@ func (s *Store) RunMetrics(ctx context.Context) (RunMetrics, error) {
 		{`SELECT project,outcome,cause,COUNT(*) FROM run_finishes GROUP BY project,outcome,cause ORDER BY project,outcome,cause`, &out.Finishes},
 		{`SELECT project,status,'',COUNT(*) FROM runs GROUP BY project,status ORDER BY project,status`, &out.Statuses},
 	} {
-		rows, err := tx.QueryContext(ctx, q.sql)
+		rows, err := r.q.QueryContext(ctx, q.sql)
 		if err != nil {
 			return out, err
 		}
@@ -78,7 +98,7 @@ func (s *Store) RunMetrics(ctx context.Context) (RunMetrics, error) {
 			return out, err
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT project,gross,uncached FROM project_run_tokens`)
+	rows, err := r.q.QueryContext(ctx, `SELECT project,gross,uncached FROM project_run_tokens`)
 	if err != nil {
 		return out, err
 	}

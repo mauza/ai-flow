@@ -34,19 +34,11 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) collectMetrics(ctx context.Context, b *bytes.Buffer) error {
 	cfg := s.app.Cfg.Current()
-	now := store.Now()
-	runs, err := s.app.Store.RunMetrics(ctx)
+	m, err := s.app.Metrics(ctx, cfg)
 	if err != nil {
 		return err
 	}
-	releases, err := s.app.ReleaseMetrics(ctx, cfg, now)
-	if err != nil {
-		return err
-	}
-	holds, err := s.app.ScheduleLimitAges(ctx, cfg, now)
-	if err != nil {
-		return err
-	}
+	runs, releases, holds := m.Runs, m.Releases, m.Holds
 	fmt.Fprintln(b, "# TYPE ai_flow_finished_runs_total counter")
 	for _, v := range runs.Finishes {
 		if cfg.Projects[v.Project] != nil {

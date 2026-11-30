@@ -122,14 +122,13 @@ func inactiveLimitHoldKeys(ctx context.Context, st *store.Store, cfg *config.Con
 	return del, nil
 }
 
-// ScheduleLimitAges is a local snapshot, not a scheduler tick. Scraping never
-// starts work, changes retry timing, or queries external providers.
-func (a *App) ScheduleLimitAges(ctx context.Context, cfg *config.Config, now int64) (map[string]map[string]float64, error) {
-	rows, err := a.Store.ListKV(ctx, limitHoldPrefix)
+// scheduleLimitAges reads local records without ticking the scheduler.
+func scheduleLimitAges(ctx context.Context, reader *store.Reader, cfg *config.Config, now int64) (map[string]map[string]float64, error) {
+	rows, err := reader.ListKV(ctx, limitHoldPrefix)
 	if err != nil {
 		return nil, err
 	}
-	paused, err := a.Store.ListKV(ctx, "schedule-paused/")
+	paused, err := reader.ListKV(ctx, "schedule-paused/")
 	if err != nil {
 		return nil, err
 	}

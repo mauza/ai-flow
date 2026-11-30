@@ -90,19 +90,19 @@ func sameReleaseSHA(a, b string) bool {
 	return a != "" && b != "" && (a == b || (len(a) >= 7 && len(b) >= 7 && (strings.HasPrefix(a, b) || strings.HasPrefix(b, a))))
 }
 
-func (a *App) collectReleaseEvidence(ctx context.Context, cfg *config.Config) (releaseEvidence, error) {
+func (a *App) collectReleaseEvidence(ctx context.Context, reader *store.Reader, cfg *config.Config) (releaseEvidence, error) {
 	e := releaseEvidence{merges: map[mergeKey]releaseMerge{}}
 	if a.Engine == nil {
 		return e, nil
 	}
 	// No UI pagination cap. The scan only reads local evidence, never providers.
 	for project := range cfg.Projects {
-		runs, err := a.Store.ListRuns(ctx, store.RunFilter{Project: project, Limit: -1})
+		runs, err := reader.ListRuns(ctx, store.RunFilter{Project: project, Limit: -1})
 		if err != nil {
 			return e, err
 		}
 		for _, r := range runs {
-			res, err := a.Engine.PinnedResolved(ctx, r)
+			res, err := engine.PinnedResolved(ctx, reader, cfg, r)
 			if errors.Is(err, store.ErrNotFound) {
 				continue
 			}
@@ -114,7 +114,7 @@ func (a *App) collectReleaseEvidence(ctx context.Context, cfg *config.Config) (r
 			if res.Project != nil && res.Project.Spec.Deploy != nil {
 				branch = res.Project.Spec.Deploy.Branch
 			}
-			vs, err := a.Store.Visits(ctx, r.ID)
+			vs, err := reader.Visits(ctx, r.ID)
 			if err != nil {
 				return e, err
 			}
@@ -207,7 +207,7 @@ func (a *App) collectReleaseEvidence(ctx context.Context, cfg *config.Config) (r
 					}
 					id := out.WorkflowID
 					if id == 0 {
-						raw, err := a.Store.GetKV(ctx, fmt.Sprintf("dispatch/%s/%d", r.ID, v.Seq))
+						raw, err := reader.GetKV(ctx, fmt.Sprintf("dispatch/%s/%d", r.ID, v.Seq))
 						if err != nil && !errors.Is(err, store.ErrNotFound) {
 							return e, err
 						}
@@ -265,14 +265,6 @@ func (a *App) collectReleaseEvidence(ctx context.Context, cfg *config.Config) (r
 		}
 	}
 	return e, nil
-}
-
-func (a *App) ReleaseMetrics(ctx context.Context, cfg *config.Config, now int64) (map[string]ReleaseMetrics, error) {
-	e, err := a.collectReleaseEvidence(ctx, cfg)
-	if err != nil {
-		return nil, err
-	}
-	return e.aggregate(cfg, now), nil
 }
 
 func (e releaseEvidence) aggregate(cfg *config.Config, now int64) map[string]ReleaseMetrics {

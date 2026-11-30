@@ -231,13 +231,18 @@ func (e *Engine) Resolved(ctx context.Context, r *store.Run) (*resolve.Resolved,
 // prompt-version tracking inspect historical runs even after presets or
 // settings have been edited.
 func (e *Engine) PinnedResolved(ctx context.Context, r *store.Run) (*resolve.Resolved, error) {
+	return PinnedResolved(ctx, &e.store.Reader, e.cfg.Current(), r)
+}
+
+// PinnedResolved uses the supplied reader and config to resolve legacy runs.
+func PinnedResolved(ctx context.Context, reader *store.Reader, cfg *config.Config, r *store.Run) (*resolve.Resolved, error) {
 	if len(r.Snapshot) > 0 {
 		var snap executionSnapshot
 		if err := json.Unmarshal(r.Snapshot, &snap); err == nil && snap.Resolved != nil && len(snap.Resolved.Nodes) > 0 {
 			return snap.Resolved, nil
 		}
 	}
-	fv, err := e.store.GetFlow(ctx, r.FlowName, r.FlowVersion)
+	fv, err := reader.GetFlow(ctx, r.FlowName, r.FlowVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -245,5 +250,5 @@ func (e *Engine) PinnedResolved(ctx context.Context, r *store.Run) (*resolve.Res
 	if err != nil {
 		return nil, err
 	}
-	return resolve.Resolve(f, e.cfg.Current()), nil
+	return resolve.Resolve(f, cfg), nil
 }

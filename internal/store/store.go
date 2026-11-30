@@ -16,7 +16,16 @@ import (
 var ErrNotFound = errors.New("not found")
 
 type Store struct {
+	Reader
 	db *sql.DB
+}
+
+// Reader exposes the queries shared by the store and a read snapshot.
+type Reader struct {
+	q interface {
+		QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+		QueryRowContext(context.Context, string, ...any) *sql.Row
+	}
 }
 
 const schema = `
@@ -166,7 +175,7 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("seed run metrics: %w", err)
 	}
 
-	return &Store{db: db}, nil
+	return &Store{Reader: Reader{q: db}, db: db}, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -307,11 +316,11 @@ func scanFlow(row interface{ Scan(...any) error }) (*FlowVersion, error) {
 }
 
 // GetFlow returns a version; version 0 means latest.
-func (s *Store) GetFlow(ctx context.Context, name string, version int) (*FlowVersion, error) {
+func (r *Reader) GetFlow(ctx context.Context, name string, version int) (*FlowVersion, error) {
 	if version == 0 {
-		return scanFlow(s.db.QueryRowContext(ctx, `SELECT `+flowCols+` FROM flow_versions WHERE name = ? ORDER BY version DESC LIMIT 1`, name))
+		return scanFlow(r.q.QueryRowContext(ctx, `SELECT `+flowCols+` FROM flow_versions WHERE name = ? ORDER BY version DESC LIMIT 1`, name))
 	}
-	return scanFlow(s.db.QueryRowContext(ctx, `SELECT `+flowCols+` FROM flow_versions WHERE name = ? AND version = ?`, name, version))
+	return scanFlow(r.q.QueryRowContext(ctx, `SELECT `+flowCols+` FROM flow_versions WHERE name = ? AND version = ?`, name, version))
 }
 
 func (s *Store) FlowVersions(ctx context.Context, name string) ([]*FlowVersion, error) {
@@ -445,7 +454,7 @@ type RunFilter struct {
 	FinishedFrom, FinishedTo int64
 }
 
-func (s *Store) ListRuns(ctx context.Context, f RunFilter) ([]*Run, error) {
+func (r *Reader) ListRuns(ctx context.Context, f RunFilter) ([]*Run, error) {
 	var where []string
 	var args []any
 	if len(f.Statuses) > 0 {
@@ -478,7 +487,7 @@ func (s *Store) ListRuns(ctx context.Context, f RunFilter) ([]*Run, error) {
 		f.Limit = 200
 	}
 	q += fmt.Sprintf(" ORDER BY created_at DESC, rowid DESC LIMIT %d OFFSET %d", f.Limit, f.Offset)
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	rows, err := r.q.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -600,8 +609,8 @@ func (s *Store) GetVisit(ctx context.Context, runID string, seq int) (*Visit, er
 	return scanVisit(s.db.QueryRowContext(ctx, `SELECT `+visitCols+` FROM visits WHERE run_id = ? AND seq = ?`, runID, seq))
 }
 
-func (s *Store) Visits(ctx context.Context, runID string) ([]*Visit, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+visitCols+` FROM visits WHERE run_id = ? ORDER BY seq`, runID)
+func (r *Reader) Visits(ctx context.Context, runID string) ([]*Visit, error) {
+	rows, err := r.q.QueryContext(ctx, `SELECT `+visitCols+` FROM visits WHERE run_id = ? ORDER BY seq`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -855,9 +864,9 @@ func (s *Store) Chat(ctx context.Context, flowName string) ([]*ChatMessage, erro
 
 // ---- kv ----
 
-func (s *Store) GetKV(ctx context.Context, key string) (string, error) {
+func (r *Reader) GetKV(ctx context.Context, key string) (string, error) {
 	var v string
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM kv WHERE key = ?`, key).Scan(&v)
+	err := r.q.QueryRowContext(ctx, `SELECT value FROM kv WHERE key = ?`, key).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -870,8 +879,8 @@ func (s *Store) SetKV(ctx context.Context, key, value string) error {
 }
 
 // ListKV returns every key with the prefix and its value.
-func (s *Store) ListKV(ctx context.Context, prefix string) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM kv WHERE substr(key, 1, ?) = ?`, len(prefix), prefix)
+func (r *Reader) ListKV(ctx context.Context, prefix string) (map[string]string, error) {
+	rows, err := r.q.QueryContext(ctx, `SELECT key, value FROM kv WHERE substr(key, 1, ?) = ?`, len(prefix), prefix)
 	if err != nil {
 		return nil, err
 	}
