@@ -49,7 +49,12 @@ import (
 	"github.com/mauza/ai-flow/web"
 )
 
-var version = "dev"
+// Set by -ldflags (see the Makefile); empty when unknown.
+var (
+	version   = "dev"
+	commit    string
+	buildTime string
+)
 
 type multiFlag []string
 
