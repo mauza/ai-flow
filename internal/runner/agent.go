@@ -89,22 +89,28 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 	}); err != nil {
 		return &protocol.Result{Error: err.Error()}
 	}
-	s.system = agentSystemPrompt(b, h.finishTool())
-	if err := os.WriteFile(s.sysPath, []byte(s.system), 0o644); err != nil {
+	setup := func(h harness) ([]string, error) {
+		s.system = agentSystemPrompt(s.b, h.finishTool())
+		if err := os.WriteFile(s.sysPath, []byte(s.system), 0o644); err != nil {
+			return nil, err
+		}
+		extra, err := h.setup(s)
+		if err != nil {
+			return nil, fmt.Errorf("%s setup: %w", name, err)
+		}
+		env := append(cleanEnv(b.SecretEnv...),
+			"HOME="+s.home,
+			"NO_COLOR=1",
+			"AI_FLOW_BUNDLE="+s.bundlePath,
+			"AI_FLOW_RESULT="+s.resultPath,
+			"AI_FLOW_GRANT="+b.Grant,
+		)
+		return append(env, extra...), nil
+	}
+	env, err := setup(h)
+	if err != nil {
 		return &protocol.Result{Error: err.Error()}
 	}
-	extra, err := h.setup(s)
-	if err != nil {
-		return &protocol.Result{Error: fmt.Sprintf("%s setup: %v", name, err)}
-	}
-	env := append(cleanEnv(b.SecretEnv...),
-		"HOME="+s.home,
-		"NO_COLOR=1",
-		"AI_FLOW_BUNDLE="+s.bundlePath,
-		"AI_FLOW_RESULT="+s.resultPath,
-		"AI_FLOW_GRANT="+b.Grant,
-	)
-	env = append(env, extra...)
 
 	transcript := &transcriptCapture{}
 	finishUploads := r.startTranscriptUploads(transcript, transcriptUploadInterval)
@@ -126,8 +132,33 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 			break
 		}
 		if name == "antigravity" {
+			previousModel := s.model().Name
 			if r.directLimit(ctx, shim, runErr, limitTries, &limitWaited) {
-				attempt-- // the limit policy said to run it again
+				model := shim.currentModelInfo()
+				if model.Name == previousModel {
+					attempt-- // retry the same harness invocation
+					continue
+				}
+				// A model switch starts a fresh harness conversation in the same
+				// checkout. The shim keeps the visit's accumulated budget.
+				fallbackBundle, fallbackLLM := *b, *b.LLM
+				fallbackLLM.Models = []protocol.ModelInfo{model}
+				fallbackBundle.LLM = &fallbackLLM
+				if model.UpstreamType != "antigravity" {
+					name, h = "pi", Harnesses["pi"]
+					fallbackBundle.Agent = b.FallbackAgent
+				}
+				s.b = &fallbackBundle
+				message := fmt.Sprintf("Switched from %s to %s (%s) after a model limit", previousModel, model.Name, name)
+				line, _ := json.Marshal(map[string]string{"type": "model_fallback", "message": message})
+				transcript.record(line)
+				r.progress(message)
+				r.setLastStop("")
+				env, err = setup(h)
+				if err != nil {
+					return &protocol.Result{Error: err.Error()}
+				}
+				attempt, prompt, finish = -1, b.Prompt, h.finishTool()
 			} else if stop() != nil {
 				break
 			}
@@ -198,8 +229,8 @@ func (r *Runner) reportDirectUsage(in, out, cached int64) {
 		return
 	}
 	model := ""
-	if r.b.LLM != nil && len(r.b.LLM.Models) > 0 {
-		model = r.b.LLM.Models[0].Name
+	if r.shim != nil {
+		model = r.shim.CurrentModel()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

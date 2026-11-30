@@ -339,6 +339,13 @@ func (b *Broker) buildBundle(ctx context.Context, runID string, seq int) (*proto
 		if res.Project != nil {
 			bundle.Agent.ProjectInstructions = res.Project.Spec.Agent.Instructions
 		}
+		if n.UsesPiFallback(b.cfg.Current()) {
+			pi := b.cfg.Current().Catalog.Harnesses["pi"]
+			bundle.FallbackAgent = &protocol.AgentSetup{
+				Instructions: pi.Instructions, Settings: pi.Settings,
+				ProjectInstructions: bundle.Agent.ProjectInstructions,
+			}
+		}
 		bundle.Skills = map[string]protocol.SkillDir{}
 		for _, s := range n.Skills {
 			if sk := b.cfg.Current().Catalog.Skills[s]; sk != nil {

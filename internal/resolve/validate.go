@@ -480,6 +480,13 @@ func (v *validator) checkModelNode(n *Node) {
 		if _, ok := cat.Harnesses[n.Harness]; !ok {
 			v.errf(id, "harness", "unknown harness %q", n.Harness)
 		}
+		if n.UsesPiFallback(v.cfg) {
+			if _, ok := cat.Harnesses["pi"]; !ok {
+				v.errf(id, "llm.fallbacks", "Antigravity fallback to a proxied model requires the pi harness")
+			}
+		}
+		proxied := n.Harness != "antigravity"
+		primary := cat.Models[n.LLM.Model]
 		for i, name := range models {
 			m := cat.Models[name]
 			if m == nil {
@@ -490,11 +497,17 @@ func (v *validator) checkModelNode(n *Node) {
 				field = "llm.fallbacks"
 			}
 			isAgy := v.cfg.Env.LLM.Upstreams[m.Upstream].IsAntigravity()
-			if isAgy && n.Harness != "antigravity" {
+			switch {
+			case i == 0 && proxied && isAgy:
 				v.errf(id, field, "model %q uses an antigravity upstream and requires harness \"antigravity\" (got %q)", name, n.Harness)
-			} else if !isAgy && n.Harness == "antigravity" {
+			case i == 0 && !proxied && !isAgy:
 				v.errf(id, field, "harness \"antigravity\" requires a model on an antigravity upstream (%q uses %q)", name, m.Upstream)
+			case i > 0 && proxied && isAgy:
+				v.errf(id, field, "cannot fall back from a proxied agent model to antigravity model %q", name)
+			case i > 0 && isAgy && primary != nil && m.Upstream != primary.Upstream:
+				v.errf(id, field, "antigravity fallback model %q must use the primary model's upstream", name)
 			}
+			proxied = proxied || !isAgy
 		}
 		for _, s := range n.Skills {
 			if _, ok := cat.Skills[s]; !ok {

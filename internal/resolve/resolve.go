@@ -32,6 +32,19 @@ type Node struct {
 	flow.Node
 }
 
+// UsesPiFallback reports whether an Antigravity agent can hand off to Pi.
+func (n *Node) UsesPiFallback(cfg *config.Config) bool {
+	if n.Type != flow.TypeAgent || n.Harness != "antigravity" || n.LLM == nil {
+		return false
+	}
+	for _, name := range n.LLM.Fallbacks {
+		if m := cfg.Catalog.Models[name]; m != nil && !cfg.Env.LLM.Upstreams[m.Upstream].IsAntigravity() {
+			return true
+		}
+	}
+	return false
+}
+
 // Resolve applies templates, presets and defaults. It never fails; problems surface in Validate.
 func Resolve(f *flow.Flow, cfg *config.Config) *Resolved {
 	f, templateIssues := expandTemplates(f, cfg)

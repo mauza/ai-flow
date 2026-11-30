@@ -143,3 +143,42 @@ func TestAgentAntigravityUnrelatedFailureIsNotALimit(t *testing.T) {
 		t.Fatalf("got %+v, reports %v", res, *reports)
 	}
 }
+
+func TestAgentAntigravityQuotaFallsBackToPi(t *testing.T) {
+	r, reports, runs := agyLimitRunner(t, agyQuotaStderr, map[string]*flow.OnLimit{
+		flow.LimitQuotaExhausted: {Action: flow.ActFallback},
+	})
+	r.b.LLM.Models = append(r.b.LLM.Models, protocol.ModelInfo{Name: "home-sol"})
+	pi := filepath.Join(t.TempDir(), "fake-pi")
+	writeFile(t, pi, `#!/bin/sh
+case " $* " in
+	*" --model home-sol "*) ;;
+	*) exit 4 ;;
+esac
+echo '{"outcome":"done","summary":"fallback completed"}' > "$AI_FLOW_RESULT"
+`)
+	if err := os.Chmod(pi, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AI_FLOW_PI", pi)
+	var transcript string
+	broker := r.http.Transport
+	r.http.Transport = runtimeTransport(func(req *http.Request) (*http.Response, error) {
+		if strings.HasPrefix(req.URL.Path, "/v1/transcript") && req.Header.Get(protocol.TranscriptFinalHeader) == "true" {
+			raw, err := io.ReadAll(req.Body)
+			if err != nil {
+				return nil, err
+			}
+			transcript = string(raw)
+			return runtimeResponse(), nil
+		}
+		return broker.RoundTrip(req)
+	})
+	res := r.runAgent(context.Background())
+	if res.Error != "" || res.Outcome != "done" || runs() != 1 || len(*reports) != 1 {
+		t.Fatalf("want one quota report and a successful fallback, got %+v; agy starts: %d, quota reports: %d", res, runs(), len(*reports))
+	}
+	if !strings.Contains(transcript, `"type":"model_fallback"`) || !strings.Contains(transcript, "gemini-flash to home-sol (pi)") {
+		t.Fatalf("visit transcript did not record the switch: %q", transcript)
+	}
+}
