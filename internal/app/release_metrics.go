@@ -33,11 +33,11 @@ type rollbackKey struct {
 	Id            int64
 }
 type releaseMerge struct {
-	Key           mergeKey
-	Target        releaseTarget
-	SHA, Reverts  string
-	At            int64
-	Authoritative bool
+	Key                  mergeKey
+	Target               releaseTarget
+	SHA, Parent, Reverts string
+	At                   int64
+	Authoritative        bool
 }
 
 type releaseObservation struct {
@@ -58,6 +58,7 @@ type releaseOutput struct {
 	Number                                        int
 	SHA, Repository, Base, Version, Previous, URL string
 	MergedAt                                      int64  `json:"merged_at"`
+	ParentSHA                                     string `json:"previous_sha"`
 	RevertsSHA                                    string `json:"reverts_sha"`
 	WorkflowID                                    int64  `json:"workflow_run_id"`
 	ExpectedSHA                                   string `json:"expected_sha"`
@@ -156,6 +157,13 @@ func (e releaseEvidence) addMerge(m releaseMerge) {
 	if m.SHA == "" {
 		m.SHA = old.SHA
 	}
+	if m.Target == old.Target && m.SHA == old.SHA {
+		if m.Parent == "" {
+			m.Parent = old.Parent
+		} else if old.Parent == "" {
+			old.Parent = m.Parent
+		}
+	}
 	if !ok || (m.Authoritative && !old.Authoritative) || (m.Authoritative == old.Authoritative && m.At < old.At) {
 		e.merges[m.Key] = m
 	} else {
@@ -248,7 +256,7 @@ func (e *releaseEvidence) collectRuns(ctx context.Context, reader *store.Reader,
 					target.Branch = ""
 				}
 				key := mergeKey{r.Project, out.Repository, out.Number}
-				m := releaseMerge{Key: key, Target: target, SHA: strings.ToLower(out.SHA), Reverts: out.RevertsSHA, At: out.MergedAt, Authoritative: out.MergedAt > 0}
+				m := releaseMerge{Key: key, Target: target, SHA: strings.ToLower(out.SHA), Parent: strings.ToLower(out.ParentSHA), Reverts: out.RevertsSHA, At: out.MergedAt, Authoritative: out.MergedAt > 0}
 				if !m.Authoritative {
 					m.At = v.FinishedAt
 				}
@@ -333,18 +341,27 @@ func (e releaseEvidence) aggregate(cfg *config.Config, now int64) map[string]Rel
 		sha    string
 	}
 	reverted := map[artifact]bool{}
-	// Count only linked reverts of a known merge in the same deploy target.
-	originals := map[artifact]bool{}
+	// Index known deploy merges and their recorded first-parent edges by target.
+	parents := map[artifact]string{}
+	conflictingParents := map[artifact]bool{}
 	for _, m := range e.merges {
-		if m.Target.Branch != "" && m.SHA != "" {
-			originals[artifact{m.Target, m.SHA}] = true
+		if m.Target.Branch == "" || m.SHA == "" {
+			continue
+		}
+		k := artifact{m.Target, m.SHA}
+		if parent := parents[k]; parent != "" {
+			if m.Parent != "" && m.Parent != parent {
+				conflictingParents[k] = true
+			}
+		} else {
+			parents[k] = m.Parent
 		}
 	}
 	for _, m := range e.merges {
 		p := out[m.Key.Project]
 		p.Merged++
 		original := artifact{m.Target, strings.ToLower(m.Reverts)}
-		if m.SHA != "" && m.SHA != original.sha && originals[original] {
+		if _, known := parents[original]; known && m.SHA != "" && m.SHA != original.sha {
 			p.Reverts++
 			reverted[original] = true
 		}
@@ -413,6 +430,28 @@ func (e releaseEvidence) aggregate(cfg *config.Config, now int64) map[string]Rel
 		live[obs.Target] = st
 		out[obs.Target.Project] = p
 	}
+	// Resolve version abbreviations only when they identify one recorded merge.
+	// From that healthy artifact, walk exact recorded edges, stopping at gaps.
+	heads := map[releaseTarget]string{}
+	ambiguousHeads := map[releaseTarget]bool{}
+	for k := range parents {
+		if st := live[k.target]; st.healthy && sameReleaseSHA(st.SHA, k.sha) {
+			ambiguousHeads[k.target] = heads[k.target] != ""
+			heads[k.target] = k.sha
+		}
+	}
+	stillLive := map[artifact]bool{}
+	for target, sha := range heads {
+		if ambiguousHeads[target] {
+			continue
+		}
+		for k := (artifact{target, sha}); k.sha != "" && !stillLive[k]; k.sha = parents[k] {
+			stillLive[k] = true
+			if conflictingParents[k] {
+				break
+			}
+		}
+	}
 	cutoff := now - (7 * 24 * time.Hour).Milliseconds()
 	for k := range verified {
 		m := e.merges[k]
@@ -423,7 +462,7 @@ func (e releaseEvidence) aggregate(cfg *config.Config, now int64) map[string]Rel
 		if current == nil || current.Spec.Deploy == nil || current.Spec.Deploy.Branch != m.Target.Branch || repoIdentity(cfg, current.Spec.Repo) != m.Target.Repo {
 			continue
 		}
-		if st := live[m.Target]; st.healthy && sameReleaseSHA(st.SHA, m.SHA) {
+		if stillLive[artifact{m.Target, m.SHA}] {
 			p := out[k.Project]
 			p.Live7d++
 			out[k.Project] = p

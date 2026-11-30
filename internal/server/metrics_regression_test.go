@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -98,6 +99,42 @@ func TestMetricsRepeatedFinishAndFlowDeletion(t *testing.T) {
 	_, err := s.app.Store.DeleteFlow(ctx, name)
 	metricOK(t, err)
 	getScrape(t, s.Handler()).want(t, finishedRuns, "counter", scrapeSample{map[string]string{"project": "sandbox", "outcome": "failed", "cause": "other"}, 1})
+}
+
+func TestMetricsCumulativeSuccessor(t *testing.T) {
+	for _, tc := range []struct {
+		name, parent, reverts string
+		want                  float64
+	}{
+		{name: "recorded parent", parent: "aaa1111", want: 2},
+		{name: "missing parent", want: 1},
+		{name: "unrelated parent", parent: "ccc3333", want: 1},
+		{name: "linked revert", parent: "aaa1111", reverts: "aaa1111", want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s, name := metricRelease(t)
+				first := metricRun(t, s, name, metricCard(t, s))
+				metricVisit(t, s, first, "ship", "action", "merged", "", `{"number":7,"sha":"aaa1111"}`)
+				metricVisit(t, s, first, "live", "action", "deployed", "", `{"version":"aaa1111"}`)
+				metricVisit(t, s, first, "soak", "action", "healthy", "", `{"polls":3}`)
+				getScrape(t, s.Handler()).want(t, shipped, "gauge", projectSample(1))
+				time.Sleep(time.Hour)
+				secondFlow := metricFlow(t, s, "successor-release", metricReleaseSpec)
+				second := metricRun(t, s, secondFlow, "")
+				outputs := fmt.Sprintf(`{"number":8,"sha":"bbb2222","previous_sha":%q,"reverts_sha":%q}`, tc.parent, tc.reverts)
+				metricVisit(t, s, second, "ship", "action", "merged", "", outputs)
+				metricVisit(t, s, second, "live", "action", "deployed", "", `{"version":"bbb2222"}`)
+				getScrape(t, s.Handler()).want(t, shipped, "gauge", projectSample(0))
+				metricVisit(t, s, second, "soak", "action", "healthy", "", `{"polls":3}`)
+				getScrape(t, s.Handler()).want(t, shipped, "gauge", projectSample(tc.want))
+				metricOK(t, s.app.Store.SetRunState(t.Context(), second, store.RunSucceeded, "", store.Now()))
+				_, err := s.app.DeleteFlow(t.Context(), secondFlow)
+				metricOK(t, err)
+				getScrape(t, metricRestart(t, s).Handler()).want(t, shipped, "gauge", projectSample(tc.want))
+			})
+		})
+	}
 }
 
 func TestMetricsReleaseCountersSurviveFlowDeletion(t *testing.T) {

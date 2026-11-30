@@ -132,7 +132,7 @@ branch names, SHAs and URLs are not labels.
 | `ai_flow_verified_restorations_total` | Counter | `project` | Those rollback workflows followed by version probes confirming the recorded pre-merge baseline (which can differ by probe) or previous artifact. This is version verification, not proof that an incident was resolved. |
 | `ai_flow_source_reverts_total` | Counter | `project` | Distinct merged revert PRs on the deploy branch, linked to an original merge on the same target. The built-in revert path links the prepared commit to the merged PR head; older visits use the recorded revert preparation, PR opening and confirmed merge of that same PR. Preparing a branch, recording a ledger status, or just merging a second PR is not a completed revert. |
 | `ai_flow_verified_shipments_total` | Counter | `project` | First verification of each distinct non-revert merge PR: version confirmation for the merged artifact followed by a positive health soak. Later undo does not erase the verification. This measures neither retention nor unique product cards. |
-| `ai_flow_shipped_changes_7d` | Gauge | `project` | Distinct verified merges with merge times in the trailing seven days and positive live and healthy evidence for the currently configured repository and deploy branch, with no recorded source revert. Correlation is by project, repository, deploy branch and artifact SHA. The window is relative to scrape time and uses merge time, not health confirmation or run completion. |
+| `ai_flow_shipped_changes_7d` | Gauge | `project` | Distinct verified merges in the trailing seven days, with no recorded source revert, whose artifact is live and healthy or is a recorded first-parent ancestor of the live, healthy artifact on the same configured project, repository and deploy branch. The window uses merge time, not health confirmation or run completion. |
 | `ai_flow_run_tokens_total`, `ai_flow_run_uncached_tokens_total` | Counter (each) | `project` | Gross recorded run input plus output, and input less cached input (floored at zero) plus output, respectively. Both include failed work and increment per recorded usage update, not per finish or resume. Planner and other non-run traffic is excluded. |
 | `ai_flow_schedule_limit_skip_seconds` | Gauge | `project`, `schedule` | Age in seconds of the oldest active observed limit hold. Trigger and queued-start holds are tracked separately; the gauge takes the maximum age, not their sum. Zero if no active hold is recorded, including for paused or disabled schedules. |
 
@@ -165,10 +165,12 @@ ledger-linked verified PRs in the week their merge-plus-seven-day checkpoints
 mature (equivalently, a merge-week cohort evaluated after maturity). It needs
 positive evidence the change is live, healthy and unreverted at day seven, and
 no known intervening undo. A younger live release has not qualified; unknown
-is not healthy. A successor artifact may still contain the change. This
-export does not reconstruct commit ancestry or collect checkpoint observations,
-so it does not publish the product retention count or count a superseded SHA
-as still live on the strength of an old soak.
+is not healthy. The gauge does not require card or ledger linkage and does not
+collect day-seven checkpoint evidence, so it does not publish the product
+retention count. A superseded merge qualifies for the gauge only if the current
+artifact has positive version and health evidence and recorded first-parent
+links connect it back to that merge on the same target. The scrape does not
+query GitHub to fill gaps in the chain or detect unrecorded undo.
 
 Release families use recorded action evidence, not a full GitHub or production
 inventory. They can miss external merges, out-of-band deploys, rollbacks/reverts,
@@ -211,8 +213,8 @@ ai_flow_shipped_changes_7d
 
 This can include a merge that is less than seven days old. It cannot prove
 card or ledger linkage, day-seven retention, or whether a superseding artifact
-still contains the change. A zero is zero qualifying merges in the export's
-recorded evidence, not proof nothing shipped.
+with missing ancestry records still contains the change. A zero means no
+qualifying merges in the recorded evidence, not proof nothing shipped.
 
 #### Harm: release-caused incidents and false undo
 
