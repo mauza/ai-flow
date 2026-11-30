@@ -77,6 +77,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
 
+	api("GET /metrics", s.metrics)
 	api("GET /api/overview", s.overview)
 	api("GET /api/quota", s.getQuota)
 	api("GET /api/attention", s.attention)

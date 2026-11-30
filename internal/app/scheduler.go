@@ -127,13 +127,15 @@ func (a *App) scheduleLive(ctx context.Context, project string, sc *config.Proje
 // PauseSchedule holds or releases a schedule without a config change: no
 // triggers, and no runs started for tasks it already queued.
 func (a *App) PauseSchedule(ctx context.Context, project, name string, paused bool) error {
+	a.schedMu.Lock()
+	defer a.schedMu.Unlock()
 	if a.findSchedule(project, name) == nil {
 		return fmt.Errorf("project %q has no schedule %q", project, name)
 	}
 	key := schedulePausedKey(project, name)
 	var err error
 	if paused {
-		err = a.Store.SetKV(ctx, key, "1")
+		err = a.Store.WriteKV(ctx, map[string]string{key: "1"}, []string{limitHoldKey(project, name)})
 	} else {
 		err = a.Store.WriteKV(ctx, nil, []string{key})
 	}
@@ -275,15 +277,21 @@ func (a *App) runSchedule(ctx context.Context, project string, sc config.Project
 	if sc.HoneMaps != nil {
 		if !force {
 			if _, _, dec := a.schedulePacing(ctx, project, sc); dec.Hold {
-				return ScheduleState{LastStatus: "skipped", LastReason: "quota hold: " + dec.Reason}, nil
+				return ScheduleState{LastStatus: "skipped", LastReason: "quota hold: " + dec.Reason}, a.observeTriggerHold(ctx, project, sc.Name, holdQuota)
+			}
+			if err := a.observeTriggerHold(ctx, project, sc.Name, ""); err != nil {
+				return ScheduleState{}, err
 			}
 		}
 		return a.runHoneMapsSchedule(ctx, project, sc)
 	}
 	slots := math.MaxInt
 	if !force {
-		reason, free, err := a.scheduleBlockedReason(ctx, project, sc)
+		reason, kind, free, err := a.scheduleBlockedReason(ctx, project, sc)
 		if err != nil {
+			return ScheduleState{}, err
+		}
+		if err := a.observeTriggerHold(ctx, project, sc.Name, kind); err != nil {
 			return ScheduleState{}, err
 		}
 		if reason != "" {
@@ -667,22 +675,26 @@ func (a *App) openPRs(ctx context.Context, project string) (int, error) {
 // runs it may queue. Tasks that will start their own run count as active, so
 // two schedules due together cannot both take the last slot; tasks that wait
 // for a human to start them do not count at all.
-func (a *App) scheduleBlockedReason(ctx context.Context, project string, sc config.ProjectSchedule) (string, int, error) {
+func (a *App) scheduleBlockedReason(ctx context.Context, project string, sc config.ProjectSchedule) (string, limitReason, int, error) {
 	_, effectiveMaxActive, dec := a.schedulePacing(ctx, project, sc)
 	if dec.Hold {
-		return "quota hold: " + dec.Reason, 0, nil
+		return "quota hold: " + dec.Reason, holdQuota, 0, nil
 	}
 	active, err := a.activeRuns(ctx, project)
 	if err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
 	queued, err := a.queuedTasks(ctx, project)
 	if err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
 	load, limit := active+len(queued), effectiveMaxActive
 	if load >= limit {
-		return fmt.Sprintf("%d run(s) active and %d queued in project %s (max %d)", active, len(queued), project, limit), 0, nil
+		var kind limitReason
+		if load >= sc.EffectiveMaxActiveRuns() {
+			kind = holdActive
+		}
+		return fmt.Sprintf("%d run(s) active and %d queued in project %s (max %d)", active, len(queued), project, limit), kind, 0, nil
 	}
 	isQueued := map[string]bool{}
 	for _, q := range queued {
@@ -690,7 +702,7 @@ func (a *App) scheduleBlockedReason(ctx context.Context, project string, sc conf
 	}
 	tasks, err := a.Store.ListTasks(ctx)
 	if err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
 	open := 0
 	for _, t := range tasks {
@@ -703,16 +715,16 @@ func (a *App) scheduleBlockedReason(ctx context.Context, project string, sc conf
 		}
 	}
 	if max := sc.EffectiveMaxOpenTasks(); open >= max {
-		return fmt.Sprintf("%d open task(s) already in project %s (max %d)", open, project, max), 0, nil
+		return fmt.Sprintf("%d open task(s) already in project %s (max %d)", open, project, max), holdTasks, 0, nil
 	}
 	prs, err := a.openPRs(ctx, project)
 	if err != nil {
-		return "", 0, err
+		return "", "", 0, err
 	}
 	if max := sc.EffectiveMaxOpenPRs(); prs >= max {
-		return fmt.Sprintf("%d ai-flow pull request(s) wait to be merged or closed (max %d)", prs, max), 0, nil
+		return fmt.Sprintf("%d ai-flow pull request(s) wait to be merged or closed (max %d)", prs, max), holdPRs, 0, nil
 	}
-	return "", limit - load, nil
+	return "", "", limit - load, nil
 }
 
 // startQueued starts the runs the project's queued tasks are waiting for, as
@@ -721,9 +733,13 @@ func (a *App) startQueued(ctx context.Context, project string) error {
 	a.schedMu.Lock()
 	defer a.schedMu.Unlock()
 	queued, err := a.queuedTasks(ctx, project)
-	if err != nil || len(queued) == 0 {
+	if err != nil {
 		return err
 	}
+	if len(queued) == 0 {
+		return a.observeQueuedHolds(ctx, project, nil)
+	}
+	holds := map[string]limitReason{}
 	active, err := a.activeRuns(ctx, project)
 	if err != nil {
 		return err
@@ -743,7 +759,14 @@ func (a *App) startQueued(ctx context.Context, project string) error {
 		}
 		if !q.rec.Force {
 			_, effMax, dec := a.schedulePacing(ctx, project, *q.sched)
-			if dec.Hold || active >= effMax {
+			if dec.Hold {
+				holds[q.sched.Name] = holdQuota
+				continue
+			}
+			if active >= effMax {
+				if active >= q.sched.EffectiveMaxActiveRuns() {
+					holds[q.sched.Name] = holdActive
+				}
 				continue
 			}
 			if prs < 0 {
@@ -752,6 +775,7 @@ func (a *App) startQueued(ctx context.Context, project string) error {
 				}
 			}
 			if prs >= q.sched.EffectiveMaxOpenPRs() {
+				holds[q.sched.Name] = holdPRs
 				continue
 			}
 		}
@@ -764,7 +788,7 @@ func (a *App) startQueued(ctx context.Context, project string) error {
 		}
 		active++
 	}
-	return nil
+	return a.observeQueuedHolds(ctx, project, holds)
 }
 
 // RunScheduleLoop starts queued runs, triggers due schedules and follows up on

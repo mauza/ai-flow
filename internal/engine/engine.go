@@ -344,7 +344,7 @@ func (e *Engine) step(ctx context.Context, r *store.Run) error {
 	if msg, err := e.wallExceeded(ctx, r); err != nil {
 		return err
 	} else if msg != "" {
-		return e.finish(ctx, r, store.RunFailed, msg)
+		return e.finishWithCause(ctx, r, store.RunFailed, msg, "limit")
 	}
 	v, err := e.store.LastVisit(ctx, r.ID)
 	if errors.Is(err, store.ErrNotFound) {
@@ -468,7 +468,12 @@ func (e *Engine) advance(ctx context.Context, r *store.Run, v *store.Visit) erro
 	e.publishVisit(r.ID, v.Seq)
 	if v.Status == store.VisitError {
 		e.event(ctx, r, v.Node, "error", fmt.Sprintf("%s#%d failed: %s", v.Node, v.Visit, v.Error))
-		return e.finish(ctx, r, store.RunFailed, fmt.Sprintf("%s: %s", v.Node, v.Error))
+		res, _ := e.PinnedResolved(ctx, r)
+		var n *resolve.Node
+		if res != nil {
+			n = res.Nodes[v.Node]
+		}
+		return e.finishWithCause(ctx, r, store.RunFailed, fmt.Sprintf("%s: %s", v.Node, v.Error), failureCause(n, v))
 	}
 	res, err := e.Resolved(ctx, r)
 	if err != nil {
@@ -599,7 +604,11 @@ func (e *Engine) enterWhy(ctx context.Context, r *store.Run, res *resolve.Resolv
 				msg = root + " (reported via " + last.Node + ")"
 			}
 		}
-		return e.finish(ctx, r, store.RunFailed, msg)
+		cause := "other"
+		if why == "" && last != nil && last.Seq > r.ResumeSeq {
+			cause = failureCause(res.Nodes[last.Node], last)
+		}
+		return e.finishWithCause(ctx, r, store.RunFailed, msg, cause)
 	}
 	n := res.Nodes[target]
 	if n == nil {
@@ -909,6 +918,10 @@ func JobName(s LaunchSpec) string {
 }
 
 func (e *Engine) finish(ctx context.Context, r *store.Run, status, msg string) error {
+	return e.finishWithCause(ctx, r, status, msg, "other")
+}
+
+func (e *Engine) finishWithCause(ctx context.Context, r *store.Run, status, msg, cause string) error {
 	if store.RunDone(r.Status) {
 		return nil
 	}
@@ -945,7 +958,7 @@ func (e *Engine) finish(ctx context.Context, r *store.Run, status, msg string) e
 		}
 	}
 	stamp := store.Now()
-	if err := e.store.SetRunState(ctx, r, status, msg, stamp); err != nil {
+	if err := e.store.SetRunStateWithCause(ctx, r, status, msg, stamp, cause); err != nil {
 		return err
 	}
 	r.Status, r.Error, r.FinishedAt = status, msg, stamp

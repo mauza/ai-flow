@@ -113,6 +113,88 @@ Browsers reload resource snapshots on event-stream reconnection. The editor
 pins the version being run, preserves pending planner proposals across tabs,
 keeps a separate external-save conflict, and rejects stale validation responses.
 
+## Control-plane Prometheus export
+
+Scrape `GET /metrics` on the control-plane HTTP listener (with the API bearer
+credential if configured). The pod broker and story-map JSON metrics are
+unchanged. The scrape has a three-second deadline, uses local records only, and
+returns 503 on collection failure. Labels are configured `project` and
+`schedule` names and the fixed enums below. Release identities are internal,
+never labels.
+
+| Metric | Type and meaning |
+|---|---|
+| `ai_flow_finished_runs_total` | Counter of terminal attempts, by `project`, `outcome` (`succeeded`, `failed`, `canceled`) and `cause`. This is lifecycle status, not a delivery verdict. A finish commits with the lifecycle update, once per run and resume generation. Restart/replay is not a new attempt. Explicit resume is. |
+| `ai_flow_runs` | Gauge of distinct persisted runs by `project` and current `outcome` (the terminal statuses above plus `queued`, `running`, `waiting`). A resume moves a run out of the terminal bucket without undoing a previous finish. |
+| `ai_flow_merged_releases_total` | Counter of recorded confirmed PR merges, including revert PRs and non-deploy merges, deduplicated by project, canonical repository and PR number. Merge SHA and GitHub merge time link release evidence; legacy records without merge time use the earliest recorded completion time. |
+| `ai_flow_rollbacks_total` | Counter of successful rollback workflows, deduplicated by project, repository and workflow run ID. Dispatch and workflow failures do not count. Workflow success alone is not proof of restoration. |
+| `ai_flow_verified_restorations_total` | Counter of those rollback workflows followed by version probes confirming the recorded previous artifact. This is version verification, not proof that an incident was resolved. |
+| `ai_flow_source_reverts_total` | Counter of distinct merged revert PRs on the deploy branch, with linkage to an original merge on the same target. The built-in revert path links the prepared commit to the merged PR head; older visits use the recorded revert preparation, PR opening and confirmed merge of that same PR. Preparing a branch, recording a ledger status, or just merging a second PR is not a completed revert. |
+| `ai_flow_verified_shipments_total` | Counter of distinct, non-revert merge PRs with recorded version confirmation for the merged artifact and a positive health soak. These are first verifications, not retention or unique product cards. Later undo does not erase the historical verification. |
+| `ai_flow_shipped_changes_7d` | Gauge of distinct merges in the trailing seven days with positive current live and healthy evidence and no recorded revert. It correlates by project, repository, deploy branch and artifact SHA. The window starts at merge time, not at health confirmation or run completion. |
+| `ai_flow_run_tokens_total`, `ai_flow_run_uncached_tokens_total` | Counters of gross recorded run input plus output, and input less cached input (floored at zero) plus output, respectively. They include failed work and are charged per recorded usage update, not per finish or resume. Planner and other non-run traffic is excluded. |
+| `ai_flow_schedule_limit_skip_seconds` | Gauge of seconds since the oldest active observed limit hold for each configured project/schedule. Zero if there is no observed hold. Trigger and queued-start blockers are tracked separately without adding their durations. |
+
+Failed attempt causes are `limit` (budget or explicit model limit), `harness`
+(known runner/harness failure), `validation` (failed check), `ci` (failed or
+missing CI verdict), `review` (adverse built-in review outcome), `deploy`
+(deploy wait, health or rollback failure), and `other` (including insufficient
+evidence). Classification uses the terminal transition or error, not a search
+for any earlier adverse result; reporting-only terminal steps without a typed
+cause may be `other`. Non-failures use `none`. For databases upgraded in place,
+only the last still-terminal generation can be backfilled; historical failures
+without typed attribution are `other`.
+
+The scheduler persists the first observation of a quota hold or configured
+active-run, open-task or open-PR limit. Retrying an unchanged hold preserves
+its start time; an observed clearance, a different blocker, pause, disable or
+removal ends it. A manual forced trigger bypasses guards: it supplies neither
+proof of a limit nor proof of clearance. Queued starts measure only eligible
+non-forced tasks blocked by their schedule. No-ready-work, infrastructure
+errors, pacing-only slowdowns and retry delays do not start a limit hold.
+Existing holds are based on the last observation, not an assertion that a
+provider was continuously reachable or that a guard stayed blocked between
+checks. Scraping does not run guard checks or trigger work.
+
+### Product reconciliation and coverage
+
+The trailing-seven-day gauge is a provisional current-state signal, **not
+seven-day retention**. The product measure counts distinct card- or
+ledger-linked verified PRs in the week their merge-plus-seven-day checkpoints
+mature (equivalently, a merge-week cohort evaluated after maturity). It needs
+positive evidence the change is live, healthy and unreverted at day seven, and
+no known intervening undo. A younger live release has not qualified; unknown
+is not healthy. A successor artifact may still contain the change. This
+export does not reconstruct commit ancestry or collect checkpoint observations,
+so it does not publish the product retention count or count a superseded SHA
+as still live on the strength of an old soak.
+
+Release families use surviving recorded action visits, not a full GitHub or
+production inventory. They can miss external merges, out-of-band deploys,
+rollbacks/reverts, or an action completed remotely before its result was
+persisted. Deleting flow history removes its release evidence and can lower
+release counters; stored finish and token counters are not derived from that
+history on each scrape. Legacy merge timestamps and repository attribution
+are best effort where the original record lacks them. The gauge does not
+continuously probe production or prove the absence of out-of-band undo.
+
+### Guardrail queries
+
+- **Harm — rollback action proxy**, not caused incidents or false rollback counts:
+  `sum by (project) (increase(ai_flow_rollbacks_total[7d]))`.
+- **Waste — gross recorded tokens per verified shipment** in the same window,
+  including failed work in the numerator, not raw merges in the denominator:
+  `increase(ai_flow_run_tokens_total[7d]) / (increase(ai_flow_verified_shipments_total[7d]) > 0)`.
+  Failed/canceled attempt rates can supplement this, but cannot identify every
+  run that did not deliver useful work.
+- **Stalls — active observed limit hold in hours**:
+  `ai_flow_schedule_limit_skip_seconds / 3600`. This is neither total blocked
+  hours nor an infrastructure availability measure.
+- **Human interventions — source undo action proxy**, not manual interventions:
+  `sum by (project) (increase(ai_flow_source_reverts_total[7d]))`. It can flag
+  work to review, but does not say a person had to act. Manual actor attribution
+  and causal incident/false-undo attribution require separate evidence.
+
 ## Verification and rollout
 
 Local checks:

@@ -173,6 +173,15 @@ func LoadStoredConfig(ctx context.Context, st *store.Store, files *config.Config
 	if err != nil {
 		return nil, nil, fmt.Errorf("stored catalog and projects (edit them in the UI or clear the config/ keys to reseed from files): %w", err)
 	}
+	delHolds, err := inactiveLimitHoldKeys(ctx, st, next)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(delHolds) > 0 {
+		if err := st.WriteKV(ctx, nil, delHolds); err != nil {
+			return nil, nil, err
+		}
+	}
 	if len(report.FromFiles) > 0 {
 		if before, err := files.WithDocs([]byte(prevDocs), docList(prevProjectDocs)); err != nil {
 			slog.Warn("prompt revisions of config file changes not recorded", "err", err)
@@ -549,6 +558,13 @@ func (a *App) EditConfigWithMeta(ctx context.Context, force bool, author, note, 
 			del = append(del, kvProject+name)
 		}
 	}
+	a.schedMu.Lock()
+	defer a.schedMu.Unlock()
+	delHolds, err := inactiveLimitHoldKeys(ctx, a.Store, next)
+	if err != nil {
+		return nil, err
+	}
+	del = append(del, delHolds...)
 	if err := a.Store.WriteKV(ctx, set, del); err != nil {
 		return nil, err
 	}

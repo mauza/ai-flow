@@ -127,6 +127,20 @@ CREATE TABLE IF NOT EXISTS kv (
 	key TEXT PRIMARY KEY,
 	value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS run_finishes (
+ run_id TEXT NOT NULL,
+ generation INTEGER NOT NULL,
+ project TEXT NOT NULL,
+ outcome TEXT NOT NULL CHECK(outcome IN ('succeeded','failed','canceled')),
+ cause TEXT NOT NULL CHECK(cause IN ('none','limit','harness','validation','ci','review','deploy','other')),
+ PRIMARY KEY(run_id, generation)
+);
+CREATE TABLE IF NOT EXISTS project_run_tokens (
+ project TEXT PRIMARY KEY,
+ gross INTEGER NOT NULL,
+ uncached INTEGER NOT NULL
+);
+
 `
 
 func Open(path string) (*Store, error) {
@@ -147,6 +161,11 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
+	if err := seedRunMetrics(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("seed run metrics: %w", err)
+	}
+
 	return &Store{db: db}, nil
 }
 
@@ -681,6 +700,12 @@ func (s *Store) AddUsage(ctx context.Context, runID string, seq int, model strin
 	} else if n != 1 {
 		return ErrNotFound
 	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO project_run_tokens(project,gross,uncached)
+ SELECT project,?,? FROM runs WHERE id = ?
+ ON CONFLICT(project) DO UPDATE SET gross = gross + excluded.gross, uncached = uncached + excluded.uncached`, in+out, max(in-cached, 0)+out, runID); err != nil {
+		return err
+	}
+
 	if model != "" && (in > 0 || out > 0) {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO llm_usage (ts, model, tokens_in, tokens_out, tokens_cached, calls, source) VALUES (?,?,?,?,?,1,'visit')`,
 			now(), model, in, out, cached); err != nil {
