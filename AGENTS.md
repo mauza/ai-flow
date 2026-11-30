@@ -16,7 +16,7 @@ Prod: **http://ai-flow:8080** (tailnet-only, no app auth), namespace `ai-flow`, 
 - UI: `cd web && npm ci && npm run build`; browser tests:
   `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/usr/bin/chromium npm test` (bundled browser is missing here).
 - CI (`.github/workflows/ci.yml`) runs on every push and PR: tests, race, vet, evals, helm,
-  and `git diff --check HEAD^ HEAD` (no trailing whitespace). CI builds no images.
+  and `git diff --check HEAD^ HEAD` (no trailing whitespace). On pushes to `main` the `release` job also publishes images.
 - `make dev-local` runs everything on the host. kind (`make dev-up`) is optional and
   currently unused; ufw on this desktop blocks kind pods from reaching host ports.
 
@@ -26,7 +26,22 @@ Verified changes ship without asking: commit, merge to `main`, push, release, de
 check it live (steps below). Ask first only for data loss or a deploy that would fail
 active runs.
 
-## Release and deploy (no Image Updater; done by hand)
+## Release and deploy
+
+Autonomous path (preferred): merge to `main` and CI (`release` job) pushes the four images
+as `<IMAGE_REGISTRY>/<image>:YYYYMMDD-HHMMSS` and `:sha-<full sha>` (skipped for
+`product/`-only pushes and when repo variable `IMAGE_REGISTRY` is unset). Argo CD Image
+Updater follows the newest timestamp tag; runtime images in the catalog use
+`:${AI_FLOW_IMAGE_TAG}` so they follow the control plane; the binary carries
+`deploy/config/catalog.yaml` and applies it at start (see `docs/PRODUCT.md`). ai-flow's own
+release flow (project `deploy.versions: [{url: http://ai-flow:8080/api/version, field: commit}]`)
+waits for `/api/version` to report the merged sha, then soaks. Bad build: run the
+`rollback.yml` workflow with the full sha; it untags the timestamp tags so Image Updater
+falls back (the `sha-` tag stays). Setup outside the repo is listed in `docs/LOOPS.md`
+"A control plane releasing itself".
+
+Manual fallback (emergencies; Image Updater ignores non-timestamp tags such as the short
+sha, so these pins are the only thing that deploys them):
 
 1. Merge to `main` (feature branch + PR, or a direct push), push, CI green.
 2. Release ONLY from the `~/Projects/ai-flow-release` worktree (it has `main` checked out;
@@ -39,9 +54,9 @@ active runs.
    A restart interrupts in-flight planning; a change to the snapshot fingerprint format
    fails active runs, so ship that only with no queued/running/waiting runs. Agent steps
    survive a restart.
-4. If presets, skills, harnesses or defaults changed: in home-k8s
-   `apps/ai-flow/sync-catalog.py ~/Projects/ai-flow-release`, review `git diff`, ship it in
-   the same commit as the pins.
+4. Presets, skills, harnesses and defaults in `deploy/config/catalog.yaml` ship in the
+   binary. Entries the deployment overrides live in home-k8s `config.yaml` (its files win
+   only when they change the entry); re-check them when a release changes the same entry.
 5. Bump pins in home-k8s, all in ONE commit (config needing a new binary must not land
    before it). Read the current pins first, never reuse the sha you last deployed:
    ```sh
@@ -53,13 +68,13 @@ active runs.
      argo/apps/ai-flow.yaml apps/ai-flow/values.yaml apps/ai-flow/config.yaml
    ```
    Full sha first (the short-sha replace would mangle it); `ship-pin` then commits all three
-   files: chart `targetRevision`, `image.tag`, the 3 runtime images in `config.yaml`.
+   files: chart `targetRevision`, `image.tag`, and any runtime image still pinned in `config.yaml`.
    Keep `image.tag` quoted: an all-digit sha became a YAML number (the chart now rejects it).
 
 ## Verify live
 
 - `ship-pin` ends with `argo-wait ai-flow` (Synced+Healthy, running images); then
-  `curl -s http://ai-flow:8080/healthz` → `ok`, and
+  `curl -s http://ai-flow:8080/healthz` → `ok`, `curl -s http://ai-flow:8080/api/version` shows the commit, and
   `k -n ai-flow get deploy ai-flow -o jsonpath='{..image}'` shows the new tag.
 - Config merge: pod log `took entries ...` lists applied config.yaml entries; conflicts show as `files_error`.
 - A sealed-secret change can land after the pin bump restarted the pod: compare times,

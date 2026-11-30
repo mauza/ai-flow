@@ -300,3 +300,36 @@ or "check production" when a merged release is neither healthy nor undone. Runs
 that ship nothing appear only in the digest. `notify.digest` sends one summary a
 day, unless nothing happened and nothing waits. `notify.events` overrides the
 environment's events for the project.
+
+### A control plane releasing itself
+
+A project can be ai-flow itself. Point `deploy.versions` at the control plane's open
+version endpoint, which reports the full commit (a short sha in the merge outcome still
+matches):
+
+```yaml
+spec:
+  deploy:
+    versions: [{ url: "http://ai-flow:8080/api/version", field: commit }]
+    rollback: { workflow: rollback.yml }
+```
+
+The repository's CI publishes the images on every push to `main` (set the repository
+variable `IMAGE_REGISTRY` and the secrets `REGISTRY_USERNAME` and `REGISTRY_PASSWORD`),
+the deployment follows the newest timestamp tag (for example Argo CD Image Updater with
+the newest-build strategy), and `rollback.yml` (variables `HARBOR_API` and
+`HARBOR_PROJECT`) untags a bad release so the deployment falls back. Runtime images that
+end in `${AI_FLOW_IMAGE_TAG}` and the catalog built into the binary move with the control
+plane.
+
+What to expect:
+
+- The restart interrupts planning in flight (retried once). Agent steps survive it, and
+  the run resumes from the database.
+- A change to the snapshot fingerprint format fails active runs with configuration
+  drift. Say so in the pull request, and ship it when no run is active.
+- A release that breaks the control plane cannot roll itself back. Run an external
+  watchdog with this contract: when the control plane has been unavailable (`/healthz`
+  or `/api/version` failing) for N minutes after a new tag appeared, untag that tag (the
+  same call as `rollback.yml`) so the deployment falls back to the previous release. It
+  must run outside the cluster's control plane, and N must exceed a normal restart.
