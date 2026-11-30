@@ -297,6 +297,7 @@ presets:
       - Look around first: read the relevant files before editing.
       - Keep the change as small as possible.
       - Run the project's tests with bash if there are any, and fix failures you caused.
+      - Before declaring completion, trace changed behavior through affected callers and shared dependencies, and add regression tests for those integration paths, including failure and recovery cases.
       Return done when implemented, stuck with concrete blockers otherwise. Do not claim unrun checks passed.
     outputs: { summary_of_change: string }
     outcomes: [done, stuck]
