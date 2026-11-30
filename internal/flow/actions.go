@@ -68,7 +68,7 @@ var Actions = map[string]ActionSpec{
 	"query_metrics": {
 		Outcomes: []string{"ok", "alert", "unavailable"}, With: []string{"queries"},
 		Outputs: map[string]any{"alerts": []any{"string"}, "summary": "string"},
-		Doc:     "queries Prometheus/VictoriaMetrics once using the project's observability/deploy health queries (or with.queries JSON list of {name,query,max}). Outcomes: ok, alert (outputs.alerts), unavailable.",
+		Doc:     "queries Prometheus/VictoriaMetrics once using the project's observability/deploy health queries (or with.queries, a list of {name,query,max} objects or bare PromQL strings, max 0). Outcomes: ok, alert (outputs.alerts), unavailable.",
 	},
 	"create_tasks": {
 		Outcomes: []string{"created", "none"}, With: []string{"items", "max", "plan", "source"},

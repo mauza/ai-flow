@@ -1,6 +1,7 @@
 package resolve
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -323,6 +324,7 @@ func (v *validator) checkNode(n *Node, raw *flow.Node) {
 				v.warnf(id, "with."+k, "declared but not enforced: %s ignores %q (accepts %s)", n.Action, k, strings.Join(spec.With, ", "))
 			}
 		}
+		v.checkWithValues(id, n)
 		if n.Action == "rollback_deploy" && (v.r.Project == nil || v.r.Project.Spec.Deploy == nil || v.r.Project.Spec.Deploy.Rollback == nil) {
 			v.errf(id, "action", "rollback_deploy needs the project's deploy.rollback workflow")
 		}
@@ -545,6 +547,48 @@ func (v *validator) checkGrants(n *Node) {
 				v.warnf(n.ID, "grants", "%q: only agent nodes can call MCP tools", g)
 			}
 		}
+	}
+}
+
+// checkWithValues rejects literal `with` values an action would refuse at run
+// time, so the planner repairs them before a run spends tokens. A value with a
+// template is only known then; the actions read those leniently.
+func (v *validator) checkWithValues(id string, n *Node) {
+	literal := func(key string) (string, bool) {
+		val, ok := n.With[key]
+		if !ok {
+			return "", false
+		}
+		if s, isStr := val.(string); isStr {
+			return s, !strings.Contains(s, "${{")
+		}
+		b, err := json.Marshal(val)
+		return string(b), err == nil
+	}
+	duration := func(key string) {
+		if s, ok := literal(key); ok && strings.TrimSpace(s) != "" {
+			var d flow.Duration
+			if err := d.UnmarshalJSON([]byte(strconv.Quote(strings.TrimSpace(s)))); err != nil {
+				v.errf(id, "with."+key, "%v", err)
+			}
+		}
+	}
+	switch n.Action {
+	case "query_metrics":
+		if s, ok := literal("queries"); ok && strings.TrimSpace(s) != "" {
+			if _, err := config.ParseHealthQueries(s); err != nil {
+				v.errf(id, "with.queries", "%v", err)
+			}
+		}
+	case "merge_pull_request":
+		if s, ok := literal("method"); ok && s != "" && !slices.Contains([]string{"merge", "squash", "rebase"}, s) {
+			v.errf(id, "with.method", "%q is not a merge method (merge, squash or rebase)", s)
+		}
+	case "wait_for_checks":
+		duration("settle")
+	case "check_health":
+		duration("duration")
+		duration("sustain")
 	}
 }
 

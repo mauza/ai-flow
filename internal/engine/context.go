@@ -505,6 +505,18 @@ type actionResult struct {
 	waiting          bool // not finished: summary is progress, poll again later
 }
 
+// withText is a non-string `with` value as the action reads it: JSON for a list
+// or object (a literal YAML list), fmt for a number or bool.
+func withText(v any) string {
+	switch v.(type) {
+	case []any, map[string]any:
+		if b, err := json.Marshal(v); err == nil {
+			return string(b)
+		}
+	}
+	return fmt.Sprint(v)
+}
+
 func (e *Engine) runAction(ctx context.Context, r *store.Run, res *resolve.Resolved, n *resolve.Node, v *store.Visit) (*actionResult, error) {
 	c, err := e.checkedTemplateContext(ctx, r, res, n)
 	if err != nil {
@@ -519,7 +531,7 @@ func (e *Engine) runAction(ctx context.Context, r *store.Run, res *resolve.Resol
 		if s, ok := v.(string); ok {
 			with[k], _ = RenderText(s, c)
 		} else {
-			with[k] = fmt.Sprint(v)
+			with[k] = withText(v)
 		}
 	}
 	// Read dependencies before marking delivery started. A transient database
