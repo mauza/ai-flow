@@ -543,7 +543,7 @@ func (e *Engine) runAction(ctx context.Context, r *store.Run, res *resolve.Resol
 	case "wait_for_checks":
 		return e.waitForChecks(ctx, r, res, v, with)
 	case "wait_for_deploy":
-		return e.waitForDeploy(ctx, r, res, with)
+		return e.waitForDeploy(ctx, r, res, v, with)
 	case "check_health":
 		return e.checkHealth(ctx, r, res, v, with)
 	case "run_workflow":

@@ -24,10 +24,12 @@ const (
 	NodePause = "$pause"
 
 	// Outcomes added implicitly by the runtime.
-	OutcomeTimeout  = "timeout"
-	OutcomeLimit    = "limit"
-	OutcomeContinue = "continue"
-	OutcomeStop     = "stop"
+	OutcomeTimeout = "timeout"
+	// OutcomeUnreachable is opt-in: wait_for_deploy emits it only on a node that declares it.
+	OutcomeUnreachable = "unreachable"
+	OutcomeLimit       = "limit"
+	OutcomeContinue    = "continue"
+	OutcomeStop        = "stop"
 )
 
 // Node types.
