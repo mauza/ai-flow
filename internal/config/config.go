@@ -927,7 +927,8 @@ type ProjBudget struct {
 }
 
 type PlannerGuide struct {
-	Guidance string `json:"guidance,omitempty"`
+	Guidance       string `json:"guidance,omitempty"`
+	RequirePRMerge bool   `json:"require_pr_merge,omitempty"`
 }
 
 // AgentGuide reaches every agent step in the project, where planner guidance

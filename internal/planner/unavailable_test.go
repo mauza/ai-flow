@@ -139,12 +139,13 @@ spec:
 			}
 			src := strings.Replace(base, "spec:\n", "spec:\n"+tc.extra, 1)
 			p := New(cfg, nil, nil)
-			if issues := p.validate(src, nil); len(issues) != 0 {
+			if issues := p.validate(src, false); len(issues) != 0 {
 				t.Fatalf("ordinary validation reports issues: %v", issues)
 			}
-			issues := p.validate(src, func(up string) (time.Time, bool) {
+			p.SetUpstreamUnavailable(func(up string) (time.Time, bool) {
 				return time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC), up == "hold"
 			})
+			issues := p.validate(src, true)
 			if len(issues) != 1 || issues[0].Node != "ask" || issues[0].Field != tc.field || !strings.Contains(issues[0].Message, "held until") {
 				t.Fatalf("expected one held-upstream error on ask.%s, got %v", tc.field, issues)
 			}

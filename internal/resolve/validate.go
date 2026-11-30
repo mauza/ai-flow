@@ -72,6 +72,16 @@ func (v *validator) warnf(node, field, format string, a ...any) {
 
 // Validate checks a resolved flow. Issues are sorted: flow-level first, then by node order.
 func Validate(r *Resolved, cfg *config.Config) []Issue {
+	return validate(r, cfg, false)
+}
+
+// ValidatePlanned checks a generated candidate. Planner policies do not
+// change validation of saved flows or active snapshots.
+func ValidatePlanned(r *Resolved, cfg *config.Config) []Issue {
+	return validate(r, cfg, true)
+}
+
+func validate(r *Resolved, cfg *config.Config, planned bool) []Issue {
 	v := &validator{r: r, cfg: cfg}
 	f := r.Flow
 
@@ -118,6 +128,9 @@ func Validate(r *Resolved, cfg *config.Config) []Issue {
 	v.checkParallel()
 	v.checkDeploySafety()
 	v.checkGraph()
+	if planned && r.Project != nil && r.Project.Spec.Planner.RequirePRMerge {
+		v.checkPRDelivery()
+	}
 	return v.sorted()
 }
 
@@ -824,6 +837,29 @@ func (v *validator) checkGraph() {
 	}
 }
 
+func isAction(n *Node, a string) bool { return n != nil && n.Type == flow.TypeAction && n.Action == a }
+
+type outcomeEdge struct{ outcome, to string }
+
+func outcomeEdges(n *Node) []outcomeEdge {
+	var out []outcomeEdge
+	for _, o := range n.Outcomes {
+		if t, ok := n.Next[o]; ok && !(n.Type == flow.TypeParallel && o == flow.OutcomeJoined) {
+			out = append(out, outcomeEdge{o, t})
+		}
+	}
+	for _, b := range n.Branches {
+		out = append(out, outcomeEdge{"", b})
+	}
+	if n.Type == flow.TypeParallel && n.Join != "" {
+		out = append(out, outcomeEdge{flow.OutcomeJoined, n.Join})
+	}
+	if n.MaxVisits > 0 && n.OnExhausted != "" {
+		out = append(out, outcomeEdge{"exhausted", n.OnExhausted})
+	}
+	return out
+}
+
 // checkDeploySafety applies when merging this flow's PR ships to production
 // (the project's deploy.branch is the flow base). Every merge must follow a
 // passing wait_for_checks with no repo-writing step in between, and after a
@@ -842,26 +878,6 @@ func (v *validator) checkDeploySafety() {
 			}
 		}
 		return false
-	}
-	isAction := func(n *Node, a string) bool { return n != nil && n.Type == flow.TypeAction && n.Action == a }
-	type edge struct{ outcome, to string }
-	edges := func(n *Node) []edge {
-		var out []edge
-		for _, o := range n.Outcomes {
-			if t, ok := n.Next[o]; ok && !(n.Type == flow.TypeParallel && o == flow.OutcomeJoined) {
-				out = append(out, edge{o, t})
-			}
-		}
-		for _, b := range n.Branches {
-			out = append(out, edge{"", b})
-		}
-		if n.Type == flow.TypeParallel && n.Join != "" {
-			out = append(out, edge{flow.OutcomeJoined, n.Join})
-		}
-		if n.MaxVisits > 0 && n.OnExhausted != "" {
-			out = append(out, edge{"exhausted", n.OnExhausted})
-		}
-		return out
 	}
 
 	// Rule 1: (node, verified) where verified = a CI pass covers every commit.
@@ -887,7 +903,7 @@ func (v *validator) checkDeploySafety() {
 			reported[s.id] = true
 			v.errf(s.id, "", "merging deploys to production (%s), but a path reaches this merge without a passing wait_for_checks after the last commit: put wait_for_checks (passed → here) after every step that writes to the repo", r.Base)
 		}
-		for _, e := range edges(n) {
+		for _, e := range outcomeEdges(n) {
 			queue = append(queue, ciState{e.to, s.verified || (isAction(n, "wait_for_checks") && e.outcome == "passed")})
 		}
 	}
@@ -938,11 +954,56 @@ func (v *validator) checkDeploySafety() {
 				reported["health:"+s.id] = true
 				v.errf(s.id, "", "checks health before wait_for_deploy has seen the new version: put wait_for_deploy (deployed → here) after %s", id)
 			}
-			for _, e := range edges(n) {
+			for _, e := range outcomeEdges(n) {
 				queue = append(queue, postState{e.to,
 					s.deployed || (isAction(n, "wait_for_deploy") && e.outcome == "deployed"),
 					s.healthy || (isAction(n, "check_health") && e.outcome == "healthy")})
 			}
+		}
+	}
+}
+
+// checkPRDelivery tracks whether the current path has opened a PR that no
+// successful merge has closed. PR actions cannot run in parallel branches.
+func (v *validator) checkPRDelivery() {
+	type state struct {
+		id   string
+		open bool
+	}
+	seen := map[state]bool{}
+	reported := map[string]bool{}
+	queue := []state{{id: v.r.Flow.Spec.Start}}
+	for len(queue) > 0 {
+		s := queue[0]
+		queue = queue[1:]
+		n := v.r.Nodes[s.id]
+		if n == nil || seen[s] {
+			continue
+		}
+		seen[s] = true
+		opens := isAction(n, "open_pull_request")
+		if opens && !reported[s.id] {
+			if draft, set := n.With["draft"]; set && draft != false && draft != "false" {
+				v.errf(s.id, "with.draft", "this project requires merge-ready PRs: omit draft or set it to false")
+			}
+			reported[s.id] = true
+		}
+		for _, edge := range outcomeEdges(n) {
+			open := s.open
+			if opens && edge.outcome == "done" {
+				open = true
+			}
+			if isAction(n, "merge_pull_request") && edge.outcome == "merged" {
+				open = false
+			}
+			if edge.to == flow.Success && open {
+				field := "next." + edge.outcome
+				if edge.outcome == "exhausted" && n.OnExhausted == flow.Success {
+					field = "on_exhausted"
+				}
+				v.errf(s.id, field, "this path can reach %s with an open pull request and no successful merge: route delivery through a successful merge_pull_request, or report the failure and end at %s", flow.Success, flow.Fail)
+			}
+			queue = append(queue, state{edge.to, open})
 		}
 	}
 }

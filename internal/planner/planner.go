@@ -108,7 +108,7 @@ func (p *Planner) Revise(ctx context.Context, req Request, current string, histo
 	for _, t := range history {
 		msgs = append(msgs, llm.Message{Role: t.Role, Content: t.Content})
 	}
-	issues := p.validate(current, nil)
+	issues := p.validate(current, false)
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "## Task: %s\n\n%s\n\n", req.Title, strings.TrimSpace(req.Body))
 	fmt.Fprintf(&sb, "## Current flow\n\n```yaml\n%s\n```\n\n", strings.TrimSpace(current))
@@ -175,7 +175,7 @@ func (p *Planner) converge(ctx context.Context, msgs []llm.Message, req Request)
 			continue
 		}
 		res.YAML, res.Explanation = fixed, explanation
-		res.Issues = p.validate(fixed, p.unavailable)
+		res.Issues = p.validate(fixed, true)
 		if !resolve.HasErrors(res.Issues) {
 			res.Valid = true
 			return res, nil
@@ -196,15 +196,18 @@ func (p *Planner) converge(ctx context.Context, msgs []llm.Message, req Request)
 	return res, nil
 }
 
-func (p *Planner) validate(src string, unavailable func(string) (time.Time, bool)) []resolve.Issue {
+func (p *Planner) validate(src string, generated bool) []resolve.Issue {
 	f, err := flow.Parse([]byte(src))
 	if err != nil {
 		return []resolve.Issue{{Severity: resolve.Error, Message: err.Error()}}
 	}
 	cfg := p.cfg.Current()
 	resolved := resolve.Resolve(f, cfg)
-	issues := resolve.Validate(resolved, cfg)
-	if unavailable == nil {
+	if !generated {
+		return resolve.Validate(resolved, cfg)
+	}
+	issues := resolve.ValidatePlanned(resolved, cfg)
+	if p.unavailable == nil {
 		return issues
 	}
 	for _, id := range resolved.Order {
@@ -217,7 +220,7 @@ func (p *Planner) validate(src string, unavailable func(string) (time.Time, bool
 			if model == nil {
 				continue
 			}
-			until, held := unavailable(model.Upstream)
+			until, held := p.unavailable(model.Upstream)
 			if !held {
 				continue
 			}
@@ -616,6 +619,9 @@ func (p *Planner) systemPromptCtx(ctx context.Context, proj *config.Project) str
 	}
 	if g := strings.TrimSpace(proj.Spec.Planner.Guidance); g != "" {
 		sb.WriteString(g + "\n\n")
+	}
+	if proj.Spec.Planner.RequirePRMerge {
+		sb.WriteString("This project requires merge-ready pull requests. Omit draft. Every successful path after opening a PR must merge it. If delivery is blocked, report the problem and end at $fail. Documentation changes use the same release checks when merging triggers a release. Read-only work can succeed without a PR.\n")
 	}
 	sb.WriteString("Gates are optional: follow task/project guidance. When you add a `gate`, describe the specific decision for the human.\n")
 	sb.WriteString("\n# Example\n\n```yaml\n" + example + "```\n")
