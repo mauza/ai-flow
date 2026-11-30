@@ -561,6 +561,23 @@ type ProjectSpec struct {
 	Workflows     map[string]*ProjectWorkflow `json:"workflows,omitempty"`
 	Observability *Observability              `json:"observability,omitempty"`
 	Schedules     []ProjectSchedule           `json:"schedules,omitempty"`
+	// Changelog keeps a periodic record of what the project's autonomous work
+	// changed, in the store and as product/CHANGELOG.md. Off unless set.
+	Changelog *ProjectChangelog `json:"changelog,omitempty"`
+}
+
+// ProjectChangelog is how often the project's changelog gets an entry.
+type ProjectChangelog struct {
+	Every flow.Duration `json:"every,omitempty"` // default 168h (weeks start Monday, UTC); at least 24h
+	Model string        `json:"model,omitempty"` // narrative model; defaults to the improvement, then planner model
+}
+
+// EffectiveEvery is the period length.
+func (c ProjectChangelog) EffectiveEvery() time.Duration {
+	if c.Every.Duration <= 0 {
+		return 7 * 24 * time.Hour
+	}
+	return c.Every.Duration
 }
 
 // ProjectWorkflow is a workflow a flow may start on the base branch.
@@ -1349,6 +1366,9 @@ func (c *Config) check() error {
 					errs = append(errs, fmt.Sprintf("project %s: notify.digest: %v", name, err))
 				}
 			}
+		}
+		if c := p.Spec.Changelog; c != nil && c.Every.Duration != 0 && c.Every.Duration < 24*time.Hour {
+			errs = append(errs, fmt.Sprintf("project %s: changelog.every must be at least 24h", name))
 		}
 		if obs := p.Spec.Observability; obs != nil {
 			for i, q := range obs.Queries {
