@@ -227,14 +227,36 @@ func (s *Store) Transition(ctx context.Context, runID string, seq int, visit, ru
 // SetRunState commits lifecycle and linked task state together. Cancellation
 // also closes every unfinished visit so late results cannot revive work.
 func (s *Store) SetRunState(ctx context.Context, r *Run, status, message string, stamp int64) error {
+	return s.SetRunStateWithCause(ctx, r, status, message, stamp, "other")
+}
+
+func (s *Store) SetRunStateWithCause(ctx context.Context, r *Run, status, message string, stamp int64, cause string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var current string
+	var generation int
+	if err := tx.QueryRowContext(ctx, `SELECT status,resumes FROM runs WHERE id = ?`, r.ID).Scan(&current, &generation); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	if RunDone(current) || generation != r.Resumes {
+		return nil // replay or stale update from before a resume
+	}
 	fields := map[string]any{"status": status, "error": message}
 	taskStatus := TaskRunning
 	if RunDone(status) {
+		if status != RunFailed {
+			cause = "none"
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO run_finishes(run_id,generation,project,outcome,cause)
+    SELECT id,resumes,project,?,? FROM runs WHERE id = ?`, status, cause, r.ID); err != nil {
+			return err
+		}
 		fields["finished_at"] = stamp
 		taskStatus = TaskFailed
 		if status == RunSucceeded {
@@ -353,6 +375,14 @@ type DeletedFlow struct {
 // with *ErrFlowActive while any run of the flow is queued, running or waiting;
 // the check and the deletes share the transaction, so no run can slip between.
 func (s *Store) DeleteFlow(ctx context.Context, name string) (*DeletedFlow, error) {
+	return s.DeleteFlowWithReleaseMetrics(ctx, name, nil)
+}
+
+const ReleaseMetricArchivePrefix = "metrics/release-archive/"
+
+// DeleteFlowWithReleaseMetrics archives normalized evidence in the same
+// transaction as deletion. collect must read through the transaction's Reader.
+func (s *Store) DeleteFlowWithReleaseMetrics(ctx context.Context, name string, collect func(*Reader) ([]byte, error)) (*DeletedFlow, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -387,6 +417,17 @@ func (s *Store) DeleteFlow(ctx context.Context, name string) (*DeletedFlow, erro
 	}
 	if len(active) > 0 {
 		return nil, &ErrFlowActive{Runs: active}
+	}
+	if collect != nil && len(out.Runs) > 0 {
+		evidence, err := collect(&Reader{q: tx})
+		if err != nil {
+			return nil, err
+		}
+		if len(evidence) > 0 {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO kv (key, value) VALUES (?, ?)`, ReleaseMetricArchivePrefix+out.Runs[0], string(evidence)); err != nil {
+				return nil, err
+			}
+		}
 	}
 	for _, q := range []string{
 		`DELETE FROM run_grades WHERE run_id IN (SELECT id FROM runs WHERE flow_name = ?)`,

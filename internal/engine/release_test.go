@@ -618,6 +618,9 @@ func TestFastRollbackRestoresThePreviousRelease(t *testing.T) {
 	if got := h.path(id); !strings.HasSuffix(got, "soak:degraded rollback:rolled_back restored:deployed") {
 		t.Fatalf("path %s", got)
 	}
+	if out := string(h.current(id).Outputs); !strings.Contains(out, `"restored_baseline":true`) || strings.Contains(out, `"expected_sha"`) {
+		t.Fatalf("restoration should record verification, not a single expected artifact: %s", out)
+	}
 	if len(w.dispatches) != 1 {
 		t.Errorf("dispatched %d times", len(w.dispatches))
 	}

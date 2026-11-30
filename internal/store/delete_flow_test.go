@@ -71,6 +71,33 @@ func TestDeleteFlowRemovesEverythingButOtherFlows(t *testing.T) {
 	}
 }
 
+func TestDeleteFlowWithReleaseMetricsIsAtomic(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	_, err := s.SaveFlow(ctx, &FlowVersion{Name: "release", YAML: "y"})
+	check(t, err)
+	check(t, s.CreateRun(ctx, &Run{ID: "release-run", FlowName: "release", FlowVersion: 1, Status: RunSucceeded}))
+	// Force a failure after the archive write, at the flow deletion itself.
+	_, err = s.db.ExecContext(ctx, `CREATE TRIGGER refuse_flow_delete BEFORE DELETE ON flow_versions BEGIN SELECT RAISE(ABORT, 'refused'); END`)
+	check(t, err)
+	_, err = s.DeleteFlowWithReleaseMetrics(ctx, "release", func(reader *Reader) ([]byte, error) {
+		runs, err := reader.ListRuns(ctx, RunFilter{FlowName: "release"})
+		check(t, err)
+		if len(runs) != 1 || runs[0].ID != "release-run" {
+			t.Fatalf("collector cannot read run before deletion: %v", runs)
+		}
+		return []byte(`{"Merges":[]}`), nil
+	})
+	if err == nil {
+		t.Fatal("expected deletion to fail")
+	}
+	if _, err := s.GetKV(ctx, ReleaseMetricArchivePrefix+"release-run"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("archive write was not rolled back: %v", err)
+	}
+	_, err = s.GetRun(ctx, "release-run")
+	check(t, err)
+}
+
 func TestDeleteFlowRefusesWhileARunIsActive(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()

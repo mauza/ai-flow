@@ -130,7 +130,7 @@ func (e *Engine) finishAction(ctx context.Context, r *store.Run, v *store.Visit,
 	if err := e.store.UpdateVisit(ctx, r.ID, v.Seq, map[string]any{"status": store.VisitSucceeded, "outcome": out.outcome, "summary": out.summary, "outputs": string(outputs), "finished_at": store.Now()}); err != nil {
 		return err
 	}
-	v.Status, v.Outcome = store.VisitSucceeded, out.outcome
+	v.Status, v.Outcome, v.Outputs = store.VisitSucceeded, out.outcome, outputs
 	return e.advance(ctx, r, v)
 }
 
@@ -208,6 +208,10 @@ func (e *Engine) mergePR(ctx context.Context, r *store.Run, res *resolve.Resolve
 	if err != nil {
 		return nil, err
 	}
+	visits, err := e.store.Visits(ctx, r.ID)
+	if err != nil {
+		return nil, err
+	}
 	var baseline struct {
 		Head     string            `json:"head"`
 		Versions []observedVersion `json:"previous_versions,omitempty"`
@@ -219,7 +223,16 @@ func (e *Engine) mergePR(ctx context.Context, r *store.Run, res *resolve.Resolve
 		}
 	}
 	merged := func(sha string) *actionResult {
-		out := map[string]any{"sha": sha, "number": number, "url": r.PRURL}
+		out := map[string]any{"sha": sha, "number": number, "url": r.PRURL, "repository": repo.Canonical(), "base": pr.Base.Ref}
+		if pr.Base.Ref == "" {
+			out["base"] = r.Base
+		}
+		if !pr.MergedAt.IsZero() {
+			out["merged_at"] = pr.MergedAt.UnixMilli()
+		}
+		if original := revertOriginal(res, visits, pr.Head.SHA); original != "" {
+			out["reverts_sha"] = original
+		}
 		if len(baseline.Versions) > 0 {
 			out["previous_versions"] = baseline.Versions
 		}
@@ -308,6 +321,10 @@ func (e *Engine) mergePR(ctx context.Context, r *store.Run, res *resolve.Resolve
 	}
 	if err != nil {
 		return nil, err
+	}
+	// The merge response confirms success but has no authoritative timestamp.
+	if confirmed, err := e.gh.PR(ctx, repo, number); err == nil && confirmed.Merged && sameCommit(confirmed.MergeCommitSHA, sha) {
+		pr = confirmed
 	}
 	return merged(sha), nil
 }
@@ -632,11 +649,15 @@ func (e *Engine) waitForDeploy(ctx context.Context, r *store.Run, res *resolve.R
 		w.outputs = map[string]any{"answered": answered, "log_tail": strings.Join(errs, "; ")}
 		return w, nil
 	}
+	outputs := map[string]any{"version": version}
 	summary := fmt.Sprintf("%s is live on every version endpoint", short(expect))
 	if baseline != nil {
 		summary = "Every version endpoint reports its pre-merge release"
+		outputs["restored_baseline"] = true
+	} else {
+		outputs["expected_sha"] = expect
 	}
-	return &actionResult{outcome: "deployed", summary: summary, outputs: map[string]any{"version": version}}, nil
+	return &actionResult{outcome: "deployed", summary: summary, outputs: outputs}, nil
 }
 
 // lastMerge is the merge commit of the run's latest merge_pull_request.
@@ -760,7 +781,7 @@ func (e *Engine) checkHealth(ctx context.Context, r *store.Run, res *resolve.Res
 	// watching (counters are in memory, so a restart re-earns them) and a
 	// clean latest poll: a violation that is younger than the sustain window
 	// when the soak ends keeps the soak going until it clears or degrades.
-	confirmed := len(now) == 0
+	confirmed := len(now) == 0 && len(unknown) == 0
 	for name := range streak {
 		confirmed = confirmed && passes[name] >= 2
 	}
@@ -901,7 +922,7 @@ func (e *Engine) rollbackDeploy(ctx context.Context, r *store.Run, res *resolve.
 	if err != nil || pending != nil {
 		return pending, err
 	}
-	outputs := map[string]any{"url": run.HTMLURL, "previous": previous.Parent}
+	outputs := map[string]any{"url": run.HTMLURL, "previous": previous.Parent, "sha": sha, "repository": repo.Canonical(), "workflow_run_id": run.ID}
 	if len(previous.Versions) > 0 {
 		outputs["previous_versions"] = previous.Versions
 	}

@@ -32,6 +32,8 @@ type Repo struct {
 
 func (r Repo) String() string { return r.Owner + "/" + r.Name }
 
+func (r Repo) Canonical() string { return strings.ToLower(r.Host + "/" + r.String()) }
+
 // ParseRepoURL accepts https://host/owner/name(.git).
 func ParseRepoURL(raw string) (Repo, error) {
 	u, err := url.Parse(raw)
@@ -246,14 +248,18 @@ func (c *Client) BranchHead(ctx context.Context, r Repo, branch string) (string,
 
 // PRState is the merge-relevant state of a pull request.
 type PRState struct {
-	Number         int    `json:"number"`
-	HTMLURL        string `json:"html_url"`
-	State          string `json:"state"` // open | closed
-	Merged         bool   `json:"merged"`
-	Mergeable      *bool  `json:"mergeable"` // nil while GitHub computes it
-	MergeableState string `json:"mergeable_state"`
-	MergeCommitSHA string `json:"merge_commit_sha"`
-	Head           struct {
+	Number         int       `json:"number"`
+	HTMLURL        string    `json:"html_url"`
+	State          string    `json:"state"` // open | closed
+	Merged         bool      `json:"merged"`
+	Mergeable      *bool     `json:"mergeable"` // nil while GitHub computes it
+	MergeableState string    `json:"mergeable_state"`
+	MergeCommitSHA string    `json:"merge_commit_sha"`
+	MergedAt       time.Time `json:"merged_at"`
+	Base           struct {
+		Ref string `json:"ref"`
+	} `json:"base"`
+	Head struct {
 		SHA string `json:"sha"`
 	} `json:"head"`
 }
