@@ -81,8 +81,8 @@ work → (unit tests ‖ lint ‖ local-stack-test ‖ qa-test) → open-pull-re
   branch with input `sha` (the bad release) and waits for it. The workflow must
   make the previous release's build current again without rebuilding (web-games
   deletes the bad build's registry tags, so Image Updater falls back to the
-  previous one). `wait-for-rollback` then waits for `run.previous_sha`, the merge's
-  first parent. The source revert still follows, so `main` matches production.
+  previous one). `wait-for-rollback` confirms each endpoint reports the version observed before the merge.
+  If a baseline is missing, confirmation fails. `run.previous_sha` remains the merge's first parent. The source revert still follows, so `main` matches production.
 - With `deploy.argocd_app`, `wait_for_deploy` sets Argo CD's refresh annotation on
   that Application each poll, so a write-back rolls out in seconds instead of at
   Argo's next git poll. The server's service account needs get/patch on that

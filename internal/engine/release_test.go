@@ -21,23 +21,24 @@ import (
 
 // fakeWorld stands in for GitHub, the deployed app and VictoriaMetrics.
 type fakeWorld struct {
-	mu        sync.Mutex
-	mergeable any    // nil, true or false
-	state     string // mergeable_state
-	merged    bool
-	merges    int
-	merged8   bool             // a second PR, for two runs releasing at once
-	mainCI    []map[string]any // check runs on the merge commit (the release build)
-	behind    int              // commits on main the PR head does not contain
-	checks    []map[string]any // check runs
-	version   string
-	metric    string // value returned by every PromQL query; "" = query error
-	appStatus int
-	down      bool             // every GitHub/metrics/app request fails with 502
-	noVersion bool             // the version endpoint drops the connection (no HTTP answer)
-	files     []map[string]any // the PR's changed files
-	page      string           // body of the probed page
-	prHead    string           // PR #7 head when it moved after CI ("" = headsha)
+	mu            sync.Mutex
+	mergeable     any    // nil, true or false
+	state         string // mergeable_state
+	merged        bool
+	merges        int
+	merged8       bool             // a second PR, for two runs releasing at once
+	mainCI        []map[string]any // check runs on the merge commit (the release build)
+	behind        int              // commits on main the PR head does not contain
+	checks        []map[string]any // check runs
+	secondVersion string
+	version       string
+	metric        string // value returned by every PromQL query; "" = query error
+	appStatus     int
+	down          bool             // every GitHub/metrics/app request fails with 502
+	noVersion     bool             // the version endpoint drops the connection (no HTTP answer)
+	files         []map[string]any // the PR's changed files
+	page          string           // body of the probed page
+	prHead        string           // PR #7 head when it moved after CI ("" = headsha)
 
 	dispatches  []map[string]any // rollback workflow dispatch bodies
 	rollbackRun map[string]any   // the dispatched run, once GitHub lists it
@@ -116,7 +117,7 @@ func (w *fakeWorld) handler(t *testing.T) http.Handler {
 			}
 			conn.Close()
 		case p == "/version":
-			reply(map[string]any{"commit": w.version})
+			reply(map[string]any{"commit": w.version, "worker": w.secondVersion})
 		case p == "/app":
 			rw.WriteHeader(w.appStatus)
 		case p == "/page":
@@ -554,12 +555,13 @@ const rollbackNodes = `    ship:
 `
 
 func TestFastRollbackRestoresThePreviousRelease(t *testing.T) {
-	w := &fakeWorld{state: "clean", mergeable: true, version: "oldsha0000000", metric: "0.5", appStatus: 200,
+	w := &fakeWorld{state: "clean", mergeable: true, version: "abcdef0123456", secondVersion: "bbccddeeff", metric: "0.5", appStatus: 200,
 		checks: []map[string]any{{"name": "test", "status": "completed", "conclusion": "success"}}}
 	h, id := releaseFlow(t, w, func(d *config.Deploy) {
 		d.Rollback = &config.RollbackSpec{Workflow: "rollback.yml"}
+		d.Versions = append(d.Versions, config.VersionProbe{URL: d.Versions[0].URL, Field: "worker"})
 		d.ArgoCDApp, d.ArgoCDNamespace = "sandbox-app", "argocd"
-	}, rollbackNodes)
+	}, strings.Replace(rollbackNodes, "${{ run.previous_sha }}", "previous_release", 1))
 	var refreshes []string
 	h.e.SetArgoRefresher(func(_ context.Context, ns, app string) error {
 		refreshes = append(refreshes, ns+"/"+app)
@@ -579,7 +581,7 @@ func TestFastRollbackRestoresThePreviousRelease(t *testing.T) {
 		t.Fatalf("merge outputs %s", vs[1].Outputs)
 	}
 
-	w.set(func(w *fakeWorld) { w.version = "mergedsha0000001" })
+	w.set(func(w *fakeWorld) { w.version, w.secondVersion = "mergedsha0000001", "mergedsha0000001" })
 	for i := 0; i < 8 && len(w.dispatches) == 0; i++ {
 		h.e.Tick(h.ctx) // deployed → soak degrades → rollback dispatches
 	}
@@ -603,16 +605,43 @@ func TestFastRollbackRestoresThePreviousRelease(t *testing.T) {
 	w.set(func(w *fakeWorld) { w.rollbackRun["status"], w.rollbackRun["conclusion"] = "completed", "success" })
 	h.e.Tick(h.ctx) // rolled back → restored waits for the previous commit
 	h.e.Tick(h.ctx)
-	if v := h.current(id); v.Node != "restored" || !strings.Contains(v.Progress, "Waiting for oldsha0") {
+	if v := h.current(id); v.Node != "restored" || !strings.Contains(v.Progress, "abcdef0") {
 		t.Fatalf("restored should wait for the previous release: %+v (%s)", v, h.path(id))
 	}
-	w.set(func(w *fakeWorld) { w.version = "oldsha0000000" })
+	w.set(func(w *fakeWorld) { w.version = "abcdef0123456" })
+	h.e.Tick(h.ctx)
+	if v := h.current(id); v.Node != "restored" || !strings.Contains(v.Progress, "bbccdde") {
+		t.Fatalf("the worker must return to its own baseline: %+v", v)
+	}
+	w.set(func(w *fakeWorld) { w.secondVersion = "bbccddeeff" })
 	h.e.Tick(h.ctx)
 	if got := h.path(id); !strings.HasSuffix(got, "soak:degraded rollback:rolled_back restored:deployed") {
 		t.Fatalf("path %s", got)
 	}
 	if len(w.dispatches) != 1 {
 		t.Errorf("dispatched %d times", len(w.dispatches))
+	}
+}
+
+// A rollback workflow can succeed for an externally merged PR or an older run
+// that has no pre-merge observation. Route that uncertainty to the report.
+func TestRollbackWithoutBaselineRoutesToTimeout(t *testing.T) {
+	w := &fakeWorld{state: "clean", mergeable: true, merged: true, version: "mergedsha0000001", metric: "0.5", appStatus: 200,
+		checks: []map[string]any{{"name": "test", "status": "completed", "conclusion": "success"}}}
+	h, id := releaseFlow(t, w, func(d *config.Deploy) {
+		d.Rollback = &config.RollbackSpec{Workflow: "rollback.yml"}
+	}, strings.Replace(rollbackNodes, "${{ run.previous_sha }}", "previous_release", 1))
+	for i := 0; i < 12 && len(w.dispatches) == 0; i++ {
+		h.e.Tick(h.ctx)
+	}
+	w.set(func(w *fakeWorld) {
+		w.rollbackRun = map[string]any{"id": 42, "status": "completed", "conclusion": "success", "created_at": time.Now().UTC().Format(time.RFC3339)}
+	})
+	for i := 0; i < 6 && !store.RunDone(h.run(id).Status); i++ {
+		h.e.Tick(h.ctx)
+	}
+	if v := h.current(id); v.Node != "restored" || v.Outcome != "timeout" || !strings.Contains(v.Summary, "no pre-merge version") {
+		t.Fatalf("expected a routed, unconfirmed rollback: %+v (%s)", v, h.path(id))
 	}
 }
 

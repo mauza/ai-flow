@@ -121,9 +121,9 @@ spec:
     restored:
       type: action
       action: wait_for_deploy
-      with: { expect: "${{ run.previous_sha }}" }
+      with: { expect: previous_release }
       outcomes: [deployed, timeout, unreachable]
-      next: { deployed: triage, timeout: triage, unreachable: rollback_unreachable_report }
+      next: { deployed: triage, timeout: rollback_unconfirmed_report, unreachable: rollback_unreachable_report }
     triage:
       type: llm
       model: gpt-6.1-sol
@@ -179,13 +179,22 @@ spec:
           is not established; the release's health is unconfirmed. Nothing was
           reverted. Check production.
       next: { done: $fail }
+    rollback_unconfirmed_report:
+      type: action
+      action: comment_task
+      with:
+        body: |
+          The rollback workflow completed, but the version probes could not confirm the
+          pre-merge release. Check the restored deployment before considering a source revert.
+          Probe details: ${{ nodes.restored.outputs.log_tail ?? "" }}
+      next: { done: $fail }
     rollback_unreachable_report:
       type: action
       action: comment_task
       with:
         body: |
           Production unreachable after the fast rollback of ${{ run.merged_sha }}:
-          the previous release ${{ run.previous_sha }} gave no HTTP answer either,
+          the version endpoints gave no HTTP answer while checking the previous release,
           which points at infrastructure rather than the release but does not prove
           it. Last errors: ${{ nodes.restored.outputs.log_tail ?? "" }}
           The release's health is unconfirmed and nothing was reverted.

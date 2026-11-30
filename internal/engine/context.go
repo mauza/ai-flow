@@ -69,7 +69,7 @@ func (e *Engine) checkedTemplateContext(ctx context.Context, r *store.Run, res *
 			if sha, _ := outputs["sha"].(string); sha != "" {
 				runCtx["merged_sha"] = sha
 			}
-			// run.previous_sha: what was live before that merge (rollback target).
+			// run.previous_sha: the first parent of that merge.
 			if prev, _ := outputs["previous_sha"].(string); prev != "" {
 				runCtx["previous_sha"] = prev
 			}
@@ -559,7 +559,7 @@ func (e *Engine) runAction(ctx context.Context, r *store.Run, res *resolve.Resol
 	e.publishVisit(r.ID, v.Seq)
 	switch n.Action {
 	case "merge_pull_request":
-		return e.mergePR(ctx, r, res, with)
+		return e.mergePR(ctx, r, res, v, with)
 	case "wait_for_checks":
 		return e.waitForChecks(ctx, r, res, v, with)
 	case "wait_for_deploy":

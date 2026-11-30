@@ -60,6 +60,7 @@ func TestReleasePipelineRoutesUnreachableToAReport(t *testing.T) {
 	for _, c := range []struct{ node, outcome, to string }{
 		{"live", "unreachable", "live"},
 		{"live", "exhausted", "unreachable_report"},
+		{"restored", "timeout", "rollback_unconfirmed_report"},
 		{"restored", "unreachable", "rollback_unreachable_report"},
 		{"triage", "infrastructure", "infrastructure_report"},
 	} {
@@ -74,6 +75,7 @@ func TestReleasePipelineRoutesUnreachableToAReport(t *testing.T) {
 	// Each report ends the run without a revert and states observed facts, not a cause.
 	for id, facts := range map[string][]string{
 		"unreachable_report":          {"Last errors", "No rollback ran", "not established", "unconfirmed", "Check production"},
+		"rollback_unconfirmed_report": {"could not confirm", "before considering a source revert"},
 		"rollback_unreachable_report": {"previous release", "Last errors", "does not prove", "unconfirmed", "Check production"},
 		"infrastructure_report":       {"nodes.triage.outputs.cause", "not a confirmed cause", "unconfirmed", "Check production"},
 	} {
