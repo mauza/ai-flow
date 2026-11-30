@@ -292,12 +292,14 @@ presets:
     description: Make the code change the task asks for.
     grants: []
     skills: [small-diffs]
-    prompt: |
+    # Exactly the text production's applied improvement set (no trailing newline),
+    # so a catalog sync does not conflict with it.
+    prompt: |-
       Implement the task in this repository.
       - Look around first: read the relevant files before editing.
       - Keep the change as small as possible.
-      - Run the project's tests with bash if there are any, and fix failures you caused.
       - Before declaring completion, trace changed behavior through affected callers and shared dependencies, and add regression tests for those integration paths, including failure and recovery cases.
+      - Run the project's tests with bash if there are any, and fix failures you caused.
       Return done when implemented, stuck with concrete blockers otherwise. Do not claim unrun checks passed.
     outputs: { summary_of_change: string }
     outcomes: [done, stuck]
