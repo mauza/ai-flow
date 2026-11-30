@@ -81,6 +81,7 @@ type UpstreamStatus struct {
 	Allowed        bool       `json:"allowed"`
 	LimitReached   bool       `json:"limit_reached,omitempty"`
 	CooldownUntil  int64      `json:"cooldown_until,omitempty"`
+	ExhaustedUntil int64      `json:"exhausted_until,omitempty"` // upstream said the quota is used up
 	FetchedAt      int64      `json:"fetched_at,omitempty"`
 	Stale          bool       `json:"stale,omitempty"`
 	Error          string     `json:"error,omitempty"`
@@ -152,7 +153,21 @@ type Tracker struct {
 	mu        sync.RWMutex
 	probes    map[string]*probeState
 	cooldowns map[string]time.Time
+	exhausted map[string]time.Time // reported quota exhaustion, until the upstream's reset
+	kv        StateStore
 }
+
+// StateStore persists exhausted-until times across control-plane restarts.
+type StateStore interface {
+	SetKV(ctx context.Context, key, value string) error
+	ListKV(ctx context.Context, prefix string) (map[string]string, error)
+}
+
+const (
+	exhaustedKeyPrefix = "quota/exhausted/"
+	// defaultExhaustedFor applies when the upstream gives no reset time.
+	defaultExhaustedFor = 5 * time.Hour
+)
 
 func New(cfg *config.Config, st UsageReader) *Tracker {
 	return &Tracker{
@@ -162,11 +177,64 @@ func New(cfg *config.Config, st UsageReader) *Tracker {
 		now:       time.Now,
 		probes:    map[string]*probeState{},
 		cooldowns: map[string]time.Time{},
+		exhausted: map[string]time.Time{},
 	}
+}
+
+// SetStateStore makes quota exhaustion survive a restart; Run loads it.
+func (t *Tracker) SetStateStore(kv StateStore) { t.kv = kv }
+
+func (t *Tracker) loadState(ctx context.Context) {
+	if t.kv == nil {
+		return
+	}
+	rows, err := t.kv.ListKV(ctx, exhaustedKeyPrefix)
+	if err != nil {
+		slog.Warn("load quota exhaustion", "err", err)
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for k, v := range rows {
+		if until, err := time.Parse(time.RFC3339, v); err == nil && until.After(t.now()) {
+			t.exhausted[strings.TrimPrefix(k, exhaustedKeyPrefix)] = until
+		}
+	}
+}
+
+// RecordQuotaExhausted marks an upstream unavailable until its quota resets
+// (resetIn from the error message; defaultExhaustedFor when unknown). Unlike a
+// rate-limit cooldown it is not clamped: a weekly quota can be days out.
+func (t *Tracker) RecordQuotaExhausted(upstream string, resetIn time.Duration) {
+	if upstream == "" {
+		return
+	}
+	if resetIn <= 0 {
+		resetIn = defaultExhaustedFor
+	}
+	until := t.now().Add(resetIn)
+	t.mu.Lock()
+	t.exhausted[upstream] = until
+	t.mu.Unlock()
+	if t.kv != nil {
+		if err := t.kv.SetKV(context.Background(), exhaustedKeyPrefix+upstream, until.UTC().Format(time.RFC3339)); err != nil {
+			slog.Warn("persist quota exhaustion", "upstream", upstream, "err", err)
+		}
+	}
+}
+
+// Unavailable reports whether an upstream's quota is known to be used up, and
+// until when.
+func (t *Tracker) Unavailable(upstream string) (time.Time, bool) {
+	t.mu.RLock()
+	until := t.exhausted[upstream]
+	t.mu.RUnlock()
+	return until, until.After(t.now())
 }
 
 // Run polls upstream quota endpoints periodically and prunes old usage rows.
 func (t *Tracker) Run(ctx context.Context) {
+	t.loadState(ctx)
 	t.Refresh(ctx)
 	interval := t.cfg.Current().Env.LLM.Pacing.EffectivePollInterval()
 	if interval < 15*time.Second {
@@ -474,6 +542,12 @@ func (t *Tracker) PlannerSummary(ctx context.Context, project string) string {
 		if !ok {
 			continue
 		}
+		if st.ExhaustedUntil > 0 {
+			fmt.Fprintf(&sb, "- `%s`: quota EXHAUSTED, unavailable for %s; do not assign these models: %s.\n",
+				st.Name, formatDurationShort(time.UnixMilli(st.ExhaustedUntil).Sub(t.now()).Round(time.Minute)), strings.Join(models, ", "))
+			hasTight = true
+			continue
+		}
 		if st.Mode == ModeThrottle || st.Mode == ModeHold {
 			hasTight = true
 		} else {
@@ -576,11 +650,14 @@ func (t *Tracker) evalUpstream(cfg *config.Config, name string, up config.Upstre
 
 	t.mu.RLock()
 	ps := t.probes[name]
-	cd := t.cooldowns[name]
+	cd, ex := t.cooldowns[name], t.exhausted[name]
 	t.mu.RUnlock()
 
 	if cd.After(now) {
 		st.CooldownUntil = cd.UnixMilli()
+	}
+	if ex.After(now) {
+		st.ExhaustedUntil = ex.UnixMilli()
 	}
 
 	// 1. Live upstream probe windows (authoritative account-wide usage).
@@ -648,6 +725,18 @@ func (t *Tracker) evalUpstream(cfg *config.Config, name string, up config.Upstre
 		}
 	}
 
+	// The upstream itself said the quota is gone: that beats any estimate.
+	if st.ExhaustedUntil > 0 {
+		for i := range st.Windows {
+			w := &st.Windows[i]
+			w.UsedPercent, w.RemainingPercent, w.Mode, w.IntervalFactor = 100, 0, ModeHold, 0
+		}
+		st.Mode = ModeHold
+		st.IntervalFactor = 0
+		st.ConcurrencyCap = 0
+		st.Reason = fmt.Sprintf("%s quota exhausted (resets in %s)", name, formatDurationShort(time.UnixMilli(st.ExhaustedUntil).Sub(now).Round(time.Minute)))
+		return st
+	}
 	// Combine windows into upstream pacing posture.
 	if st.LimitReached || !st.Allowed {
 		st.Mode = ModeHold

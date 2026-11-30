@@ -27,6 +27,7 @@ type Planner struct {
 	llm          *llm.Client
 	gh           *github.Client
 	quotaSummary func(ctx context.Context, project string) string
+	unavailable  func(upstream string) (time.Time, bool)
 }
 
 func New(cfg *config.Config, c *llm.Client, gh *github.Client) *Planner {
@@ -37,6 +38,12 @@ func New(cfg *config.Config, c *llm.Client, gh *github.Client) *Planner {
 // quota headroom into the planner's system prompt.
 func (p *Planner) SetQuotaSummary(fn func(ctx context.Context, project string) string) {
 	p.quotaSummary = fn
+}
+
+// SetUpstreamUnavailable attaches a check for upstreams whose quota is used up;
+// their models are left off the planner's menu until the reset.
+func (p *Planner) SetUpstreamUnavailable(fn func(upstream string) (time.Time, bool)) {
+	p.unavailable = fn
 }
 
 type Request struct {
@@ -469,6 +476,11 @@ func (p *Planner) systemPromptCtx(ctx context.Context, proj *config.Project) str
 	menu := ProjectEligibility(p.cfg.Current(), proj)
 	for _, name := range menu.AllowedModels {
 		m := cat.Models[name]
+		if p.unavailable != nil {
+			if _, out := p.unavailable(m.Upstream); out {
+				continue
+			}
+		}
 		fmt.Fprintf(&sb, "- `%s`: size %s, context %d tokens, tool use %s, cost %s. %s\n", name, orDash(m.Size), m.ContextTokens, orDash(m.ToolUse), orDash(m.Cost), m.Notes)
 	}
 	sb.WriteString("\n## Runtimes (container images, `runtime:`; the default is fine for most nodes)\n\n")
