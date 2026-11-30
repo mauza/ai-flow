@@ -63,6 +63,12 @@ func Resolve(f *flow.Flow, cfg *config.Config) *Resolved {
 			n.Preset = name
 			if p, ok := cfg.Catalog.Presets[name]; ok {
 				fill(&n.Node, &p.Node)
+				if raw.Outcomes == nil && len(p.OptionalOutcomes) > 0 {
+					n.Outcomes = slices.DeleteFunc(slices.Clone(n.Outcomes), func(o string) bool {
+						_, routed := raw.Next[o]
+						return !routed && slices.Contains(p.OptionalOutcomes, o)
+					})
+				}
 			}
 		}
 		fillDefaults(&n.Node, f.Spec.Defaults)

@@ -1,0 +1,160 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mauza/ai-flow/internal/config"
+	"github.com/mauza/ai-flow/internal/engine"
+	"github.com/mauza/ai-flow/internal/flow"
+	"github.com/mauza/ai-flow/internal/github"
+	"github.com/mauza/ai-flow/internal/store"
+)
+
+// fleetApp has two projects ("sandbox" and "other") on one fake GitHub that
+// lists one open ai-flow draft that conflicts, and one foreign pull request.
+func fleetApp(t *testing.T) *App {
+	t.Helper()
+	a, _ := reportApp(t, narrative)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/o/sandbox/pulls":
+			created := time.Now().Add(-10 * 24 * time.Hour).UTC().Format(time.RFC3339)
+			fmt.Fprintf(w, `[{"number":7,"html_url":"https://github.com/o/sandbox/pull/7","title":"Retry flaky CI","draft":true,"created_at":%q,"head":{"ref":"ai-flow/retry","sha":"abc"}},
+				{"number":8,"html_url":"https://github.com/o/sandbox/pull/8","title":"mine","created_at":%q,"head":{"ref":"feature/mine","sha":"def"}}]`, created, created)
+		case r.URL.Path == "/repos/o/other/pulls":
+			fmt.Fprint(w, `[]`)
+		case r.URL.Path == "/repos/o/sandbox/pulls/7":
+			fmt.Fprint(w, `{"number":7,"state":"open","mergeable":false,"mergeable_state":"dirty"}`)
+		case strings.HasSuffix(r.URL.Path, "/check-runs"):
+			fmt.Fprint(w, `{"check_runs":[]}`)
+		case strings.HasSuffix(r.URL.Path, "/status"):
+			fmt.Fprint(w, `{"statuses":[]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	a.GitHub = github.New(srv.URL, "t")
+	cfg := a.Cfg.Current()
+	cfg.Catalog.Grants["repo/ai-flow-sandbox"].URL = "https://github.com/o/sandbox.git"
+	cfg.Catalog.Grants["repo/other"] = &config.Grant{Kind: config.GrantGit, URL: "https://github.com/o/other.git"}
+	other := *cfg.Projects["sandbox"]
+	other.Metadata.Name = "other"
+	other.Spec.Repo = "repo/other"
+	other.Spec.Schedules = nil
+	cfg.Projects["other"] = &other
+	return a
+}
+
+func TestFleetEvidenceAcrossProjects(t *testing.T) {
+	a := fleetApp(t)
+	ctx := context.Background()
+	cfg := a.Cfg.Current()
+
+	for i, p := range []string{"sandbox", "other", "other"} {
+		r := releaseRun(t, a, fmt.Sprintf("ci%d", i), store.RunFailed, "ci:failed")
+		mark(t, a, r, map[string]any{"project": p, "current_node": "ci", "error": fmt.Sprintf("ci failed on abc123%d after %d attempts\nmore detail", i, i+2)})
+	}
+	lim := releaseRun(t, a, "lim", store.RunFailed)
+	mark(t, a, lim, map[string]any{"project": "other", "current_node": "plan", "error": "upstream said 429 rate limit exceeded"})
+	back := releaseRun(t, a, "back", store.RunFailed, "ship:merged", "live:deployed", "soak:degraded", "back:rolled_back")
+	mark(t, a, back, map[string]any{"error": "error rate doubled"})
+	waits := releaseRun(t, a, "waits", store.RunSucceeded)
+	mark(t, a, waits, map[string]any{"pr_url": "https://github.com/o/sandbox/pull/7"})
+	merged := releaseRun(t, a, "merged-since", store.RunSucceeded)
+	mark(t, a, merged, map[string]any{"pr_url": "https://github.com/o/sandbox/pull/99"}) // no longer open
+
+	if err := a.Engine.UpsertLedger(ctx, "other", engine.LedgerEntry{Key: "k", Title: "Bad cache", Status: engine.LedgerReverted, Summary: "broke login"}); err != nil {
+		t.Fatal(err)
+	}
+	b := fmt.Sprintf(`{"start":1,"end":2,"heading":"2026-11-16 to 2026-11-22","markdown":"Shipped one page.\n\n### Shipped","created_at":%d}`, store.Now())
+	if err := a.Store.SetKV(ctx, engine.ChangelogKey("other", 2), b); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Projects["sandbox"].Spec.Schedules = []config.ProjectSchedule{{Name: "improve", Every: flow.Duration{Duration: time.Hour}, Flow: "x"}}
+	a.saveScheduleState(ctx, "sandbox", "improve", ScheduleState{LastStatus: "skipped", LastReason: "2 ai-flow pull request(s) wait to be merged or closed (max 2)", LastRunAt: store.Now() - 5*24*3600*1000})
+	if err := a.Store.CreateProposal(ctx, &store.ImprovementProposal{ID: "p1", TargetKind: TargetPlanner, Target: "guidance", Title: "Tighten planner", BeforeHash: "h"}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := a.FleetEvidence(ctx, 7*24*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"## Fleet evidence (7d)",
+		"3 run(s) in other, sandbox, node ci: ci failed on # after # attempts (e.g. `ci failed on abc1232 after 4 attempts`)",
+		"### Failed on limits or quota\n\n- 1 run(s) in other, node plan:",
+		"sandbox run " + waits.ID + " ended at https://github.com/o/sandbox/pull/7 (open draft)",
+		"sandbox run " + back.ID + ": error rate doubled",
+		"other reverted: Bad cache: broke login",
+		"sandbox/improve (last started 5d ago): skipped: 2 ai-flow pull request(s)",
+		"sandbox #7 Retry flaky CI, open 10d, draft, conflicting, no checks ran https://github.com/o/sandbox/pull/7",
+		"pending improvement proposal p1 on planner:guidance",
+		"other (2026-11-16 to 2026-11-22): Shipped one page.",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	for _, not := range []string{"pull/99", "pull/8", "feature/mine"} {
+		if strings.Contains(got, not) {
+			t.Errorf("unexpected %q", not)
+		}
+	}
+	if strings.Count(got, "run(s) in") != 2 {
+		t.Errorf("want one cause group and one limit group:\n%s", got)
+	}
+	t.Logf("\n%s", got)
+}
+
+func TestFleetEvidenceWindowExcludesOlderRuns(t *testing.T) {
+	a := fleetApp(t)
+	old := releaseRun(t, a, "old", store.RunFailed, "ci:failed")
+	mark(t, a, old, map[string]any{"error": "ancient failure", "finished_at": time.Now().Add(-30 * 24 * time.Hour).UnixMilli()})
+	got, err := a.FleetEvidence(context.Background(), 7*24*time.Hour)
+	if err != nil || strings.Contains(got, "ancient") {
+		t.Fatalf("%v\n%s", err, got)
+	}
+}
+
+func TestFleetEvidenceTrimsLowestImpactToBudget(t *testing.T) {
+	var items []fleetItem
+	for i := 0; i < 400; i++ {
+		items = append(items, fleetItem{fmt.Sprintf("failure number %03d %s", i, strings.Repeat("x", 60)), 500 + (i % 7)})
+	}
+	items = append(items, fleetItem{"THE WORST", 5000}, fleetItem{"low impact tail", 1})
+	secs := []fleetSection{{title: "Failed runs by cause", items: items}, {title: "Quota", items: []fleetItem{{"a: mode hold", 700}}}}
+	got := renderFleet("7d", secs, 4<<10)
+	if len(got) > 4<<10 {
+		t.Fatalf("%d bytes over budget", len(got))
+	}
+	for _, want := range []string{"THE WORST", "a: mode hold", "_Trimmed to fit 4 KB, lowest impact first: "} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	if strings.Contains(got, "low impact tail") {
+		t.Error("the lowest impact item survived")
+	}
+	if !strings.Contains(got, " from Failed runs by cause") {
+		t.Errorf("trim note names no section:\n%s", got[len(got)-200:])
+	}
+}
+
+func TestParseWindow(t *testing.T) {
+	if d, err := ParseWindow("7d"); err != nil || d != 7*24*time.Hour {
+		t.Fatalf("%v %v", d, err)
+	}
+	for _, bad := range []string{"", "x", "5m", "200d"} {
+		if _, err := ParseWindow(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

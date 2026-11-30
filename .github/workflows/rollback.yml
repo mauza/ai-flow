@@ -1,0 +1,65 @@
+name: Rollback
+
+# Fast rollback for the images CI publishes: removes the YYYYMMDD-HHMMSS tags
+# from a release's images so the deployment's newest-build tag strategy (Argo CD
+# Image Updater) falls back to the previous release. The build keeps its
+# sha-<sha> tag for forensics. Needs repository variables HARBOR_API (for
+# example https://registry.example.com/api/v2.0) and HARBOR_PROJECT, and the
+# same secrets CI pushes with.
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full commit SHA of the release to roll back
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rollback
+  cancel-in-progress: false
+
+jobs:
+  rollback:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Untag the release in Harbor
+        env:
+          HARBOR_API: ${{ vars.HARBOR_API }}
+          HARBOR_PROJECT: ${{ vars.HARBOR_PROJECT }}
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::sha must be a full 40-character commit SHA, got '$SHA'"
+            exit 1
+          fi
+          if [ -z "$HARBOR_API" ] || [ -z "$HARBOR_PROJECT" ]; then
+            echo "::error::set the repository variables HARBOR_API and HARBOR_PROJECT"
+            exit 1
+          fi
+          api="$HARBOR_API/projects/$HARBOR_PROJECT/repositories"
+          removed=0
+          for repo in ai-flow ai-flow-agent ai-flow-agent-go ai-flow-agent-web; do
+            art="$api/$repo/artifacts/sha-$SHA"
+            if ! tags=$(curl -fsS -u "$REGISTRY_USERNAME:$REGISTRY_PASSWORD" "$art/tags?page_size=100"); then
+              echo "::error::no $repo image tagged sha-$SHA"
+              exit 1
+            fi
+            for t in $(jq -r '.[].name' <<<"$tags"); do
+              if [[ "$t" =~ ^[0-9]{8}-[0-9]{6}$ ]]; then
+                curl -fsS -u "$REGISTRY_USERNAME:$REGISTRY_PASSWORD" -X DELETE "$art/tags/$t"
+                echo "untagged $repo:$t"
+                removed=$((removed + 1))
+              fi
+            done
+          done
+          if [ "$removed" -eq 0 ]; then
+            echo "::error::release $SHA has no deployable tags left (already rolled back?)"
+            exit 1
+          fi

@@ -49,7 +49,12 @@ import (
 	"github.com/mauza/ai-flow/web"
 )
 
-var version = "dev"
+// Set by -ldflags (see the Makefile); empty when unknown.
+var (
+	version   = "dev"
+	commit    string
+	buildTime string
+)
 
 type multiFlag []string
 
@@ -211,6 +216,7 @@ func serverCmd(ctx context.Context, args []string) error {
 			return err
 		}
 		k := launcher.NewKube(cs, env)
+		k.Version = version
 		launch, pods = k, k
 		refresh = k.RefreshArgoApp
 	}
@@ -235,22 +241,29 @@ func serverCmd(ctx context.Context, args []string) error {
 		}
 	}
 	llmc.OnLimit = qt.RecordLimitHit
+	llmc.OnQuota = qt.RecordQuotaExhausted
+	qt.SetStateStore(st)
 	pl := planner.New(cfg, llmc, gh)
 	pl.SetQuotaSummary(qt.PlannerSummary)
+	pl.SetUpstreamUnavailable(qt.Unavailable)
 	a := &app.App{Cfg: cfg, Store: st, Engine: eng, Planner: pl, Hub: h, LLM: llmc, GitHub: gh, Obj: obj, Quota: qt,
 		Workspaces: workspace.New(filepath.Join(env.Server.DataDir, "workspaces"), gh, store.Now)}
 	if n := notify.New(env.Notify); n != nil {
 		a.Notifier = n
 	}
 	eng.SetTaskCreator(a.CreateTaskFromFlow)
+	eng.SetNorthStar(a.NorthStar)
+	pl.SetNorthStar(a.NorthStar)
 	eng.OnRunDone(a.OnRunFinished)
 	br := broker.New(cfg, st, eng, signer, obj, h, pods, mcpx.NewPool(env.MCP.Servers))
 	br.SetLimitHook(qt.RecordLimitHit)
+	br.SetQuotaHook(qt.RecordQuotaExhausted)
 
 	ui, err := server.New(a, obj, web.FS())
 	if err != nil {
 		return err
 	}
+	ui.Build = server.BuildInfo{Version: version, Commit: commit, BuildTime: buildTime}
 	var lin *intake.Linear
 	if env.Linear.Enabled {
 		if lin, err = intake.NewLinear(cfg, a); err != nil {

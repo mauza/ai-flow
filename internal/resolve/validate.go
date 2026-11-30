@@ -1,6 +1,7 @@
 package resolve
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -305,15 +306,18 @@ func (v *validator) checkNode(n *Node, raw *flow.Node) {
 		}
 		// An action can emit every outcome of its spec, so all must be routed.
 		allowed := append([]string{}, spec.Outcomes...)
+		required := append([]string{}, spec.Outcomes...)
+		allowed = append(allowed, spec.Optional...)
 		if spec.Waits {
 			allowed = append(allowed, flow.OutcomeTimeout)
+			required = append(required, flow.OutcomeTimeout)
 		}
 		for _, o := range n.Outcomes {
 			if !slices.Contains(allowed, o) {
 				v.errf(id, "outcomes", "%q is not an outcome of %s (%s)", o, n.Action, strings.Join(allowed, ", "))
 			}
 		}
-		for _, o := range allowed {
+		for _, o := range required {
 			if !slices.Contains(n.Outcomes, o) {
 				v.errf(id, "outcomes", "%s can emit %q: declare and route it", n.Action, o)
 			}
@@ -323,6 +327,7 @@ func (v *validator) checkNode(n *Node, raw *flow.Node) {
 				v.warnf(id, "with."+k, "declared but not enforced: %s ignores %q (accepts %s)", n.Action, k, strings.Join(spec.With, ", "))
 			}
 		}
+		v.checkWithValues(id, n)
 		if n.Action == "rollback_deploy" && (v.r.Project == nil || v.r.Project.Spec.Deploy == nil || v.r.Project.Spec.Deploy.Rollback == nil) {
 			v.errf(id, "action", "rollback_deploy needs the project's deploy.rollback workflow")
 		}
@@ -464,6 +469,8 @@ func (v *validator) checkModelNode(n *Node) {
 		}
 		if ol.Then != "" && !slices.Contains(flow.LimitActions, ol.Then) {
 			v.errf(id, "llm.on_limit."+kind+".then", "must be one of %s", strings.Join(flow.LimitActions, ", "))
+		} else if ol.Then == flow.ActRetry || ol.Then == flow.ActWait {
+			v.errf(id, "llm.on_limit."+kind+".then", "%s would repeat the action that just ran out; use fail, fallback or outcome", ol.Then)
 		}
 		if (ol.Action == flow.ActFallback || ol.Then == flow.ActFallback) && len(n.LLM.Fallbacks) == 0 {
 			v.warnf(id, "llm.on_limit."+kind, "fallback without llm.fallbacks behaves like fail")
@@ -545,6 +552,48 @@ func (v *validator) checkGrants(n *Node) {
 				v.warnf(n.ID, "grants", "%q: only agent nodes can call MCP tools", g)
 			}
 		}
+	}
+}
+
+// checkWithValues rejects literal `with` values an action would refuse at run
+// time, so the planner repairs them before a run spends tokens. A value with a
+// template is only known then; the actions read those leniently.
+func (v *validator) checkWithValues(id string, n *Node) {
+	literal := func(key string) (string, bool) {
+		val, ok := n.With[key]
+		if !ok {
+			return "", false
+		}
+		if s, isStr := val.(string); isStr {
+			return s, !strings.Contains(s, "${{")
+		}
+		b, err := json.Marshal(val)
+		return string(b), err == nil
+	}
+	duration := func(key string) {
+		if s, ok := literal(key); ok && strings.TrimSpace(s) != "" {
+			var d flow.Duration
+			if err := d.UnmarshalJSON([]byte(strconv.Quote(strings.TrimSpace(s)))); err != nil {
+				v.errf(id, "with."+key, "%v", err)
+			}
+		}
+	}
+	switch n.Action {
+	case "query_metrics":
+		if s, ok := literal("queries"); ok && strings.TrimSpace(s) != "" {
+			if _, err := config.ParseHealthQueries(s); err != nil {
+				v.errf(id, "with.queries", "%v", err)
+			}
+		}
+	case "merge_pull_request":
+		if s, ok := literal("method"); ok && s != "" && !slices.Contains([]string{"merge", "squash", "rebase"}, s) {
+			v.errf(id, "with.method", "%q is not a merge method (merge, squash or rebase)", s)
+		}
+	case "wait_for_checks":
+		duration("settle")
+	case "check_health":
+		duration("duration")
+		duration("sustain")
 	}
 }
 

@@ -1,0 +1,16 @@
+title: Make automatic improvement apply safe under concurrent edits and policy changes
+activity: learn-safely
+release: r1-measure-and-stop-waste
+order: 9
+persona: ai-flow
+story: As a product owner I want automatic prompt and preset edits to never overwrite my own edits or exceed their daily cap so that autonomy does not cost me control.
+description: Review found that auto-apply checks the proposal hash and builds a whole replacement entry before taking the config lock, rechecks neither the enabled flag nor the cap at apply time, counts the cap over the newest 200 proposals by creation time, and can change config without recording the decision or ledger entry if a later write fails.
+acceptance:
+  - Under the config write lock, apply re-reads the entry, verifies the expected hash and edits only the proposed field; a concurrent UI save is never lost (test).
+  - The current improvement.auto_apply setting and the daily cap (counted in SQL by decision time) are checked at apply time (tests for disable-while-drafting and for 200 newer manual proposals).
+  - Config edit, proposal decision and a durable ledger-write record commit together; ledger delivery retries by proposal id.
+metrics:
+  - self-r1-done
+status: todo
+value: high
+confidence: high

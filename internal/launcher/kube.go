@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"fmt"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,6 +39,24 @@ type Kube struct {
 	cs   kubernetes.Interface
 	cfg  *config.Environment
 	pull corev1.PullPolicy
+	// Version replaces ${AI_FLOW_IMAGE_TAG} in a runtime image when the
+	// environment variable of that name is empty.
+	Version string
+}
+
+// imageTagVar is the placeholder a runtime image may use so it follows the
+// control plane's own image tag (the chart sets the variable from image.tag).
+const imageTagVar = "AI_FLOW_IMAGE_TAG"
+
+func expandImage(image, version string) string {
+	if !strings.Contains(image, "${"+imageTagVar+"}") {
+		return image
+	}
+	tag := os.Getenv(imageTagVar)
+	if tag == "" {
+		tag = version
+	}
+	return strings.ReplaceAll(image, "${"+imageTagVar+"}", tag)
 }
 
 // Client builds a clientset from in-cluster config, falling back to kubeconfig.
@@ -168,7 +187,7 @@ func (k *Kube) Launch(ctx context.Context, s engine.LaunchSpec) (string, error) 
 					},
 					Containers: []corev1.Container{{
 						Name:            "node",
-						Image:           s.Image,
+						Image:           expandImage(s.Image, k.Version),
 						ImagePullPolicy: k.pull,
 						Command:         []string{"ai-flow", "node"},
 						Env:             env,

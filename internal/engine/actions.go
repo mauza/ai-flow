@@ -40,8 +40,13 @@ func (e *Engine) execAction(ctx context.Context, r *store.Run, res *resolve.Reso
 		}
 		if deadline > 0 && store.Now() > deadline {
 			e.forget(key)
-			return e.finishAction(ctx, r, v, &actionResult{outcome: flow.OutcomeTimeout,
-				summary: fmt.Sprintf("Gave up after %s: %s", shortDuration(n.Timeout.Duration), strings.TrimSpace(v.Progress))})
+			res := &actionResult{outcome: flow.OutcomeTimeout,
+				summary: fmt.Sprintf("Gave up after %s: %s", shortDuration(n.Timeout.Duration), strings.TrimSpace(v.Progress))}
+			if errs, ok := neverAnswered(n, v); ok {
+				res = &actionResult{outcome: flow.OutcomeUnreachable, outputs: map[string]any{"log_tail": errs},
+					summary: fmt.Sprintf("No version endpoint gave any HTTP answer in %s (cause not established; release health unconfirmed): %s", shortDuration(n.Timeout.Duration), errs)}
+			}
+			return e.finishAction(ctx, r, v, res)
 		}
 		if last, ok := e.polls[key]; ok && time.Since(last) < e.PollInterval {
 			return nil
@@ -57,6 +62,14 @@ func (e *Engine) execAction(ctx context.Context, r *store.Run, res *resolve.Reso
 		if v.Deadline == 0 {
 			fields["deadline"] = v.StartedAt + n.Timeout.Duration.Milliseconds()
 		}
+		if out.outputs != nil {
+			// Progress that must survive a restart until the wait ends.
+			b, err := json.Marshal(out.outputs)
+			if err != nil {
+				return err
+			}
+			fields["outputs"] = string(b)
+		}
 		if out.summary != v.Progress {
 			e.hub.Publish(hub.Event{Type: "progress", ID: r.ID, Seq: v.Seq, Text: out.summary})
 		}
@@ -64,6 +77,23 @@ func (e *Engine) execAction(ctx context.Context, r *store.Run, res *resolve.Reso
 	}
 	e.forget(key)
 	return e.finishAction(ctx, r, v, out)
+}
+
+// neverAnswered reports, for a wait_for_deploy that declares unreachable and
+// is giving up, the last errors when no poll of the whole wait got an HTTP
+// answer from any version endpoint. A wait that recorded no poll is a timeout.
+func neverAnswered(n *resolve.Node, v *store.Visit) (string, bool) {
+	if n.Action != "wait_for_deploy" || !slices.Contains(n.Outcomes, flow.OutcomeUnreachable) {
+		return "", false
+	}
+	var seen struct {
+		Answered *bool  `json:"answered"`
+		LogTail  string `json:"log_tail"`
+	}
+	if json.Unmarshal(v.Outputs, &seen) != nil || seen.Answered == nil || *seen.Answered {
+		return "", false
+	}
+	return seen.LogTail, true
 }
 
 func (e *Engine) forget(key string) {
@@ -492,7 +522,7 @@ func (e *Engine) waitForChecks(ctx context.Context, r *store.Run, res *resolve.R
 }
 
 // waitForDeploy waits until every version endpoint reports the expected commit.
-func (e *Engine) waitForDeploy(ctx context.Context, r *store.Run, res *resolve.Resolved, with map[string]string) (*actionResult, error) {
+func (e *Engine) waitForDeploy(ctx context.Context, r *store.Run, res *resolve.Resolved, v *store.Visit, with map[string]string) (*actionResult, error) {
 	d, err := e.deployOf(r, res)
 	if err != nil {
 		return nil, err
@@ -506,12 +536,19 @@ func (e *Engine) waitForDeploy(ctx context.Context, r *store.Run, res *resolve.R
 			return nil, err
 		}
 	}
-	var pending []string
+	var pending, errs []string
 	var version string
+	// Whether any poll of this wait got an HTTP answer survives in the
+	// visit's outputs, so a restart does not forget it.
+	var prior struct{ Answered bool }
+	json.Unmarshal(v.Outputs, &prior)
+	answered := prior.Answered
 	for _, p := range d.Versions {
-		got, err := e.probeVersion(ctx, p)
+		got, ok, err := e.probeVersion(ctx, p)
+		answered = answered || ok
 		if err != nil {
 			pending = append(pending, fmt.Sprintf("%s: %v", p.URL, err))
+			errs = append(errs, fmt.Sprintf("%s: %v", p.URL, err))
 			continue
 		}
 		version = got
@@ -527,7 +564,9 @@ func (e *Engine) waitForDeploy(ctx context.Context, r *store.Run, res *resolve.R
 			return failed, nil
 		}
 		e.refreshArgo(ctx, d)
-		return waiting("Waiting for %s to go live; %s", short(expect), strings.Join(pending, "; ")), nil
+		w := waiting("Waiting for %s to go live; %s", short(expect), strings.Join(pending, "; "))
+		w.outputs = map[string]any{"answered": answered, "log_tail": strings.Join(errs, "; ")}
+		return w, nil
 	}
 	return &actionResult{outcome: "deployed", summary: fmt.Sprintf("%s is live on every version endpoint", short(expect)), outputs: map[string]any{"version": version}}, nil
 }
@@ -551,23 +590,27 @@ func (e *Engine) lastMerge(ctx context.Context, r *store.Run, res *resolve.Resol
 	return "", rejectf("nothing merged in this run yet; set with.expect")
 }
 
-func (e *Engine) probeVersion(ctx context.Context, p config.VersionProbe) (string, error) {
+// probeVersion reads one endpoint's commit. answered says the endpoint gave
+// an HTTP response, even an unhealthy or unreadable one: only a connection
+// error, DNS failure or deadline is silence.
+func (e *Engine) probeVersion(ctx context.Context, p config.VersionProbe) (version string, answered bool, err error) {
 	body, err := e.get(ctx, p.URL)
 	if err != nil {
-		return "", err
+		var st *statusError
+		return "", errors.As(err, &st), err
 	}
 	if p.Field == "" {
-		return strings.ToLower(strings.TrimSpace(string(body))), nil
+		return strings.ToLower(strings.TrimSpace(string(body))), true, nil
 	}
 	var doc map[string]any
 	if err := json.Unmarshal(body, &doc); err != nil {
-		return "", fmt.Errorf("not JSON")
+		return "", true, fmt.Errorf("not JSON")
 	}
 	s, _ := doc[p.Field].(string)
 	if s == "" {
-		return "", fmt.Errorf("no %q field", p.Field)
+		return "", true, fmt.Errorf("no %q field", p.Field)
 	}
-	return strings.ToLower(strings.TrimSpace(s)), nil
+	return strings.ToLower(strings.TrimSpace(s)), true, nil
 }
 
 // checkHealth soaks the deployment: each poll runs every health query and
@@ -717,10 +760,15 @@ func (e *Engine) get(ctx context.Context, u string) ([]byte, error) {
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		return nil, &statusError{resp.StatusCode}
 	}
 	return body, nil
 }
+
+// statusError is a non-2xx response: the server answered.
+type statusError struct{ code int }
+
+func (s *statusError) Error() string { return fmt.Sprintf("HTTP %d", s.code) }
 
 func sameCommit(a, b string) bool {
 	a, b = strings.ToLower(a), strings.ToLower(b)
@@ -920,7 +968,8 @@ func (e *Engine) queryMetrics(ctx context.Context, r *store.Run, res *resolve.Re
 	}
 	var queries []config.HealthQuery
 	if raw := strings.TrimSpace(with["queries"]); raw != "" {
-		if err := json.Unmarshal([]byte(raw), &queries); err != nil {
+		var err error
+		if queries, err = config.ParseHealthQueries(raw); err != nil {
 			return nil, rejectf("query_metrics with.queries: %v", err)
 		}
 	} else {

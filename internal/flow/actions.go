@@ -10,6 +10,7 @@ import (
 // until it finishes or its timeout passes, which adds a `timeout` outcome.
 type ActionSpec struct {
 	Outcomes []string
+	Optional []string // outcomes a node may declare and route, emitted only when it does; others need not route them
 	With     []string // accepted `with` keys
 	Outputs  map[string]any
 	Waits    bool
@@ -42,10 +43,10 @@ var Actions = map[string]ActionSpec{
 		Doc: "waits for GitHub CI (check runs and statuses) on ref (default: the run branch head; use a merge sha for post-merge build/deploy workflows); checks: names to require. Outcomes: passed, failed (outputs.failed; also when the run's PR conflicts with its base, since GitHub then runs no PR CI), none (no CI reported within settle, default 2m), timeout.",
 	},
 	"wait_for_deploy": {
-		Outcomes: []string{"deployed"}, With: []string{"expect"},
+		Outcomes: []string{"deployed"}, Optional: []string{OutcomeUnreachable}, With: []string{"expect"},
 		Outputs: map[string]any{"version": "string", "failed": []any{"string"}, "log_tail": "string"},
 		Waits:   true, Timeout: 20 * time.Minute,
-		Doc: "waits until every version endpoint of the project's deploy target reports the expected commit (default: the run's latest merge). Outcomes: deployed, timeout (also at once when CI on that commit fails: outputs.failed, outputs.log_tail).",
+		Doc: "waits until every version endpoint of the project's deploy target reports the expected commit (default: the run's latest merge). Outcomes: deployed, timeout (the endpoints answered but never with that commit, or answered unhealthy; also at once when CI on that commit fails: outputs.failed, outputs.log_tail), and optionally unreachable (no endpoint gave any HTTP answer for the whole wait, outputs.log_tail has the last errors): the probes cannot tell an outside outage from a release that stops every instance starting, so never roll back or revert on it alone; keep probing, then report what was observed and that release health is unconfirmed.",
 	},
 	"run_workflow": {
 		Outcomes: []string{"succeeded", "failed"}, With: []string{"workflow", "note"},
@@ -68,7 +69,7 @@ var Actions = map[string]ActionSpec{
 	"query_metrics": {
 		Outcomes: []string{"ok", "alert", "unavailable"}, With: []string{"queries"},
 		Outputs: map[string]any{"alerts": []any{"string"}, "summary": "string"},
-		Doc:     "queries Prometheus/VictoriaMetrics once using the project's observability/deploy health queries (or with.queries JSON list of {name,query,max}). Outcomes: ok, alert (outputs.alerts), unavailable.",
+		Doc:     "queries Prometheus/VictoriaMetrics once using the project's observability/deploy health queries (or with.queries, a list of {name,query,max} objects or bare PromQL strings, max 0). Outcomes: ok, alert (outputs.alerts), unavailable.",
 	},
 	"create_tasks": {
 		Outcomes: []string{"created", "none"}, With: []string{"items", "max", "plan", "source"},

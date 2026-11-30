@@ -13,7 +13,9 @@ CLUSTER   ?= ai-flow
 NAMESPACE ?= ai-flow
 CONFIG    ?= deploy/config
 VERSION   ?= $(shell git describe --always --dirty 2>/dev/null || echo dev)
-LDFLAGS   := -s -w -X main.version=$(VERSION)
+COMMIT    ?= $(shell git rev-parse HEAD 2>/dev/null)
+BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+LDFLAGS   := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildTime=$(BUILD_TIME)
 KCTX      ?= kind-$(CLUSTER)
 KUBECTL   := kubectl --context $(KCTX)
 HELM      := helm --kube-context $(KCTX)
@@ -71,7 +73,7 @@ helm-check:
 	helm template ai-flow deploy/chart -f deploy/chart/values-kind.yaml --set garage.existingSecret=ci-garage-secret --set secretName=ci-control-plane-secrets > /dev/null
 
 images: build-linux
-	docker build -f deploy/images/control-plane.Dockerfile -t ai-flow:dev .
+	docker build -f deploy/images/control-plane.Dockerfile --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) --build-arg BUILD_TIME=$(BUILD_TIME) -t ai-flow:dev .
 	docker build -f deploy/images/agent.Dockerfile -t ai-flow-agent:dev .
 	docker build -f deploy/images/agent-go.Dockerfile -t ai-flow-agent-go:dev .
 	docker build -f deploy/images/agent-web.Dockerfile -t ai-flow-agent-web:dev .

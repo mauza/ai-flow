@@ -2,7 +2,10 @@
 # the flow base): verify locally and in CI, ship by merging, confirm the
 # rollout, soak on health checks, and roll back automatically if degraded:
 # first the fast rollback (redeploy the previous release, no rebuild), then the
-# source revert at normal pace.
+# source revert at normal pace. A production that no version endpoint answers
+# at all (unreachable) cannot be told apart from an outside outage: the flow
+# keeps probing a bounded while, then reports what it observed (release health
+# unconfirmed) and never reverts.
 # Copy and specialize project, runtime, grants and the test command.
 apiVersion: ai-flow/v1alpha1
 kind: Flow
@@ -99,7 +102,10 @@ spec:
     live:
       type: action
       action: wait_for_deploy
-      next: { deployed: soak, timeout: rollback }
+      outcomes: [deployed, timeout, unreachable]
+      max_visits: 3
+      on_exhausted: unreachable_report
+      next: { deployed: soak, timeout: rollback, unreachable: live }
     soak:
       type: action
       action: check_health
@@ -116,17 +122,22 @@ spec:
       type: action
       action: wait_for_deploy
       with: { expect: "${{ run.previous_sha }}" }
-      next: { deployed: triage, timeout: triage }
+      outcomes: [deployed, timeout, unreachable]
+      next: { deployed: triage, timeout: triage, unreachable: rollback_unreachable_report }
     triage:
       type: llm
       model: gpt-6.1-sol
       prompt: |
         Production degraded after this release. Relate the violated health
         checks in the previous step to the released diff: likely cause, evidence,
-        and what to fix before shipping again.
+        and what to fix before shipping again. Answer infrastructure instead
+        when production is down for reasons outside the diff: the previous
+        release is also unhealthy or unreachable, the errors are connection
+        level, and the changed files cannot affect startup or serving; then
+        cause names those facts as the evidence.
       outputs: { cause: string, fix: string }
-      outcomes: [diagnosed]
-      next: { diagnosed: revert }
+      outcomes: [diagnosed, infrastructure]
+      next: { diagnosed: revert, infrastructure: infrastructure_report }
     revert:
       type: check
       grants: ["repo/template:write"]
@@ -151,3 +162,42 @@ spec:
       type: action
       action: merge_pull_request
       next: { merged: $fail, conflict: $fail, blocked: $fail, timeout: $fail }
+
+    # No version endpoint answered. The probes cannot tell an outside outage from
+    # a release that stops every instance starting, so these reports state what
+    # was observed, leave the source alone, and send a person to production. The
+    # merged release is neither confirmed healthy nor undone.
+    unreachable_report:
+      type: action
+      action: comment_task
+      with:
+        body: |
+          Production unreachable: no version endpoint gave any HTTP answer after
+          ${{ run.merged_sha }} merged, over repeated waits. Last errors:
+          ${{ nodes.live.outputs.log_tail ?? "" }}
+          No rollback ran. Whether this release or an outside outage is the cause
+          is not established; the release's health is unconfirmed. Nothing was
+          reverted. Check production.
+      next: { done: $fail }
+    rollback_unreachable_report:
+      type: action
+      action: comment_task
+      with:
+        body: |
+          Production unreachable after the fast rollback of ${{ run.merged_sha }}:
+          the previous release ${{ run.previous_sha }} gave no HTTP answer either,
+          which points at infrastructure rather than the release but does not prove
+          it. Last errors: ${{ nodes.restored.outputs.log_tail ?? "" }}
+          The release's health is unconfirmed and nothing was reverted.
+          Check production.
+      next: { done: $fail }
+    infrastructure_report:
+      type: action
+      action: comment_task
+      with:
+        body: |
+          Triage of ${{ run.merged_sha }} concluded production is down for reasons
+          outside the diff: ${{ nodes.triage.outputs.cause }}
+          This is a judgement from the evidence above, not a confirmed cause. The
+          release's health is unconfirmed and nothing was reverted. Check production.
+      next: { done: $fail }

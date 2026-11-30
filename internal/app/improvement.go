@@ -19,10 +19,12 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/mauza/ai-flow/internal/config"
+	"github.com/mauza/ai-flow/internal/engine"
 	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/hub"
 	"github.com/mauza/ai-flow/internal/ids"
 	"github.com/mauza/ai-flow/internal/llm"
+	"github.com/mauza/ai-flow/internal/northstar"
 	"github.com/mauza/ai-flow/internal/store"
 )
 
@@ -813,6 +815,7 @@ func (a *App) GradeRunSync(ctx context.Context, runID string) ([]*store.RunGrade
 			fmt.Fprintf(&user, "\nProject agent instructions (%s):\n%s\n", run.Project, clip(strings.TrimSpace(p.Spec.Agent.Instructions), 2500))
 		}
 	}
+	user.WriteString("\n" + northstar.Section(a.NorthStar(ctx, run.Project)))
 	user.WriteString("\n<run_record>\n")
 	user.WriteString(record)
 	user.WriteString("\n</run_record>\n")
@@ -1227,6 +1230,7 @@ type ImproverRunStatus struct {
 	ProposalsCreated int      `json:"proposals_created"`
 	SkippedClusters  int      `json:"skipped_clusters"`
 	ProposalIDs      []string `json:"proposal_ids,omitempty"`
+	AutoApplied      []string `json:"auto_applied,omitempty"`
 	Error            string   `json:"error,omitempty"`
 }
 
@@ -1254,8 +1258,8 @@ type improverReply struct {
 }
 
 // RunImprover inspects eligible unreviewed agent failure clusters and drafts
-// pending prompt edit proposals for human review. Proposals are never applied
-// automatically.
+// pending prompt edit proposals for human review. Proposals are applied only
+// when improvement.auto_apply is on, within its daily cap.
 func (a *App) RunImprover(ctx context.Context, opts ImproverOptions) (*ImproverRunStatus, error) {
 	a.improverMu.Lock()
 	defer a.improverMu.Unlock()
@@ -1367,6 +1371,9 @@ func (a *App) RunImprover(ctx context.Context, opts ImproverOptions) (*ImproverR
 		status.ProposalsCreated++
 		status.ProposalIDs = append(status.ProposalIDs, prop.ID)
 		pendingKey[target] = true
+		if cfg.Catalog.Improvement.AutoApply && a.autoApplyProposal(ctx, prop) {
+			status.AutoApplied = append(status.AutoApplied, prop.ID)
+		}
 	}
 	return status, nil
 }
@@ -1376,6 +1383,9 @@ func (a *App) draftProposalForCluster(ctx context.Context, modelName string, cfg
 	fmt.Fprintf(&user, "Target: %s:%s\nFailures: %d runs, %d failing grades; rubrics: %s; themes: %s\n",
 		cl.TargetKind, cl.Target, len(cl.RunIDs), cl.Count, strings.Join(cl.Rubrics, ", "), strings.Join(cl.Themes, ", "))
 	fmt.Fprintf(&user, "\n## Current text (%s)\n```\n%s\n```\n", beforeHash, beforeText)
+	if cl.TargetKind == TargetProjectAgent || cl.TargetKind == TargetProjectPlanner {
+		user.WriteString("\n" + northstar.Section(a.NorthStar(ctx, cl.Target)))
+	}
 
 	if len(rejected) > 0 {
 		user.WriteString("\n## Previously rejected proposals for this target (DO NOT re-propose equivalent edits)\n")
@@ -1559,6 +1569,68 @@ func (a *App) ApplyProposal(ctx context.Context, id, by, note, editedAfterText s
 		a.Hub.Publish(hub.Event{Type: "improvement", ID: id})
 	}
 	return updated, warnings, nil
+}
+
+// autoApplyProposal applies a freshly drafted proposal as author "auto" unless
+// the install already auto-applied improvement.auto_apply_max_per_day in the
+// last day. A conflict or validation failure leaves it pending, as a person
+// would find it. It reports whether the proposal was applied.
+func (a *App) autoApplyProposal(ctx context.Context, prop *store.ImprovementProposal) bool {
+	limit := a.Cfg.Current().Catalog.Improvement.EffectiveAutoApplyMax()
+	done, err := a.Store.ListProposals(ctx, store.ProposalFilter{Status: store.ProposalApplied, Limit: 200})
+	if err != nil {
+		slog.Warn("auto-apply: leaving proposal pending", "proposal", prop.ID, "err", err)
+		return false
+	}
+	recent := 0
+	for _, p := range done {
+		if p.DecidedBy == autoAuthor && p.DecidedAt > store.Now()-24*time.Hour.Milliseconds() {
+			recent++
+		}
+	}
+	if recent >= limit {
+		slog.Info("auto-apply: daily cap reached, proposal stays pending", "proposal", prop.ID, "cap", limit)
+		return false
+	}
+	applied, _, err := a.ApplyProposal(ctx, prop.ID, autoAuthor, "applied automatically (improvement.auto_apply)", "", false)
+	if err != nil {
+		slog.Warn("auto-apply: leaving proposal pending", "proposal", prop.ID, "err", err)
+		return false
+	}
+	a.ledgerAutoApplied(ctx, applied)
+	return true
+}
+
+const autoAuthor = "auto"
+
+// ledgerAutoApplied records an automatic apply as shipped in the ledger of each
+// project it touches (the target project, and the projects of the evidence
+// runs), so the changelog and fleet evidence show it.
+func (a *App) ledgerAutoApplied(ctx context.Context, prop *store.ImprovementProposal) {
+	var projects []string
+	if prop.TargetKind == TargetProjectAgent || prop.TargetKind == TargetProjectPlanner {
+		projects = append(projects, prop.Target)
+	}
+	runID := ""
+	for _, id := range prop.EvidenceRuns {
+		if r, err := a.Store.GetRun(ctx, id); err == nil {
+			runID = cmpOr(runID, id)
+			if r.Project != "" && !slices.Contains(projects, r.Project) {
+				projects = append(projects, r.Project)
+			}
+		}
+	}
+	for _, project := range projects {
+		err := a.Engine.UpsertLedger(ctx, project, engine.LedgerEntry{
+			Key: "auto-proposal-" + prop.ID, Title: prop.Title, Category: "auto-improvement", Status: engine.LedgerShipped,
+			Summary:  oneLineClip(prop.Reason, 300),
+			Evidence: fmt.Sprintf("proposal %s on %s:%s, hash %s -> %s", prop.ID, prop.TargetKind, prop.Target, prop.BeforeHash, prop.AfterHash),
+			RunID:    runID,
+		})
+		if err != nil {
+			slog.Warn("auto-apply: ledger", "project", project, "proposal", prop.ID, "err", err)
+		}
+	}
 }
 
 // markApplied protects the fields a proposal changed, and only those, from

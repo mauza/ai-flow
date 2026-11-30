@@ -1,0 +1,70 @@
+title: Self-improvement
+description: Make ai-flow's own results measurable, remove the known causes of waste and stalls, and let it release itself safely, so every linked product gets better faster.
+personas:
+  - id: product-owner
+    name: Product owner
+    description: Links repositories, owns each product's mission and principles, reads summaries and the changelog, and steps in only when asked.
+  - id: ai-flow
+    name: ai-flow (self-honing pass)
+    description: Reviews its own record on a schedule and ships fixes to its engine, presets and validation.
+journey:
+  - id: measure
+    title: Measure what ai-flow delivers
+    description: Know, from data rather than prose, how much verified work ships and what it costs.
+    activities:
+      - id: outcome-metrics
+        title: Export run outcomes and shipped-work metrics
+        description: Bounded Prometheus metrics for run outcomes, failure causes, shipped changes and stalls.
+        persona: product-owner
+  - id: stop-waste
+    title: Stop waste and stalls
+    description: Remove the recurring reasons runs fail or end without shipping.
+    activities:
+      - id: limits-and-models
+        title: Respect quota and model availability
+        description: Never plan or run work on a provider that cannot serve it; fall back instead of failing.
+        persona: ai-flow
+      - id: ship-not-park
+        title: Ship instead of parking work
+        description: Pull requests reach a merge decision; QA harness gaps do not block shippable work.
+        persona: ai-flow
+  - id: self-release
+    title: Release itself safely
+    description: ai-flow merges, deploys, soaks and rolls back its own releases without a person.
+    activities:
+      - id: self-soak
+        title: Prove its own releases healthy
+        description: Health signals that show the control plane is scheduling and progressing runs after a release.
+        persona: ai-flow
+      - id: learn-safely
+        title: Apply improvements and check they helped
+        description: Auto-applied prompt and preset improvements are evaluated and undone when they make results worse.
+        persona: ai-flow
+releases:
+  - id: r1-measure-and-stop-waste
+    title: R1 — Measure and stop the known waste
+    goal: The north-star metric and its guardrails are measurable, and the failure classes seen in production no longer recur.
+    status: in_progress
+  - id: r2-safe-self-release
+    title: R2 — Safe self-release and learning
+    goal: ai-flow ships its own releases and its own improvements, and undoes the ones that make results worse.
+    status: planned
+metrics:
+  - id: self-r1-done
+    title: R1 completion
+    description: Percentage of R1 tasks marked done.
+    kind: delivery
+    measure: done_ratio
+    release: r1-measure-and-stop-waste
+    target: 100
+    direction: up
+    unit: '%'
+  - id: self-r2-done
+    title: R2 completion
+    description: Percentage of R2 tasks marked done.
+    kind: delivery
+    measure: done_ratio
+    release: r2-safe-self-release
+    target: 100
+    direction: up
+    unit: '%'

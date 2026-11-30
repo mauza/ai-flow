@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -59,9 +61,10 @@ type CompleteResponse struct {
 type Error struct {
 	Status     string
 	Message    string
-	RateLimit  bool
+	RateLimit  bool // transient; never set together with QuotaLimit
 	QuotaLimit bool
 	AuthError  bool
+	ResetIn    time.Duration // QuotaLimit only, when the message says
 }
 
 func (e *Error) Error() string {
@@ -323,13 +326,74 @@ func FormatMessages(msgs []Message) (system, prompt string) {
 
 func classifyError(status, msg string) *Error {
 	low := strings.ToLower(msg)
+	lim := ParseLimit(msg)
 	return &Error{
 		Status:     status,
 		Message:    truncate(msg, 600),
-		RateLimit:  strings.Contains(low, "rate limit") || strings.Contains(low, "429") || strings.Contains(low, "resource_exhausted") || strings.Contains(low, "too many requests"),
-		QuotaLimit: strings.Contains(low, "quota") || strings.Contains(low, "capacity"),
+		RateLimit:  lim.RateLimit,
+		QuotaLimit: lim.Quota,
+		ResetIn:    lim.ResetIn,
 		AuthError:  strings.Contains(low, "authentication required") || strings.Contains(low, "unauthorized") || strings.Contains(low, "401") || strings.Contains(low, "403") || strings.Contains(low, "invalid_grant"),
 	}
+}
+
+// Limit is what agy error output says about the account's limits.
+type Limit struct {
+	Quota     bool          // subscription quota exhausted until ResetIn passes
+	RateLimit bool          // transient throttling
+	ResetIn   time.Duration // zero when the message gives none
+}
+
+var (
+	quotaRe = regexp.MustCompile(`(?i)\bquota (reached|exceeded|exhausted)\b|exceeded your (current )?quota|out of quota`)
+	rateRe  = regexp.MustCompile(`(?i)rate limit|too many requests|resource_exhausted|\b(at|over) capacity\b`)
+	resetRe = regexp.MustCompile(`(?i)resets? in ((?:\d+(?:\.\d+)?\s*[a-z]+[\s,]*(?:and\s+)?)+)`)
+	unitRe  = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(days?|hours?|hrs?|minutes?|mins?|seconds?|secs?|d|h|m|s)`)
+)
+
+// ParseLimit classifies agy error output. It matches the quota message or the
+// structured `AGY_ERROR: {...}` line, never a bare "quota" or "429" elsewhere.
+// Quota wins over rate limit: the real quota error is also a 429.
+func ParseLimit(text string) Limit {
+	structured := false
+	if _, js, ok := strings.Cut(text, "AGY_ERROR:"); ok {
+		var e struct {
+			Status    string `json:"status"`
+			ErrorCode int    `json:"error_code"`
+		}
+		structured = json.NewDecoder(strings.NewReader(strings.TrimSpace(js))).Decode(&e) == nil &&
+			(e.Status == "RESOURCE_EXHAUSTED" || e.ErrorCode == 429)
+	}
+	switch {
+	case quotaRe.MatchString(text):
+		return Limit{Quota: true, ResetIn: parseResetIn(text)}
+	case structured || rateRe.MatchString(text):
+		return Limit{RateLimit: true}
+	}
+	return Limit{}
+}
+
+// parseResetIn reads "Resets in 95h41m42s", "resets in 2d", "reset in 30 minutes".
+func parseResetIn(msg string) time.Duration {
+	m := resetRe.FindStringSubmatch(msg)
+	if m == nil {
+		return 0
+	}
+	var d time.Duration
+	for _, u := range unitRe.FindAllStringSubmatch(m[1], -1) {
+		n, _ := strconv.ParseFloat(u[1], 64)
+		unit := time.Second
+		switch strings.ToLower(u[2][:1]) {
+		case "d":
+			unit = 24 * time.Hour
+		case "h":
+			unit = time.Hour
+		case "m":
+			unit = time.Minute
+		}
+		d += time.Duration(n * float64(unit))
+	}
+	return d
 }
 
 func cleanExecEnv(home string) []string {

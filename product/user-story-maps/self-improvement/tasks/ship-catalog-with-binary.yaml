@@ -1,0 +1,20 @@
+title: Ship the repository catalog with the binary, safely
+activity: self-soak
+release: r2-safe-self-release
+order: 3
+persona: ai-flow
+story: As ai-flow I want my presets, templates and skills to ship with my own releases so that a merged preset fix reaches production without a person syncing config files.
+description: Today catalog changes reach production only when a person syncs the deployment's config files. A first attempt (a base layer under the config files) was pulled before release because review reproduced data loss; this card carries those failures as acceptance criteria.
+acceptance:
+  - An invalid embedded catalog (for example `presets` not a map) is strictly decoded and rejected; nothing is deleted and the last good baseline is kept (test).
+  - Rolling the binary back to an older release restores the older catalog entries it ships, including where the files hold a stale verbatim copy (test v1 → v2 → v1).
+  - Removing a deployment's override from its files resolves the entry from the embedded catalog instead of deleting it (test).
+  - A failed or undecodable read of the ownership metadata fails closed (no baseline advance), while a missing key is treated as first adoption (test).
+  - A deployment's deliberate overrides (models, runtimes, grants, planner guidance) are never replaced by an embedded change (test).
+depends_on:
+  - self-soak-signals
+metrics:
+  - self-r2-done
+status: todo
+value: high
+confidence: medium

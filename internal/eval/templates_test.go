@@ -3,6 +3,7 @@ package eval
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mauza/ai-flow/internal/config"
@@ -36,5 +37,57 @@ func TestTemplatesValidate(t *testing.T) {
 				t.Error(issue)
 			}
 		})
+	}
+}
+
+// An outage is not a bad release: the release pipeline answers unreachable by
+// probing again (bounded) and then reporting, and never by a rollback or revert.
+func TestReleasePipelineRoutesUnreachableToAReport(t *testing.T) {
+	const root = "../../examples/templates"
+	cfg, err := config.Load(filepath.Join(root, "config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "release-pipeline.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := flow.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := resolve.Resolve(f, cfg).Nodes
+	for _, c := range []struct{ node, outcome, to string }{
+		{"live", "unreachable", "live"},
+		{"live", "exhausted", "unreachable_report"},
+		{"restored", "unreachable", "rollback_unreachable_report"},
+		{"triage", "infrastructure", "infrastructure_report"},
+	} {
+		got := n[c.node].OnExhausted
+		if c.outcome != "exhausted" {
+			got = n[c.node].Next[c.outcome]
+		}
+		if got != c.to {
+			t.Errorf("%s %s routes to %q, want %q", c.node, c.outcome, got, c.to)
+		}
+	}
+	// Each report ends the run without a revert and states observed facts, not a cause.
+	for id, facts := range map[string][]string{
+		"unreachable_report":          {"Last errors", "No rollback ran", "not established", "unconfirmed", "Check production"},
+		"rollback_unreachable_report": {"previous release", "Last errors", "does not prove", "unconfirmed", "Check production"},
+		"infrastructure_report":       {"nodes.triage.outputs.cause", "not a confirmed cause", "unconfirmed", "Check production"},
+	} {
+		if next := n[id].Next; len(next) != 1 || next["done"] != flow.Fail {
+			t.Errorf("%s must end the run without a revert: %v", id, next)
+		}
+		body, _ := n[id].With["body"].(string)
+		for _, f := range facts {
+			if !strings.Contains(body, f) {
+				t.Errorf("%s lacks %q", id, f)
+			}
+		}
+		if strings.Contains(body, "not caused by this release") {
+			t.Errorf("%s asserts a cause the probes cannot establish", id)
+		}
 	}
 }

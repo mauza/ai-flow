@@ -1,0 +1,16 @@
+title: Never leave a CI-skipping commit at the head of a pull request
+activity: ship-not-park
+release: r1-measure-and-stop-waste
+order: 4
+persona: ai-flow
+story: As ai-flow I want every pull request head to run CI so that approved work is never stuck with no checks.
+description: A web-games PR sat approved with no checks because its last commit message contained "[skip ci]", which skips the whole pull_request run.
+acceptance:
+  - "Before opening or updating a pull request, the runner ensures the head commit message has no CI-skip marker ([skip ci], [ci skip], [no ci], or a skip-checks trailer), amending or adding an empty commit when needed."
+  - ci-checks reports "no checks ran" as its own outcome with the reason instead of waiting or passing.
+  - Tests cover both.
+metrics:
+  - self-r1-done
+status: todo
+value: medium
+confidence: high

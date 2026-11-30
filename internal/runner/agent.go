@@ -115,6 +115,7 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 
 	prompt := b.Prompt
 	var runErr error
+	limitTries, limitWaited := map[string]int{}, time.Duration(0)
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
 			prompt = fmt.Sprintf("You have not called %s yet. Call %s now with the outcome (one of: %s), a short summary, and the outputs.", finish, finish, strings.Join(b.Outcomes, ", "))
@@ -123,6 +124,13 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 		runErr = r.runHarness(ctx, h, h.args(s, prompt, attempt > 0), env, transcript, shim)
 		if _, err := os.Stat(resultPath); err == nil || stop() != nil || ctx.Err() != nil {
 			break
+		}
+		if name == "antigravity" {
+			if r.directLimit(ctx, shim, runErr, limitTries, &limitWaited) {
+				attempt-- // the limit policy said to run it again
+			} else if stop() != nil {
+				break
+			}
 		}
 	}
 
@@ -150,7 +158,8 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 			return &protocol.Result{Outcome: flow.OutcomeLimit, Summary: fmt.Sprintf("Stopped by %s: %s", st.Kind, st.Message),
 				Outputs: map[string]any{"limit": st.Kind}}
 		}
-		return &protocol.Result{Error: fmt.Sprintf("%s: %s", st.Kind, st.Message)}
+		// outputs.limit is the typed cause the scheduler reads; the text is for people.
+		return &protocol.Result{Error: fmt.Sprintf("%s: %s", st.Kind, st.Message), Outputs: map[string]any{"limit": st.Kind}}
 	}
 	res, err := readResult(resultPath)
 	if err != nil {

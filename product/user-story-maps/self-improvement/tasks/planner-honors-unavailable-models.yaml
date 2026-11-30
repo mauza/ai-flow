@@ -1,0 +1,16 @@
+title: Reject planned flows that use an unavailable provider
+activity: limits-and-models
+release: r1-measure-and-stop-waste
+order: 2
+persona: ai-flow
+story: As ai-flow I want flow validation to reject models whose provider is exhausted so that a run never starts on a provider that will fail it in seconds.
+description: The planner menu already drops models of an exhausted upstream, but nothing validates a planned or saved flow's model choices against quota state at start time.
+acceptance:
+  - Starting a run whose flow names a model on an upstream marked exhausted either swaps to the node's declared fallback or returns a validation error the planner repairs; the run never launches a pod for that model.
+  - A scheduled start that only has exhausted models available waits (the schedule holds) instead of failing the task.
+  - Tests cover planned flows, saved flows, and the hold.
+metrics:
+  - self-r1-done
+status: todo
+value: high
+confidence: high

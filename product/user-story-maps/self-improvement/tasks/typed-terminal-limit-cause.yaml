@@ -1,0 +1,15 @@
+title: Record a typed cause for the failure that actually ended a run
+activity: limits-and-models
+release: r1-measure-and-stop-waste
+order: 11
+persona: ai-flow
+story: As ai-flow I want every run's terminal failure to carry a typed cause so that quota failures never burn card attempts and real failures always do.
+description: Agent steps now record outputs.limit, but llm steps return only error text, and the scheduler scans back for any errored visit, so a recovered earlier quota error can exempt a later real failure.
+acceptance:
+  - Both agent and llm steps record a typed limit cause on the errored visit, and the run records the cause of its terminal transition.
+  - Card attempt counting uses only the terminal cause (tests for an llm quota failure and for a recovered quota error followed by a real failure).
+metrics:
+  - self-r1-done
+status: todo
+value: medium
+confidence: high

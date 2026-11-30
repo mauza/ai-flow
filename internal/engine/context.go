@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/mauza/ai-flow/internal/github"
+	"github.com/mauza/ai-flow/internal/northstar"
 	"github.com/mauza/ai-flow/internal/resolve"
 	"github.com/mauza/ai-flow/internal/store"
 	"github.com/mauza/ai-flow/internal/tmpl"
@@ -123,6 +124,9 @@ func (e *Engine) ContextMarkdown(ctx context.Context, r *store.Run, res *resolve
 	if res.Flow.Spec.Description != "" && res.Flow.Spec.Description != body {
 		fmt.Fprintf(&sb, "Flow goal: %s\n\n", res.Flow.Spec.Description)
 	}
+	if e.northStar != nil && r.Project != "" && (n.Type == flow.TypeAgent || n.Type == flow.TypeLLM) {
+		sb.WriteString(northstar.Section(e.northStar(ctx, r.Project)))
+	}
 
 	visits, _ := e.store.Visits(ctx, r.ID)
 	var cur *store.Visit
@@ -158,7 +162,7 @@ func (e *Engine) ContextMarkdown(ctx context.Context, r *store.Run, res *resolve
 			fmt.Fprintf(&sb, "- %s#%d → %s: %s\n", v.Node, v.Visit, v.Outcome, oneLine(v.Summary, 200))
 		}
 		sb.WriteString("\n")
-		writeLoopHistory(&sb, done)
+		writeLoopHistory(&sb, done, n.ID)
 	}
 	if r.Resumes > 0 && seq > r.ResumeSeq {
 		writeResume(&sb, r, visits)
@@ -171,6 +175,8 @@ func (e *Engine) ContextMarkdown(ctx context.Context, r *store.Run, res *resolve
 		pm := e.ProjectMap(ctx, r.Project)
 		writeProjectMap(&sb, pm)
 		writeLedgerContext(&sb, e.Ledger(ctx, r.Project))
+		entries, _ := e.Changelog(ctx, r.Project) // context only: what decodes is enough
+		sb.WriteString(ChangelogContext(entries))
 		if _, ok := n.Outputs["project_map"]; ok {
 			sb.WriteString("## Updating the project map\n\nReturn outputs.project_map: the whole updated map as markdown (at most ~15KB), for every later step and run to start from: " +
 				"architecture and data flow, each module and what it owns, entry points, how to run, test and build (exact commands), conventions, " +
@@ -371,9 +377,11 @@ const loopHistoryBudget = 8000
 
 // writeLoopHistory lists every pass of each step that ran more than once, with
 // its outputs, so a step in a loop can see all earlier feedback rather than only
-// the latest. When it is too long, the oldest passes are dropped first.
-func writeLoopHistory(sb *strings.Builder, done []*store.Visit) {
-	count := map[string]int{}
+// the latest. The step being prepared counts as a pass, so a step on its second
+// visit sees its first with outputs. When it is too long, the oldest passes
+// are dropped first.
+func writeLoopHistory(sb *strings.Builder, done []*store.Visit, cur string) {
+	count := map[string]int{cur: 1} // the visit being prepared is a pass too
 	for _, v := range done {
 		count[v.Node]++
 	}
@@ -505,6 +513,18 @@ type actionResult struct {
 	waiting          bool // not finished: summary is progress, poll again later
 }
 
+// withText is a non-string `with` value as the action reads it: JSON for a list
+// or object (a literal YAML list), fmt for a number or bool.
+func withText(v any) string {
+	switch v.(type) {
+	case []any, map[string]any:
+		if b, err := json.Marshal(v); err == nil {
+			return string(b)
+		}
+	}
+	return fmt.Sprint(v)
+}
+
 func (e *Engine) runAction(ctx context.Context, r *store.Run, res *resolve.Resolved, n *resolve.Node, v *store.Visit) (*actionResult, error) {
 	c, err := e.checkedTemplateContext(ctx, r, res, n)
 	if err != nil {
@@ -519,7 +539,7 @@ func (e *Engine) runAction(ctx context.Context, r *store.Run, res *resolve.Resol
 		if s, ok := v.(string); ok {
 			with[k], _ = RenderText(s, c)
 		} else {
-			with[k] = fmt.Sprint(v)
+			with[k] = withText(v)
 		}
 	}
 	// Read dependencies before marking delivery started. A transient database
@@ -543,7 +563,7 @@ func (e *Engine) runAction(ctx context.Context, r *store.Run, res *resolve.Resol
 	case "wait_for_checks":
 		return e.waitForChecks(ctx, r, res, v, with)
 	case "wait_for_deploy":
-		return e.waitForDeploy(ctx, r, res, with)
+		return e.waitForDeploy(ctx, r, res, v, with)
 	case "check_health":
 		return e.checkHealth(ctx, r, res, v, with)
 	case "run_workflow":

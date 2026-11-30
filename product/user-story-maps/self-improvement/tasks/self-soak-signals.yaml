@@ -1,0 +1,17 @@
+title: Health signals that prove a control-plane release works
+activity: self-soak
+release: r2-safe-self-release
+order: 1
+persona: ai-flow
+story: As ai-flow I want my own release soak to check that schedules tick and runs progress so that a release that boots but no longer works is rolled back.
+description: A self-deploy soak that only checks the pod is up misses a scheduler or engine that silently stopped working.
+acceptance:
+  - The control plane exports a scheduler heartbeat and run-progress metrics (visits started and finished), and a health query fails when no heartbeat is seen for 5 minutes or runs stop progressing while work is queued.
+  - The ai-flow project deploy.health uses them, and a test documents each query.
+depends_on:
+  - run-outcome-metrics
+metrics:
+  - self-r2-done
+status: todo
+value: high
+confidence: medium

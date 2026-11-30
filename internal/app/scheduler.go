@@ -13,8 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mauza/ai-flow/internal/antigravity"
 	"github.com/mauza/ai-flow/internal/config"
 	"github.com/mauza/ai-flow/internal/engine"
+	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/hub"
 	"github.com/mauza/ai-flow/internal/ids"
 	"github.com/mauza/ai-flow/internal/quota"
@@ -311,12 +313,20 @@ func (a *App) runSchedule(ctx context.Context, project string, sc config.Project
 		}
 		return a.runStoryMapSchedule(ctx, project, sc, rec, slots)
 	case sc.Task != nil && strings.TrimSpace(sc.Task.Title) != "":
+		body := sc.Task.Body
+		if sc.Task.Evidence == "fleet" {
+			ev, err := a.FleetEvidence(ctx, sc.Task.EffectiveWindow())
+			if err != nil {
+				return ScheduleState{}, fmt.Errorf("fleet evidence: %w", err)
+			}
+			body = strings.TrimSpace(body) + "\n\n" + ev
+		}
 		t := &store.Task{
 			ID:         ids.New("t"),
 			Source:     "schedule",
 			Identifier: sc.Name + "-" + time.UnixMilli(now).UTC().Format("2006-01-02"),
 			Title:      sc.Task.Title,
-			Body:       sc.Task.Body,
+			Body:       body,
 			Project:    project,
 		}
 		if err := a.createScheduledTask(ctx, t, rec); err != nil {
@@ -440,8 +450,10 @@ func cardHistory(works []*MapWork, maxAttempts int, retryBefore int64) (handled,
 				handled[id] = true
 				continue
 			}
-			if attempts[id]++; attempts[id] >= maxAttempts {
-				handled[id] = true
+			if !w.QuotaLimited {
+				if attempts[id]++; attempts[id] >= maxAttempts {
+					handled[id] = true
+				}
 			}
 			if failed[id] == nil {
 				failed[id] = w
@@ -449,6 +461,32 @@ func cardHistory(works []*MapWork, maxAttempts int, retryBefore int64) (handled,
 		}
 	}
 	return handled, completed, failed
+}
+
+// quotaLimited reports whether the run's failing step ended because an
+// upstream subscription quota ran out, which says nothing about the card, so it
+// costs no attempt. The runner records the limit kind on the visit's outputs.
+// Visits from before that are recognized only when they ran an antigravity
+// model and carry agy's own quota diagnostics, never by a bare "quota".
+func quotaLimited(cfg *config.Config, vs []*store.Visit) bool {
+	for i := len(vs) - 1; i >= 0; i-- {
+		v := vs[i]
+		if v.Status != store.VisitError {
+			continue
+		}
+		var out struct {
+			Limit string `json:"limit"`
+		}
+		if json.Unmarshal(v.Outputs, &out) == nil && out.Limit != "" {
+			return out.Limit == flow.LimitQuotaExhausted
+		}
+		m := cfg.Catalog.Models[v.Model]
+		if m == nil || !cfg.Env.LLM.Upstreams[m.Upstream].IsAntigravity() {
+			return false
+		}
+		return antigravity.ParseLimit(v.Error).Quota && (strings.Contains(v.Error, "AGY_ERROR:") || strings.Contains(v.Error, "Individual quota"))
+	}
+	return false
 }
 
 // retryNote tells the planner what went wrong the last time.
@@ -741,6 +779,7 @@ func (a *App) RunScheduleLoop(ctx context.Context) {
 		case <-ticker.C:
 			a.tickSchedules(ctx)
 			a.sendDigests(ctx, time.Now())
+			a.kickChangelogs(ctx, time.Now())
 			if n%10 == 0 {
 				a.reconcileLedgers(ctx)
 			}

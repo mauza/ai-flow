@@ -34,6 +34,15 @@ type Server struct {
 	token       string
 	extras      map[string]http.Handler
 	brokerReady func() bool
+	// Build says which release this is, for GET /api/version. Set before Handler.
+	Build BuildInfo
+}
+
+// BuildInfo identifies the running build; fields are empty when unknown.
+type BuildInfo struct {
+	Version   string `json:"version"`
+	Commit    string `json:"commit"`
+	BuildTime string `json:"build_time"`
 }
 
 // Mount adds a route outside the API auth (e.g. a signed webhook). Call before Handler.
@@ -59,11 +68,19 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	mux.HandleFunc("GET /readyz", s.ready)
+	// Open like /healthz: a project's deploy.versions can point here, and an
+	// unmatched /api/ path would otherwise fall through to the SPA shell.
+	mux.HandleFunc("GET /api/version", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		json.NewEncoder(w).Encode(s.Build)
+	})
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
 
 	api("GET /api/overview", s.overview)
 	api("GET /api/quota", s.getQuota)
 	api("GET /api/attention", s.attention)
+	api("GET /api/fleet/evidence", s.fleetEvidence)
 	api("GET /api/tasks", s.listTasks)
 	api("POST /api/tasks", s.createTask)
 	api("GET /api/tasks/{id}", s.getTask)

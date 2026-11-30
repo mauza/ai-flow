@@ -312,3 +312,24 @@ func TestProjectSummaryDigestAndAttentionEndpoints(t *testing.T) {
 		t.Fatalf("html digest:\n%s", htmlDoc)
 	}
 }
+
+func TestProjectChangelogLists(t *testing.T) {
+	e := productServer(t)
+	e.app.Engine = engine.New(e.app.Cfg, e.app.Store, nil, e.app.Hub, nil)
+	e.call(t, "GET", "/api/projects/nope/changelog", nil, 404)
+	var got []engine.ChangelogEntry
+	json.Unmarshal(e.call(t, "GET", "/api/projects/sandbox/changelog", nil, 200), &got)
+	if got == nil || len(got) != 0 {
+		t.Fatalf("want an empty list: %+v", got)
+	}
+	for _, end := range []int64{100, 300, 200} {
+		b, _ := json.Marshal(engine.ChangelogEntry{End: end, Heading: "h", Markdown: "m"})
+		if err := e.app.Store.SetKV(t.Context(), engine.ChangelogKey("sandbox", end), string(b)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	json.Unmarshal(e.call(t, "GET", "/api/projects/sandbox/changelog", nil, 200), &got)
+	if len(got) != 3 || got[0].End != 300 || got[2].End != 100 {
+		t.Fatalf("newest first: %+v", got)
+	}
+}

@@ -22,6 +22,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -374,12 +375,18 @@ func (m *Manager) Discard(project string, paths []string) error {
 // Commit pushes every local change as one commit on the branch. It fails with
 // github.ErrNotFastForward when the branch moved since the last pull.
 func (m *Manager) Commit(ctx context.Context, project string, src Source, message string, author map[string]string) (string, error) {
+	return m.CommitPaths(ctx, project, src, message, author, nil)
+}
+
+// CommitPaths is Commit limited to the listed paths (all changes when none are
+// given); other local edits stay uncommitted.
+func (m *Manager) CommitPaths(ctx context.Context, project string, src Source, message string, author map[string]string, paths []string) (string, error) {
 	unlock := m.lock(project)
 	defer unlock()
 	if strings.TrimSpace(message) == "" {
 		return "", fmt.Errorf("a commit message is required")
 	}
-	st, changes, files, err := m.staged(project)
+	st, changes, files, err := m.staged(project, paths)
 	if err != nil {
 		return "", err
 	}
@@ -394,7 +401,7 @@ func (m *Manager) Commit(ctx context.Context, project string, src Source, messag
 			}
 			return "", err
 		}
-		if st, changes, files, err = m.staged(project); err != nil {
+		if st, changes, files, err = m.staged(project, paths); err != nil {
 			return "", err
 		}
 		sha, err = m.gh.CommitFiles(ctx, src.Repo, src.Branch, st.Head, message, author, files)
@@ -418,7 +425,7 @@ func (m *Manager) Commit(ctx context.Context, project string, src Source, messag
 }
 
 // staged lists the local changes as files to commit.
-func (m *Manager) staged(project string) (*state, []Change, []github.FileChange, error) {
+func (m *Manager) staged(project string, only []string) (*state, []Change, []github.FileChange, error) {
 	st, err := m.loadState(project)
 	if err != nil {
 		return nil, nil, nil, err
@@ -426,6 +433,9 @@ func (m *Manager) staged(project string) (*state, []Change, []github.FileChange,
 	changes, err := m.changes(project, st)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	if len(only) > 0 {
+		changes = slices.DeleteFunc(changes, func(c Change) bool { return !slices.Contains(only, c.Path) })
 	}
 	if len(changes) == 0 {
 		return nil, nil, nil, fmt.Errorf("nothing to commit")

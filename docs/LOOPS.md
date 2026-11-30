@@ -207,6 +207,55 @@ again after its task failed or its change was reverted, up to three times. An
 audit should therefore name the defect in the key, not repeat its title. Story map
 cards are recorded too.
 
+## Self-improvement
+
+ai-flow can improve itself on a schedule. Its failures (engine bugs, quota
+exhaustion, invalid planned flows, false rollbacks, approved drafts nobody merges)
+show only when runs are read across all projects, so:
+
+1. Link the control plane's own repository as a project.
+2. Give it a daily schedule whose `task` asks for the fleet evidence, and use the
+   `continuous-audit` template for the work:
+
+   ```yaml
+   spec:
+     schedules:
+       - name: self-audit
+         every: 24h
+         auto_start: true
+         task:
+           title: Fix the top root causes in ai-flow
+           body: Use template/continuous-audit on the evidence below.
+           evidence: fleet      # the only value
+           window: 7d           # default 7d, 1h to 90d
+   ```
+
+   Each trigger appends `## Fleet evidence (7d)` to the task body, because a step
+   pod cannot query the control plane. It covers all projects, worst first, in
+   about 12 KB (it trims the lowest-impact items and says so): failed runs grouped
+   by cause (limit and quota failures apart), runs that succeeded but sit at an
+   open PR, rollbacks and reverts, held or skipped schedules, open `ai-flow/` pull
+   requests (age, draft, conflicts, checks), attention items, quota per upstream,
+   and each project's newest changelog headline. `GET /api/fleet/evidence?window=7d`
+   returns the same markdown.
+3. Optionally let improvement proposals apply themselves:
+
+   ```yaml
+   improvement:
+     auto_apply: true               # default off
+     auto_apply_max_per_day: 1      # across the install, default 1
+   ```
+
+   A newly drafted proposal is applied at once as author `auto`. A conflict or a
+   failed validation leaves it pending, as without the setting, and is logged. Each
+   automatic apply is recorded as `shipped` in the improvement ledger of the
+   project it touches (evidence: proposal id and before and after hash), so the
+   changelog and the fleet evidence show it.
+
+The project's `product/README.md` north star (Mission, Vision, Goal, Principles) is
+injected into every step. It is what keeps the pass anchored: state there what
+"better" means for the control plane, or the audit fixes whatever is loudest.
+
 ## Quality baselines (`ratchet`)
 
 A check can compare numeric outputs with the project's best value so far:
@@ -276,6 +325,21 @@ spec:
   from here, not from a step: run pods may not reach a site in their own cluster.
 - `deploy.pipeline`: without it, any failed job on the merged commit ends
   `wait_for_deploy`, which a flow answers with a rollback.
+- `wait_for_deploy` tells a bad release from an outage. `timeout` means endpoints
+  answered but never with the new commit (or answered unhealthy). A node that also
+  declares `unreachable` gets it when no version endpoint gave any HTTP answer
+  during the whole wait (connection refused, DNS, deadline); the last errors are in
+  its summary and `outputs.log_tail`. Nodes that do not declare it keep getting
+  `timeout`. Silence cannot tell an outside outage from a release that stops every
+  instance starting, so never route `unreachable` to a rollback or a source revert:
+  probe again a bounded number of times (production may recover and the normal
+  `deployed` then `check_health` path continues), then report what was observed
+  (which probes never answered, whether a rollback ran, whether the previous release
+  was also unreachable, release health unconfirmed, nothing reverted) and "check
+  production", and end in `$fail`. The run then counts as "check production" below, since the merged
+  release is neither healthy nor undone. `wait-for-rollback` unreachable (the previous
+  release cannot be reached either) and `deploy-triage` answering `infrastructure`
+  take the same report path. The `release-pipeline` template wires this.
 
 A project can also list workflows that flows may start, such as a mobile build:
 
@@ -300,3 +364,36 @@ or "check production" when a merged release is neither healthy nor undone. Runs
 that ship nothing appear only in the digest. `notify.digest` sends one summary a
 day, unless nothing happened and nothing waits. `notify.events` overrides the
 environment's events for the project.
+
+### A control plane releasing itself
+
+A project can be ai-flow itself. Point `deploy.versions` at the control plane's open
+version endpoint, which reports the full commit (a short sha in the merge outcome still
+matches):
+
+```yaml
+spec:
+  deploy:
+    versions: [{ url: "http://ai-flow:8080/api/version", field: commit }]
+    rollback: { workflow: rollback.yml }
+```
+
+The repository's CI publishes the images on every push to `main` (set the repository
+variable `IMAGE_REGISTRY` and the secrets `REGISTRY_USERNAME` and `REGISTRY_PASSWORD`),
+the deployment follows the newest timestamp tag (for example Argo CD Image Updater with
+the newest-build strategy), and `rollback.yml` (variables `HARBOR_API` and
+`HARBOR_PROJECT`) untags a bad release so the deployment falls back. Runtime images that
+end in `${AI_FLOW_IMAGE_TAG}` move with the control plane; catalog changes still reach the
+deployment through its config files.
+
+What to expect:
+
+- The restart interrupts planning in flight (retried once). Agent steps survive it, and
+  the run resumes from the database.
+- A change to the snapshot fingerprint format fails active runs with configuration
+  drift. Say so in the pull request, and ship it when no run is active.
+- A release that breaks the control plane cannot roll itself back. Run an external
+  watchdog with this contract: when the control plane has been unavailable (`/healthz`
+  or `/api/version` failing) for N minutes after a new tag appeared, untag that tag (the
+  same call as `rollback.yml`) so the deployment falls back to the previous release. It
+  must run outside the cluster's control plane, and N must exceed a normal restart.

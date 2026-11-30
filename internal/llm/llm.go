@@ -33,6 +33,8 @@ type Client struct {
 	http    *http.Client
 	OnUsage func(ctx context.Context, model string, in, out, cached int64)
 	OnLimit func(upstream string, retryAfter time.Duration)
+	// OnQuota fires when an upstream says its subscription quota is used up.
+	OnQuota func(upstream string, resetIn time.Duration)
 }
 
 func New(cfg *config.Config) *Client {
@@ -193,7 +195,13 @@ func (c *Client) chatAntigravity(ctx context.Context, model string, m *config.Mo
 		}
 		var aerr *antigravity.Error
 		if errors.As(err, &aerr) {
-			if (aerr.RateLimit || aerr.QuotaLimit) && c.OnLimit != nil {
+			if aerr.QuotaLimit {
+				if c.OnQuota != nil {
+					c.OnQuota(m.Upstream, aerr.ResetIn)
+				}
+				return "", Usage{}, fmt.Errorf("%s: %w", model, err) // retrying a spent quota only wastes calls
+			}
+			if aerr.RateLimit && c.OnLimit != nil {
 				c.OnLimit(m.Upstream, 0)
 			}
 			if aerr.AuthError || (!aerr.RateLimit && !aerr.QuotaLimit && aerr.Status != "") {

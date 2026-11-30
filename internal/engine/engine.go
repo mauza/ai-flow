@@ -107,6 +107,7 @@ type Engine struct {
 
 	refresher   func(ctx context.Context, namespace, app string) error
 	ledgerMu    sync.Mutex
+	northStar   func(ctx context.Context, project string) string
 	taskCreator func(ctx context.Context, t ChildTask) (taskID string, created bool, err error)
 
 	polls    map[string]time.Time            // run/seq → last poll of a waiting action
@@ -126,6 +127,10 @@ func New(cfg *config.Config, st *store.Store, l Launcher, h *hub.Hub, gh *github
 func (e *Engine) Tick(ctx context.Context) { e.tick(ctx) }
 
 func (e *Engine) SetHooks(h Hooks) { e.hooks = h }
+
+// SetNorthStar attaches a callback returning a project's product north star
+// (see internal/northstar), shown to every agent and llm step.
+func (e *Engine) SetNorthStar(f func(ctx context.Context, project string) string) { e.northStar = f }
 
 // OnRunDone registers a callback invoked asynchronously whenever any run
 // reaches a terminal status (succeeded, failed, or canceled), whether or not
@@ -1446,6 +1451,17 @@ func isReportingStep(n *resolve.Node, v *store.Visit) bool {
 // rootFailureReason walks recent events and visits (after the latest resume)
 // to recover the underlying cause when a failure-reporting step routes to $fail.
 func (e *Engine) rootFailureReason(ctx context.Context, r *store.Run, last *store.Visit) string {
+	// An outage is the reason itself, even when it also used up max_visits.
+	if prev, err := e.store.Visits(ctx, r.ID); err == nil {
+		for i := len(prev) - 1; i >= 0; i-- {
+			if v := prev[i]; v.Seq < last.Seq && v.Seq > r.ResumeSeq {
+				if v.Outcome == flow.OutcomeUnreachable || v.Outcome == "infrastructure" {
+					return fmt.Sprintf("%s#%d → %s: %s", v.Node, v.Visit, v.Outcome, oneLine(v.Summary, 240))
+				}
+				break
+			}
+		}
+	}
 	if evs, err := e.store.Events(ctx, "run_id", r.ID, 50); err == nil {
 		for _, ev := range evs {
 			if ev.Kind == "exhausted" && ev.Message != "" {

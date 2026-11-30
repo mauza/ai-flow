@@ -158,6 +158,14 @@ type UsageResponse struct {
 	Message    string `json:"message,omitempty"`
 }
 
+// LimitReport lets a direct-upstream harness tell the broker its upstream said
+// quota_exhausted or rate_limited, so pacing and the planner learn of it.
+type LimitReport struct {
+	Kind              string `json:"kind"`
+	Message           string `json:"message,omitempty"`
+	ResetAfterSeconds int64  `json:"reset_after_seconds,omitempty"`
+}
+
 // MCPCall asks the control plane to call one granted MCP tool.
 type MCPCall struct {
 	Server    string         `json:"server"`

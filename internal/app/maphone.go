@@ -153,7 +153,13 @@ func (a *App) runHoneMapsSchedule(ctx context.Context, project string, sc config
 	if hm.ShouldCommit() && hasSrc && a.GitHub != nil {
 		msg := "product: hone user story maps\n\n" + summaryText
 		cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		sha, err := a.Workspaces.Commit(cctx, project, src, msg, nil)
+		// Only the files honing changed: other pending scratch edits (an
+		// unpushed changelog, a human's draft) must not ride along.
+		paths := make([]string, len(merged))
+		for i, c := range merged {
+			paths[i] = c.Path
+		}
+		sha, err := a.Workspaces.CommitPaths(cctx, project, src, msg, nil, paths)
 		cancel()
 		if err != nil {
 			return ScheduleState{}, fmt.Errorf("committing honed story maps: %w", err)
@@ -201,11 +207,21 @@ func (a *App) runHoneMapsSchedule(ctx context.Context, project string, sc config
 // to done once a run covering them succeeded (and was not reverted), and marks
 // releases whose tasks are all done as released.
 func (a *App) reconcileShippedMaps(ctx context.Context, project, workDir string, summaries []storymap.Summary) ([]FileChange, []string, error) {
+	// A succeeded run is not shipped work when its pull request is still open
+	// (a draft nobody merged) or was closed: the ledger tracks merges, so a
+	// card whose entry says otherwise stays open.
+	// Work sent for a whole activity or release is recorded under that key, not
+	// the cards', so match by pull request too.
 	reverted := map[string]bool{}
+	unmerged := map[string]bool{}
 	if a.Engine != nil {
 		for _, it := range a.Engine.Ledger(ctx, project) {
-			if it.Status == engine.LedgerReverted {
+			switch it.Status {
+			case engine.LedgerReverted, engine.LedgerPROpen, engine.LedgerRejected:
 				reverted[it.Key] = true
+				if it.PRURL != "" {
+					unmerged[it.PRURL] = true
+				}
 			}
 		}
 	}
@@ -226,7 +242,7 @@ func (a *App) reconcileShippedMaps(ctx context.Context, project, workDir string,
 		shippedPR := map[string]string{}
 		shipped := map[string]bool{}
 		for _, w := range works { // newest first
-			if w.Run == nil || w.Run.Status != store.RunSucceeded {
+			if w.Run == nil || w.Run.Status != store.RunSucceeded || unmerged[w.Run.PRURL] {
 				continue
 			}
 			for _, tid := range w.Scope.Tasks {
@@ -326,7 +342,7 @@ func (a *App) honeMapsContext(ctx context.Context, project, workDir string, src 
 		sort.Strings(mdFiles)
 		for _, f := range mdFiles {
 			name := filepath.Base(f)
-			if name == "README.md" {
+			if name == "README.md" || name == "CHANGELOG.md" { // the changelog follows as its own section
 				continue
 			}
 			addProductFile("product/"+name, 6000)
@@ -350,6 +366,11 @@ func (a *App) honeMapsContext(ctx context.Context, project, workDir string, src 
 				fmt.Fprintf(&b, "### Live status & metrics for %s\n%s\n", s.ID, live)
 			}
 		}
+	}
+
+	if a.Engine != nil {
+		entries, _ := a.Engine.Changelog(ctx, project) // context only: what decodes is enough
+		b.WriteString(engine.ChangelogContext(entries))
 	}
 
 	// Overall project & feature set.

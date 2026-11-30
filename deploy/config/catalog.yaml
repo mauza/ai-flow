@@ -762,10 +762,11 @@ presets:
     type: action
     max_visits: 2
     on_exhausted: $fail
-    description: Wait until production reports the merged commit (CI built it and the rollout finished).
+    description: Wait until production reports the merged commit (CI built it and the rollout finished). timeout means endpoints answered but never with that commit (or unhealthy); unreachable means none answered at all, and the probes cannot say whether the release or an outside outage is the cause (a release that stops every instance starting looks the same), so do not roll back or revert on it alone; re-probe, then report the facts.
     action: wait_for_deploy
-    outputs: { version: string }
-    outcomes: [deployed, timeout]
+    outputs: { version: string, log_tail: string }
+    outcomes: [deployed, timeout, unreachable]
+    optional_outcomes: [unreachable]
 
   monitor-deploy:
     category: operations
@@ -782,7 +783,7 @@ presets:
 
   rollback-release:
     category: operations
-    when_to_use: monitor-deploy reported degraded (or wait-for-deploy timed out) in a project with deploy.rollback; restores the previous release in about a minute, before any diagnosis or source revert.
+    when_to_use: monitor-deploy reported degraded (or wait-for-deploy timed out, meaning endpoints answered but never with the new commit) in a project with deploy.rollback; restores the previous release in about a minute, before any diagnosis or source revert. Never after wait-for-deploy unreachable, because an outage is not a bad release.
     requires: [Project deploy.rollback workflow, The release merged in this run (run.merged_sha)]
     type: action
     max_visits: 1
@@ -794,20 +795,21 @@ presets:
 
   wait-for-rollback:
     category: operations
-    when_to_use: Right after rollback-release rolled_back; confirms production runs the previous release again.
+    when_to_use: Right after rollback-release rolled_back; confirms production runs the previous release again. If it is unreachable too, route to deploy-triage (infrastructure), not a revert.
     requires: [Project deploy.versions endpoints, The release merged in this run (run.previous_sha)]
     type: action
     max_visits: 1
     on_exhausted: $fail
-    description: Wait until production reports the commit that was live before this release.
+    description: Wait until production reports the commit that was live before this release. unreachable means no endpoint answered at all; with the new release already rolled back, that the previous release is unreachable too is the evidence that points at infrastructure.
     action: wait_for_deploy
     with: { expect: "${{ run.previous_sha }}" }
-    outputs: { version: string }
-    outcomes: [deployed, timeout]
+    outputs: { version: string, log_tail: string }
+    outcomes: [deployed, timeout, unreachable]
+    optional_outcomes: [unreachable]
 
   deploy-triage:
     category: operations
-    when_to_use: monitor-deploy reported degraded (or timed out) and a diagnosis should accompany the rollback.
+    when_to_use: monitor-deploy reported degraded (or timed out) and a diagnosis should accompany the rollback; also where a rollback that could not confirm the previous release (timeout or unreachable) ends, to decide whether the release or the infrastructure is at fault. Not for wait-for-deploy unreachable alone, which goes to keep probing or a report.
     requires: [The failed health check as the previous step, Branch diff of the release]
     type: llm
     min_size: medium
@@ -818,12 +820,18 @@ presets:
       Production degraded after this release. The previous step lists the violated health checks; the diff of
       the release is included. Explain the most likely cause in the diff (file and change), the evidence that
       links them, how confident you are, and what to fix before shipping again. Be concrete and brief.
+      Return infrastructure instead of diagnosed when the evidence says production is down for reasons outside
+      the diff: the previous release is also unhealthy or unreachable, the errors are connection-level (refused,
+      DNS, deadline, no endpoints) rather than application errors, and the changed files cannot plausibly affect
+      startup or serving (tests, docs, comments). Then cause names the outage and evidence cites those facts;
+      the flow must report, not revert.
     outputs: { cause: string, evidence: [string], fix: string }
-    outcomes: [diagnosed]
+    outcomes: [diagnosed, infrastructure]
+    optional_outcomes: [infrastructure]
 
   revert-deploy:
     category: operations
-    when_to_use: A deploy degraded production; revert it on the run branch, then open-pull-request, ci-checks and deploy ship the revert.
+    when_to_use: A deploy degraded production (monitor-deploy degraded, or deploy-triage diagnosed the diff); revert it on the run branch, then open-pull-request, ci-checks and deploy ship the revert. Never on wait-for-deploy or wait-for-rollback unreachable, or deploy-triage infrastructure, because the release is not the cause; report instead.
     requires: [Repo write grant on this node, The release merged with method merge (the default)]
     type: check
     max_visits: 2

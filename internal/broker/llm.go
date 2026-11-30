@@ -226,15 +226,11 @@ func (b *Broker) llmAntigravity(w http.ResponseWriter, ctx context.Context, c *g
 		if errors.As(err, &aerr) {
 			switch {
 			case aerr.RateLimit:
-				if b.onLimit != nil {
-					b.onLimit(model.Upstream, 0)
-				}
+				b.reportLimit(model.Upstream, flow.LimitRateLimited, 0)
 				limitErr(w, 429, flow.LimitRateLimited, aerr.Message)
 				return
 			case aerr.QuotaLimit:
-				if b.onLimit != nil {
-					b.onLimit(model.Upstream, 0)
-				}
+				b.reportLimit(model.Upstream, flow.LimitQuotaExhausted, aerr.ResetIn)
 				limitErr(w, 429, flow.LimitQuotaExhausted, aerr.Message)
 				return
 			case aerr.AuthError:

@@ -1,0 +1,14 @@
+title: Read the north star on a cold cache without blocking other projects
+activity: limits-and-models
+release: r1-measure-and-stop-waste
+order: 13
+persona: ai-flow
+story: As ai-flow I want north-star lookups to never wait on file I/O under a shared lock so that a stalled workspace read cannot delay step starts in other projects.
+description: A cold lookup still runs os.ReadFile under the cache-wide mutex.
+acceptance:
+  - Cold reads happen in the per-project refresh worker; lookups return the cached value (or none) immediately (test with a blocked reader).
+metrics:
+  - self-r1-done
+status: todo
+value: low
+confidence: high

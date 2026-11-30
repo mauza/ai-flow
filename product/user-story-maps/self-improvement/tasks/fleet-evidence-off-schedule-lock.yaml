@@ -1,0 +1,15 @@
+title: Collect fleet evidence without holding the schedule lock
+activity: limits-and-models
+release: r1-measure-and-stop-waste
+order: 10
+persona: ai-flow
+story: As ai-flow I want building the self-honing brief to never delay other projects' schedules so that one slow GitHub call does not stall the fleet.
+description: The fleet trigger holds the schedule mutex across all-project store reads and sequential GitHub requests (up to its 90 s deadline), and the budget trimmer re-renders the whole report repeatedly without checking cancellation.
+acceptance:
+  - "Evidence is collected in a bounded worker before the lock; the lock is held only to recheck guards and enqueue (test with a blocked GitHub fake: other schedules still trigger)."
+  - Budget selection is one ordered pass and honors context cancellation.
+metrics:
+  - self-r1-done
+status: todo
+value: medium
+confidence: high
