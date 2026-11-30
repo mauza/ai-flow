@@ -609,6 +609,16 @@ export interface MapHealthSummary {
   outcomes: { id: string; title: string; outcome: string; outcome_note?: string }[];
 }
 
+export interface ChangelogEntry {
+  start: number;
+  end: number;
+  heading: string;
+  markdown: string;
+  committed?: boolean;
+  commit_sha?: string;
+  created_at: number;
+}
+
 export interface ProjectSummary {
   project: string;
   description?: string;
@@ -957,6 +967,7 @@ export const api = {
     request<void>("POST", `/api/runs/${id}/gates/${seq}`, extendVisits ? { outcome, note, extend_visits: true } : { outcome, note }),
   steerRun: (id: string, body: { pause?: boolean; note?: string }) => request<Run>("POST", `/api/runs/${id}/steer`, body),
   projectSummary: (p: string) => request<ProjectSummary>("GET", `/api/projects/${p}/summary`),
+  projectChangelog: (p: string) => request<ChangelogEntry[]>("GET", `/api/projects/${p}/changelog`),
   projectDigest: async (p: string, format: "md" | "html" = "md"): Promise<string> => {
     const res = await fetch(`/api/projects/${p}/digest?format=${format}`);
     if (!res.ok) throw new ApiError(res.status, await res.text());

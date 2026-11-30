@@ -326,7 +326,7 @@ func (a *App) honeMapsContext(ctx context.Context, project, workDir string, src 
 		sort.Strings(mdFiles)
 		for _, f := range mdFiles {
 			name := filepath.Base(f)
-			if name == "README.md" {
+			if name == "README.md" || name == "CHANGELOG.md" { // the changelog follows as its own section
 				continue
 			}
 			addProductFile("product/"+name, 6000)
@@ -350,6 +350,10 @@ func (a *App) honeMapsContext(ctx context.Context, project, workDir string, src 
 				fmt.Fprintf(&b, "### Live status & metrics for %s\n%s\n", s.ID, live)
 			}
 		}
+	}
+
+	if a.Engine != nil {
+		b.WriteString(engine.ChangelogContext(a.Engine.Changelog(ctx, project)))
 	}
 
 	// Overall project & feature set.

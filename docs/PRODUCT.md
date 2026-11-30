@@ -172,6 +172,43 @@ waiting for you, succeeded or failed, linked to the run. The `status` in the
 task file changes only when you change it (the panel offers "mark done" once a
 flow succeeds), and only reaches the repository when you commit.
 
+## Changelog
+
+A project can keep a readable history of what its autonomous work changed.
+Opt in per project (weekly unless `every` is set; at least `24h`; weeks start
+Monday 00:00 UTC):
+
+```yaml
+spec:
+  changelog:
+    every: 168h
+    model: <catalog model>   # optional; defaults to the improvement, then planner model
+```
+
+Once a period has ended, the server writes one entry for it and keeps every
+entry in its database. After downtime a single entry covers everything since
+the last one, and a period never gets two. An entry holds, from the runs,
+ledger and schedules and with no model involved: changes shipped (merged PR
+title and link, and the story-map card it served), releases rolled back or
+reverted and why, failed runs grouped by cause, schedules stalled when the
+entry was written (for example by `max_open_prs`), PRs waiting for a person,
+and improvement-ledger changes. A short narrative from the model relates the
+period to the Mission, Vision and Goal in `product/README.md` and names the
+biggest problem to fix next; if the model call fails the entry is written
+without it.
+
+The entries are committed to the repository as `product/CHANGELOG.md`, newest
+first, one `## <period>` heading each, through the scratch checkout: only that
+file is committed, and other local edits stay pending. Like the story maps it
+is owned by the engine and regenerated whole from the stored entries, so
+neither people nor flows should edit it. As with story maps, a product-only
+push should not trigger a deploy (see the `paths-ignore` example above).
+
+Read the entries with `GET /api/projects/<project>/changelog` (newest first), or
+on the project page under **Health & value**. The newest entry (about 2 KB) is
+also given to the story-map honing pass and to agent and LLM steps in the
+project, so the next pass knows what just happened.
+
 ## Run review
 
 On a run's page, **Review** asks the planner model to read the run's record

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mauza/ai-flow/internal/app"
+	"github.com/mauza/ai-flow/internal/engine"
 	"github.com/mauza/ai-flow/internal/github"
 	"github.com/mauza/ai-flow/internal/storymap"
 	"github.com/mauza/ai-flow/internal/workspace"
@@ -47,6 +48,21 @@ func (s *Server) productRoutes(api func(string, http.HandlerFunc)) {
 	// Project health & shareable status digest.
 	api("GET /api/projects/{p}/summary", s.projectSummary)
 	api("GET /api/projects/{p}/digest", s.projectDigest)
+	api("GET /api/projects/{p}/changelog", s.projectChangelog)
+}
+
+// projectChangelog lists the project's changelog entries, newest first.
+func (s *Server) projectChangelog(w http.ResponseWriter, r *http.Request) {
+	p := r.PathValue("p")
+	if s.app.Cfg.Current().Projects[p] == nil {
+		writeErr(w, 404, "unknown project "+p)
+		return
+	}
+	entries := s.app.Engine.Changelog(r.Context(), p)
+	if entries == nil {
+		entries = []engine.ChangelogEntry{}
+	}
+	writeJSON(w, 200, entries)
 }
 
 func (s *Server) projectSummary(w http.ResponseWriter, r *http.Request) {

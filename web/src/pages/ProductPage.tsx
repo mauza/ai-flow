@@ -315,7 +315,28 @@ function ProjectOverview({ project, summary, loading }: { project: string; summa
           ))}
         </section>
       )}
+      <Changelog project={project} />
     </div>
+  );
+}
+
+// The engine-written history (product/CHANGELOG.md); hidden until there is one.
+function Changelog({ project }: { project: string }) {
+  const log = useResource(() => api.projectChangelog(project).catch(() => []), [project]);
+  const entries = log.data ?? [];
+  if (entries.length === 0) return null;
+  return (
+    <section className="card card-pad stack" style={{ gap: 8 }}>
+      <div className="label">Changelog</div>
+      {entries.slice(0, 5).map((e) => (
+        <details key={e.end} open={e === entries[0]}>
+          <summary className="small">
+            <b>{e.heading}</b>
+          </summary>
+          <Markdown source={e.markdown} />
+        </details>
+      ))}
+    </section>
   );
 }
 
