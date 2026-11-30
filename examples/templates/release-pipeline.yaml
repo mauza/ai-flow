@@ -2,7 +2,9 @@
 # the flow base): verify locally and in CI, ship by merging, confirm the
 # rollout, soak on health checks, and roll back automatically if degraded:
 # first the fast rollback (redeploy the previous release, no rebuild), then the
-# source revert at normal pace.
+# source revert at normal pace. A production that no version endpoint answers
+# at all (unreachable) is an outage, not evidence against the release: the flow
+# keeps probing a bounded while, then reports it and never reverts.
 # Copy and specialize project, runtime, grants and the test command.
 apiVersion: ai-flow/v1alpha1
 kind: Flow
@@ -99,7 +101,10 @@ spec:
     live:
       type: action
       action: wait_for_deploy
-      next: { deployed: soak, timeout: rollback }
+      outcomes: [deployed, timeout, unreachable]
+      max_visits: 3
+      on_exhausted: unreachable_report
+      next: { deployed: soak, timeout: rollback, unreachable: live }
     soak:
       type: action
       action: check_health
@@ -116,17 +121,21 @@ spec:
       type: action
       action: wait_for_deploy
       with: { expect: "${{ run.previous_sha }}" }
-      next: { deployed: triage, timeout: triage }
+      outcomes: [deployed, timeout, unreachable]
+      next: { deployed: triage, timeout: triage, unreachable: unreachable_report }
     triage:
       type: llm
       model: gpt-6.1-sol
       prompt: |
         Production degraded after this release. Relate the violated health
         checks in the previous step to the released diff: likely cause, evidence,
-        and what to fix before shipping again.
+        and what to fix before shipping again. Answer infrastructure instead
+        when production is down for reasons outside the diff: the previous
+        release is also unhealthy or unreachable, the errors are connection
+        level, and the changed files cannot affect startup or serving.
       outputs: { cause: string, fix: string }
-      outcomes: [diagnosed]
-      next: { diagnosed: revert }
+      outcomes: [diagnosed, infrastructure]
+      next: { diagnosed: revert, infrastructure: unreachable_report }
     revert:
       type: check
       grants: ["repo/template:write"]
@@ -151,3 +160,15 @@ spec:
       type: action
       action: merge_pull_request
       next: { merged: $fail, conflict: $fail, blocked: $fail, timeout: $fail }
+
+    # Production never answered: say so and leave the source alone. The merged
+    # release is neither confirmed healthy nor undone; a person checks production.
+    unreachable_report:
+      type: action
+      action: comment_task
+      with:
+        body: |
+          Production unreachable, not caused by this release: no version endpoint
+          answered. Check production. Release ${{ run.merged_sha }} is merged and was
+          not reverted.
+      next: { done: $fail }

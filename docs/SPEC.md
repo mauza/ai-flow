@@ -328,7 +328,9 @@ compiles, template references resolve, output types valid, budget ≤ project ca
 When the project's `deploy.branch` is the flow's base (merging deploys), every
 `merge_pull_request` must follow a passing `wait_for_checks` with no repo-writing
 step in between, and after `merged` the run can only succeed through
-`wait_for_deploy` (deployed) and then `check_health` (healthy). A
+`wait_for_deploy` (deployed) and then `check_health` (healthy); a wait that
+never got an HTTP answer can end `unreachable` (optional outcome), which is not a
+verdict on the release. A
 `rollback_deploy` node needs the project's `deploy.rollback` workflow.
 Fields that parse but that nothing enforces (a `model` on a switch, `skills` on
 an llm node, `thinking` on a model without `reasoning: true` or `thinking_format`,

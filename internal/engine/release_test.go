@@ -34,6 +34,7 @@ type fakeWorld struct {
 	metric    string // value returned by every PromQL query; "" = query error
 	appStatus int
 	down      bool             // every GitHub/metrics/app request fails with 502
+	noVersion bool             // the version endpoint drops the connection (no HTTP answer)
 	files     []map[string]any // the PR's changed files
 	page      string           // body of the probed page
 	prHead    string           // PR #7 head when it moved after CI ("" = headsha)
@@ -107,6 +108,13 @@ func (w *fakeWorld) handler(t *testing.T) http.Handler {
 			reply(map[string]any{"check_runs": w.checks})
 		case strings.HasSuffix(p, "/status"):
 			reply(map[string]any{"statuses": []any{}})
+		case p == "/version" && w.noVersion:
+			conn, _, err := rw.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			conn.Close()
 		case p == "/version":
 			reply(map[string]any{"commit": w.version})
 		case p == "/app":

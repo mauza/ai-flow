@@ -1451,6 +1451,17 @@ func isReportingStep(n *resolve.Node, v *store.Visit) bool {
 // rootFailureReason walks recent events and visits (after the latest resume)
 // to recover the underlying cause when a failure-reporting step routes to $fail.
 func (e *Engine) rootFailureReason(ctx context.Context, r *store.Run, last *store.Visit) string {
+	// An outage is the reason itself, even when it also used up max_visits.
+	if prev, err := e.store.Visits(ctx, r.ID); err == nil {
+		for i := len(prev) - 1; i >= 0; i-- {
+			if v := prev[i]; v.Seq < last.Seq && v.Seq > r.ResumeSeq {
+				if v.Outcome == flow.OutcomeUnreachable || v.Outcome == "infrastructure" {
+					return fmt.Sprintf("%s#%d → %s: %s", v.Node, v.Visit, v.Outcome, oneLine(v.Summary, 240))
+				}
+				break
+			}
+		}
+	}
 	if evs, err := e.store.Events(ctx, "run_id", r.ID, 50); err == nil {
 		for _, ev := range evs {
 			if ev.Kind == "exhausted" && ev.Message != "" {

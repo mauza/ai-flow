@@ -21,6 +21,16 @@ Local subprocess identity is not durable across a control-plane restart.
 Ambiguous local launches fail rather than risk duplicate execution. Recovery
 of an external PR inherits the GitHub client's lookup of **open** PRs by branch.
 
+## Outages are not bad releases
+
+`wait_for_deploy` ends `timeout` when version endpoints answered but never with the
+expected commit (or answered unhealthy), and, on a node that declares it,
+`unreachable` when no poll of the whole wait got any HTTP answer. Whether anything
+answered is kept in the visit, so a control-plane restart mid-wait does not change
+the verdict. A flow must not roll back or revert on `unreachable`: it re-probes a
+bounded while, then reports production unreachable and ends `$fail` with the merged
+release left as it is. The failure reason names the outage, not the visit limit.
+
 ## Execution settings
 
 New runs persist their resolved flow settings and runtime image references.

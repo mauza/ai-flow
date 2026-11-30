@@ -10,6 +10,7 @@ import (
 // until it finishes or its timeout passes, which adds a `timeout` outcome.
 type ActionSpec struct {
 	Outcomes []string
+	Optional []string // outcomes a node may declare and route, emitted only when it does; others need not route them
 	With     []string // accepted `with` keys
 	Outputs  map[string]any
 	Waits    bool
@@ -42,10 +43,10 @@ var Actions = map[string]ActionSpec{
 		Doc: "waits for GitHub CI (check runs and statuses) on ref (default: the run branch head; use a merge sha for post-merge build/deploy workflows); checks: names to require. Outcomes: passed, failed (outputs.failed; also when the run's PR conflicts with its base, since GitHub then runs no PR CI), none (no CI reported within settle, default 2m), timeout.",
 	},
 	"wait_for_deploy": {
-		Outcomes: []string{"deployed"}, With: []string{"expect"},
+		Outcomes: []string{"deployed"}, Optional: []string{OutcomeUnreachable}, With: []string{"expect"},
 		Outputs: map[string]any{"version": "string", "failed": []any{"string"}, "log_tail": "string"},
 		Waits:   true, Timeout: 20 * time.Minute,
-		Doc: "waits until every version endpoint of the project's deploy target reports the expected commit (default: the run's latest merge). Outcomes: deployed, timeout (also at once when CI on that commit fails: outputs.failed, outputs.log_tail).",
+		Doc: "waits until every version endpoint of the project's deploy target reports the expected commit (default: the run's latest merge). Outcomes: deployed, timeout (the endpoints answered but never with that commit, or answered unhealthy; also at once when CI on that commit fails: outputs.failed, outputs.log_tail), and optionally unreachable (no endpoint gave any HTTP answer for the whole wait, outputs.log_tail has the last errors): an outage is not evidence against the release, so never roll back or revert on it; keep probing, then report production unreachable.",
 	},
 	"run_workflow": {
 		Outcomes: []string{"succeeded", "failed"}, With: []string{"workflow", "note"},

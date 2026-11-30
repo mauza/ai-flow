@@ -306,15 +306,18 @@ func (v *validator) checkNode(n *Node, raw *flow.Node) {
 		}
 		// An action can emit every outcome of its spec, so all must be routed.
 		allowed := append([]string{}, spec.Outcomes...)
+		required := append([]string{}, spec.Outcomes...)
+		allowed = append(allowed, spec.Optional...)
 		if spec.Waits {
 			allowed = append(allowed, flow.OutcomeTimeout)
+			required = append(required, flow.OutcomeTimeout)
 		}
 		for _, o := range n.Outcomes {
 			if !slices.Contains(allowed, o) {
 				v.errf(id, "outcomes", "%q is not an outcome of %s (%s)", o, n.Action, strings.Join(allowed, ", "))
 			}
 		}
-		for _, o := range allowed {
+		for _, o := range required {
 			if !slices.Contains(n.Outcomes, o) {
 				v.errf(id, "outcomes", "%s can emit %q: declare and route it", n.Action, o)
 			}
