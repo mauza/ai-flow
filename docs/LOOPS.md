@@ -276,6 +276,19 @@ spec:
   from here, not from a step: run pods may not reach a site in their own cluster.
 - `deploy.pipeline`: without it, any failed job on the merged commit ends
   `wait_for_deploy`, which a flow answers with a rollback.
+- `wait_for_deploy` tells a bad release from an outage. `timeout` means endpoints
+  answered but never with the new commit (or answered unhealthy). A node that also
+  declares `unreachable` gets it when no version endpoint gave any HTTP answer
+  during the whole wait (connection refused, DNS, deadline); the last errors are in
+  its summary and `outputs.log_tail`. Nodes that do not declare it keep getting
+  `timeout`. An outage says nothing about the release, so never route `unreachable`
+  to a rollback or a source revert: probe again a bounded number of times (production
+  may recover and the normal `deployed` then `check_health` path continues), then
+  report "production unreachable, not caused by this release; check production" and
+  end in `$fail`. The run then counts as "check production" below, since the merged
+  release is neither healthy nor undone. `wait-for-rollback` unreachable (the previous
+  release cannot be reached either) and `deploy-triage` answering `infrastructure`
+  take the same report path. The `release-pipeline` template wires this.
 
 A project can also list workflows that flows may start, such as a mobile build:
 
