@@ -291,8 +291,12 @@ func (a *App) runSchedule(ctx context.Context, project string, sc config.Project
 		if err != nil {
 			return ScheduleState{}, err
 		}
-		if err := a.observeTriggerHold(ctx, project, sc.Name, kind); err != nil {
-			return ScheduleState{}, err
+		// For a saved-flow schedule, also check resolved model quota before
+		// clearing a previous hold.
+		if reason != "" || strings.TrimSpace(sc.Flow) == "" {
+			if err := a.observeTriggerHold(ctx, project, sc.Name, kind); err != nil {
+				return ScheduleState{}, err
+			}
 		}
 		if reason != "" {
 			return ScheduleState{LastStatus: "skipped", LastReason: reason}, nil
@@ -310,6 +314,15 @@ func (a *App) runSchedule(ctx context.Context, project string, sc config.Project
 			return ScheduleState{}, fmt.Errorf("engine is not configured")
 		}
 		run, err := a.Engine.CreateRun(ctx, sc.Flow, 0, "")
+		if hold, ok := errors.AsType[*engine.QuotaHoldError](err); ok {
+			return ScheduleState{LastStatus: "skipped", LastReason: hold.Error()}, a.observeTriggerHold(ctx, project, sc.Name, holdQuota)
+		}
+		if !force {
+			if clearErr := a.observeTriggerHold(ctx, project, sc.Name, ""); clearErr != nil {
+				// A run may already have committed. Don't retry it on a metrics error.
+				slog.Warn("clear saved-flow schedule hold", "project", project, "schedule", sc.Name, "err", clearErr)
+			}
+		}
 		if err != nil {
 			return ScheduleState{}, err
 		}
@@ -825,6 +838,10 @@ func (a *App) startQueued(ctx context.Context, project string) error {
 			}
 		}
 		if _, err := a.Engine.CreateRun(ctx, q.task.FlowName, 0, q.task.ID); err != nil {
+			if _, held := errors.AsType[*engine.QuotaHoldError](err); held {
+				holds[q.rec.Schedule] = holdQuota
+				continue
+			}
 			msg := "auto-start: " + err.Error()
 			a.Store.UpdateTask(ctx, q.task.ID, map[string]any{"status": store.TaskPlanFailed, "error": msg})
 			a.Store.AddEvent(ctx, &store.Event{TaskID: q.task.ID, FlowName: q.task.FlowName, Kind: "plan", Message: msg})

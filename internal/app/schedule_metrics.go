@@ -73,8 +73,10 @@ func (a *App) observeQueuedHolds(ctx context.Context, project string, holds map[
 		_ = json.Unmarshal([]byte(rows[key]), &h)
 		before := h
 		h.Queued = observeHold(h.Queued, holds[sc.Name])
-		// A quota decision can observe clearance even during the trigger retry delay.
-		if h.Trigger.Reason == holdQuota {
+		// Pacing can clear its hold during the retry delay. Saved-flow
+		// triggers can also be held by their resolved models, which are
+		// checked again on the next trigger attempt.
+		if h.Trigger.Reason == holdQuota && strings.TrimSpace(sc.Flow) == "" {
 			if _, _, dec := a.schedulePacing(ctx, project, *sc); !dec.Hold {
 				h.Trigger = limitHold{}
 			}

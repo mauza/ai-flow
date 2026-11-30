@@ -93,6 +93,7 @@ func newQuotaStartApp(t *testing.T) (*App, *quotaRecordingLauncher) {
 	a := &App{Cfg: cfg, Store: st, Hub: hub.New(), Quota: quota.New(cfg, st)}
 	l := &quotaRecordingLauncher{app: a}
 	a.Engine = engine.New(cfg, st, l, a.Hub, nil)
+	a.Engine.SetUpstreamUnavailable(a.Quota.Unavailable)
 	return a, l
 }
 
@@ -115,14 +116,19 @@ func (l *quotaRecordingLauncher) assertNoExhaustedLaunch(t *testing.T) {
 }
 
 func TestSavedStartAgainstExhaustedQuota(t *testing.T) {
-	for _, tc := range []struct {
-		name, llm string
-	}{
-		{name: "declared_fallback", llm: `      llm:
+	const fallback = `      llm:
         fallbacks: [test-fallback]
         on_limit:
           quota_exhausted: {action: fallback}
-`},
+`
+	for _, tc := range []struct {
+		name, llm                 string
+		useFallback, holdFallback bool
+	}{
+		{name: "declared_fallback", llm: fallback, useFallback: true},
+		{name: "retry_then_fallback", llm: strings.Replace(fallback, "action: fallback", "action: retry, then: fallback", 1), useFallback: true},
+		{name: "held_fallback", llm: fallback, holdFallback: true},
+		{name: "fallback_not_enabled_for_quota", llm: strings.Replace(fallback, "quota_exhausted", "rate_limited", 1)},
 		{name: "no_fallback"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -130,22 +136,37 @@ func TestSavedStartAgainstExhaustedQuota(t *testing.T) {
 			a, l := newQuotaStartApp(t)
 			fv := saveQuotaFlow(t, a, quotaFlow+tc.llm)
 			a.Quota.RecordQuotaExhausted(heldUpstream, time.Hour)
+			if tc.holdFallback {
+				a.Quota.RecordQuotaExhausted(fallbackUpstream, time.Hour)
+			}
 
 			_, err := a.Engine.CreateRun(ctx, fv.Name, fv.Version, "")
 			a.Engine.Tick(ctx)
 			l.assertNoExhaustedLaunch(t)
 			if err != nil {
-				if !strings.Contains(err.Error(), heldModel) || !strings.Contains(err.Error(), heldUpstream) {
-					t.Errorf("want a repairable validation error naming the model and upstream, got %v", err)
+				if tc.useFallback {
+					t.Errorf("want to start with available declared fallback, got %v", err)
+				}
+				for _, want := range []string{"node ask.model", heldModel, heldUpstream, "held until"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Errorf("want %q in repairable validation error, got %v", want, err)
+					}
+				}
+				if tc.holdFallback && (!strings.Contains(err.Error(), fallbackModel) || !strings.Contains(err.Error(), fallbackUpstream)) {
+					t.Errorf("want exhausted fallback model and upstream in error, got %v", err)
 				}
 				runs, listErr := a.Store.ListRuns(ctx, store.RunFilter{FlowName: fv.Name})
 				if listErr != nil || len(runs) != 0 || len(l.launches) != 0 {
 					t.Fatalf("rejected flow created %d runs and %d launches (list error: %v), want neither", len(runs), len(l.launches), listErr)
 				}
-			} else if tc.llm == "" {
-				t.Error("CreateRun accepted an exhausted model with no fallback; want validation error before launch")
+			} else if !tc.useFallback {
+				t.Error("CreateRun accepted an exhausted model with no usable fallback; want validation error before launch")
 			} else if len(l.launches) != 1 || l.launches[0].model != fallbackModel {
 				t.Errorf("accepted flow must launch only its declared fallback %q; got %+v", fallbackModel, l.launches)
+			}
+			saved, err := a.Store.GetFlow(ctx, fv.Name, 0)
+			if err != nil || saved.Version != fv.Version || saved.YAML != fv.YAML {
+				t.Fatalf("quota admission changed the saved flow: %+v, %v", saved, err)
 			}
 		})
 	}
@@ -211,5 +232,61 @@ func TestScheduledStartHoldsForResolvedModelQuota(t *testing.T) {
 			t.Errorf("want exactly one launch on %q after quota recovery; got %+v", heldModel, l.launches)
 		}
 		l.assertNoExhaustedLaunch(t)
+	})
+}
+
+func TestScheduledStartDoesNotHoldInvalidFlow(t *testing.T) {
+	ctx := t.Context()
+	a, _ := newQuotaStartApp(t)
+	a.Cfg.Projects["sandbox"].Spec.Schedules = []config.ProjectSchedule{{Name: "audit", AutoStart: true}}
+	// Save while both models are authorized, then remove fallback permission.
+	fv := saveQuotaFlow(t, a, quotaFlow+`      llm:
+        fallbacks: [test-fallback]
+        on_limit:
+          quota_exhausted: {action: fallback}
+`)
+	a.Cfg.Projects["sandbox"].Spec.Allow.Models = []string{heldModel}
+	a.Quota.RecordQuotaExhausted(heldUpstream, time.Hour)
+	task := &store.Task{ID: "t-invalid", Source: "schedule", Project: "sandbox", Title: "Audit", FlowName: fv.Name, Status: store.TaskFlowReady}
+	if err := a.CreateTask(ctx, task, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Store.SetKV(ctx, kvTaskAutoStart(task.ID), (autoStart{Schedule: "audit"}).json()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.startQueued(ctx, task.Project); err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.Store.GetTask(ctx, task.ID)
+	if err != nil || got.Status != store.TaskPlanFailed || !strings.Contains(got.Error, "project does not allow model") {
+		t.Fatalf("want the static validation error, got task %+v, error %v", got, err)
+	}
+}
+
+func TestSavedFlowScheduleRetriesQuotaHold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		a, l := newQuotaStartApp(t)
+		fv := saveQuotaFlow(t, a, quotaFlow)
+		a.Cfg.Projects["sandbox"].Spec.Schedules = []config.ProjectSchedule{{
+			Name: "audit", Flow: fv.Name, Every: flow.Duration{Duration: time.Hour},
+		}}
+		a.Quota.RecordQuotaExhausted(heldUpstream, scheduleRetry)
+		a.tickSchedules(ctx)
+		st := a.loadScheduleState(ctx, "sandbox", "audit")
+		if st.LastStatus != "skipped" || st.LastRunAt != 0 || st.LastRunID != "" || st.RetryAt == 0 || !strings.Contains(st.LastReason, heldUpstream) {
+			t.Fatalf("want unconsumed schedule with quota retry, got %+v", st)
+		}
+		a.Engine.Tick(ctx)
+		if len(l.launches) != 0 {
+			t.Fatalf("started a run while quota was held: %+v", l.launches)
+		}
+		time.Sleep(scheduleRetry)
+		a.tickSchedules(ctx)
+		a.tickSchedules(ctx)
+		a.Engine.Tick(ctx)
+		if len(l.launches) != 1 || l.launches[0] != (quotaLaunch{model: heldModel}) {
+			t.Fatalf("want one launch after the reset, got %+v", l.launches)
+		}
 	})
 }

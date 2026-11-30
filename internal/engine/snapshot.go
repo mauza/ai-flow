@@ -24,12 +24,12 @@ type executionSnapshot struct {
 	Dependencies string `json:"dependencies"`
 }
 
-func (e *Engine) snapshot(res *resolve.Resolved) ([]byte, error) {
+func snapshot(res *resolve.Resolved, cfg *config.Config) ([]byte, error) {
 	images := map[string]string{}
 	for _, n := range res.Nodes {
-		images[n.Runtime] = e.cfg.Current().Catalog.Runtimes[n.Runtime].Image
+		images[n.Runtime] = cfg.Catalog.Runtimes[n.Runtime].Image
 	}
-	deps, err := executionDependencies(res, e.cfg.Current(), snapshotVersion)
+	deps, err := executionDependencies(res, cfg, snapshotVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -172,13 +172,14 @@ func (e *Engine) loadSnapshot(ctx context.Context, r *store.Run) (*executionSnap
 				}
 				return nil, err
 			}
-			res, err := e.resolve(fv)
+			cfg := e.cfg.Current()
+			res, err := resolveVersion(fv, cfg)
 			if err != nil {
 				return nil, err
 			}
 			// The branch base was already pinned on the run even in version 0.
 			res.Base = r.Base
-			data, err = e.snapshot(res)
+			data, err = snapshot(res, cfg)
 			if err != nil {
 				return nil, err
 			}
