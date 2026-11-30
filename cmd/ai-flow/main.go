@@ -257,6 +257,7 @@ func serverCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	ui.Build = server.BuildInfo{Version: version, Commit: commit, BuildTime: buildTime}
 	var lin *intake.Linear
 	if env.Linear.Enabled {
 		if lin, err = intake.NewLinear(cfg, a); err != nil {
