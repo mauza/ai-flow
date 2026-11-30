@@ -404,6 +404,11 @@ func (a *App) runStoryMapSchedule(ctx context.Context, project string, sc config
 		if err != nil {
 			return ScheduleState{}, err
 		}
+		unshipped := map[string]bool{}
+		for _, task := range loaded.Tasks {
+			unshipped[task.ID] = task.Status != "done"
+		}
+		a.refreshStoryMapPulls(ctx, works, unshipped)
 		handled, completed, failed := cardHistory(works, sc.StoryMap.EffectiveMaxAttempts(), now-sc.Every.Duration.Milliseconds())
 		for _, t := range loaded.Tasks {
 			if t.Status == "done" {
@@ -426,19 +431,56 @@ func (a *App) runStoryMapSchedule(ctx context.Context, project string, sc config
 		LastReason: fmt.Sprintf("Queued %d storymap task(s): %s", len(created), strings.Join(picked, ", "))}, nil
 }
 
+// Refresh closed or uncatalogued PRs before allowing a retry. A PR can reopen,
+// and retrying a card can replace its old entry in the project ledger.
+func (a *App) refreshStoryMapPulls(ctx context.Context, works []*MapWork, unshipped map[string]bool) {
+	if a.GitHub == nil {
+		return
+	}
+	states := map[string]string{}
+	for _, w := range works {
+		if w.Run == nil || w.Run.PRURL == "" || (w.PullRequestStatus != "" && w.PullRequestStatus != engine.LedgerRejected) {
+			continue
+		}
+		if w.Run.Status != store.RunSucceeded && w.Run.Status != store.RunFailed {
+			continue
+		}
+		if !slices.ContainsFunc(w.Scope.Tasks, func(id string) bool { return unshipped[id] }) {
+			continue
+		}
+		state, ok := states[w.Run.PRURL]
+		if !ok {
+			state = a.prOutcome(ctx, w.Run.PRURL)
+			states[w.Run.PRURL] = state
+		}
+		switch state {
+		case "merged":
+			w.PullRequestStatus = engine.LedgerShipped
+		case "closed":
+			w.PullRequestStatus = engine.LedgerRejected
+		default:
+			// An open or unavailable PR cannot justify another attempt.
+			w.PullRequestStatus = ""
+		}
+	}
+}
+
 // cardHistory sorts a map's cards by what earlier work on them means for the
 // next pick. A card is handled while any work on it is open or succeeded, when
-// a human canceled it, when its last failure is newer than retryBefore (leaving
-// time to resume it), or after maxAttempts failures. completed holds cards
-// whose run succeeded (so depends_on checks can unblock downstream cards even
-// before the YAML status is flipped to done). failed holds the newest failure
-// of every card.
+// a human canceled it, when a PR is open or unverified, while a recent failure
+// can be resumed, or after maxAttempts failures. completed holds cards whose
+// work shipped so dependencies can unblock before the YAML is marked done.
+// failed holds each card's newest failure.
 func cardHistory(works []*MapWork, maxAttempts int, retryBefore int64) (handled, completed map[string]bool, failed map[string]*MapWork) {
 	handled, completed, failed = map[string]bool{}, map[string]bool{}, map[string]*MapWork{}
 	attempts := map[string]int{}
 	for _, w := range works { // newest first
-		succeeded := w.Run != nil && w.Run.Status == store.RunSucceeded
+		succeeded := w.shipped()
+		closedPR := w.Run != nil && w.Run.PRURL != "" && w.PullRequestStatus == engine.LedgerRejected
 		failure := w.Task.Status == store.TaskFailed || w.Task.Status == store.TaskPlanFailed
+		if w.Run != nil && w.Run.PRURL != "" {
+			failure = closedPR && (failure || w.Run.Status == store.RunSucceeded)
+		}
 		if w.Run != nil && w.Run.Status == store.RunCanceled {
 			failure = false
 		}
@@ -498,6 +540,9 @@ func retryNote(w *MapWork) string {
 	if w.Run != nil {
 		why = firstNonEmpty(w.Run.Error, why)
 		where = fmt.Sprintf(" (run %s)", w.Run.ID)
+		if w.PullRequestStatus == engine.LedgerRejected && w.Run.PRURL != "" {
+			why = "Pull request closed without merging: " + w.Run.PRURL
+		}
 	}
 	return fmt.Sprintf("\n\n## Earlier attempt\n\nAn earlier attempt at this failed%s: %s\n\nPlan around that failure. Start from the base branch; the earlier branch is not merged.\n",
 		where, firstNonEmpty(clip(strings.TrimSpace(why), 600), "no reason recorded"))

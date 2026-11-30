@@ -22,12 +22,22 @@ import (
 func TestHoneMapsKeepsCardsWithUnmergedPROpen(t *testing.T) {
 	// The ledger key is the card when one card was sent, the activity when
 	// a whole activity was.
-	for _, sent := range []struct{ kind, id string }{{"task", "draft-card"}, {"activity", "read"}} {
-		t.Run(sent.kind, func(t *testing.T) { keepsCardOpen(t, sent.kind, sent.id) })
+	for _, sent := range []struct{ kind, id, prState string }{
+		{"task", "draft-card", engine.LedgerPROpen},
+		{"activity", "read", engine.LedgerPROpen},
+		{"closed", "draft-card", engine.LedgerRejected},
+	} {
+		t.Run(sent.kind, func(t *testing.T) {
+			kind := sent.kind
+			if kind == "closed" {
+				kind = "task"
+			}
+			keepsCardOpen(t, kind, sent.id, sent.prState)
+		})
 	}
 }
 
-func keepsCardOpen(t *testing.T, kind, id string) {
+func keepsCardOpen(t *testing.T, kind, id, prState string) {
 	ctx := t.Context()
 	repo := githubtest.New("acme", "demo", map[string]string{
 		"product/README.md": "# Demo\n## Mission\nShip.\n",
@@ -75,7 +85,28 @@ releases:
 		t.Fatal(err)
 	}
 	if err := a.Engine.UpsertLedger(ctx, "sandbox", engine.LedgerEntry{
-		Key: id, Title: "Draft card", Status: engine.LedgerPROpen, PRURL: "https://github.com/acme/demo/pull/7",
+		Key: id, Title: "Draft card", Status: prState, PRURL: "https://github.com/acme/demo/pull/7",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	attention, err := a.Attention(ctx, "sandbox")
+	if err != nil || len(attention.ShippedUnmarked) != 0 {
+		t.Fatalf("unmerged PR should not be listed as shipped: %+v (%v)", attention, err)
+	}
+
+	// Preserve a manually verified merge, including work sent by activity.
+	if err := a.Engine.UpsertLedger(ctx, "sandbox", engine.LedgerEntry{
+		Key: id, Status: engine.LedgerShipped,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	attention, err = a.Attention(ctx, "sandbox")
+	if err != nil || len(attention.ShippedUnmarked) != 1 || attention.ShippedUnmarked[0].RunID != "r-draft" {
+		t.Fatalf("verified merge should be listed as shipped: %+v (%v)", attention, err)
+	}
+	if err := a.Engine.UpsertLedger(ctx, "sandbox", engine.LedgerEntry{
+		Key: id, Status: prState,
 	}); err != nil {
 		t.Fatal(err)
 	}

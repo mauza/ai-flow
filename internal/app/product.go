@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/mauza/ai-flow/internal/config"
+	"github.com/mauza/ai-flow/internal/engine"
+	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/github"
 	"github.com/mauza/ai-flow/internal/ids"
 	"github.com/mauza/ai-flow/internal/metrics"
@@ -99,7 +101,42 @@ type MapWork struct {
 	Run   *store.Run     `json:"run,omitempty"`
 	Runs  []*store.Run   `json:"-"`
 	// QuotaLimited: the latest run failed on an upstream quota, not on the card.
-	QuotaLimited bool `json:"-"`
+	QuotaLimited      bool   `json:"-"`
+	PullRequestStatus string `json:"-"`
+}
+
+func (w *MapWork) shipped() bool {
+	return w.Run != nil && w.Run.Status == store.RunSucceeded &&
+		(w.Run.PRURL == "" || w.PullRequestStatus == engine.LedgerShipped)
+}
+
+func (a *App) mapPullRequestStatus(ctx context.Context, r *store.Run, state string) string {
+	if a.Engine == nil || state == engine.LedgerShipped || state == engine.LedgerReverted {
+		return state
+	}
+	visits, err := a.Store.Visits(ctx, r.ID)
+	if err != nil {
+		return state
+	}
+	for _, v := range visits {
+		if v.Type != flow.TypeAction || v.Status != store.VisitSucceeded || v.Outcome != "merged" {
+			continue
+		}
+		res, err := a.Engine.PinnedResolved(ctx, r)
+		if err != nil {
+			return state
+		}
+		if n := res.Nodes[v.Node]; n == nil || n.Action != "merge_pull_request" {
+			continue
+		}
+		for _, step := range visits {
+			if n := res.Nodes[step.Node]; n != nil && n.Action == "rollback_deploy" && step.Outcome == "rolled_back" {
+				return engine.LedgerReverted
+			}
+		}
+		return engine.LedgerShipped
+	}
+	return state
 }
 
 // MapWorks lists the ai-flow tasks created from a map, newest first.
@@ -107,6 +144,14 @@ func (a *App) MapWorks(ctx context.Context, project, mapID string) ([]*MapWork, 
 	scopes, err := a.Store.ListKV(ctx, kvScope(project, mapID, "")+"/")
 	if err != nil {
 		return nil, err
+	}
+	prStatus := map[string]string{}
+	if a.Engine != nil {
+		for _, it := range a.Engine.Ledger(ctx, project) {
+			if it.PRURL != "" && prStatus[it.PRURL] == "" {
+				prStatus[it.PRURL] = it.Status
+			}
+		}
 	}
 	var out []*MapWork
 	for key, raw := range scopes {
@@ -125,6 +170,12 @@ func (a *App) MapWorks(ctx context.Context, project, mapID string) ([]*MapWork, 
 		w.Runs, _ = a.Store.ListRuns(ctx, store.RunFilter{TaskID: t.ID, Limit: 50})
 		if len(w.Runs) > 0 {
 			w.Run = w.Runs[0]
+			if w.Run.PRURL != "" {
+				w.PullRequestStatus = prStatus[w.Run.PRURL]
+				if w.Run.Status == store.RunSucceeded {
+					w.PullRequestStatus = a.mapPullRequestStatus(ctx, w.Run, w.PullRequestStatus)
+				}
+			}
 			if w.Run.Status == store.RunFailed {
 				if vs, err := a.Store.Visits(ctx, w.Run.ID); err == nil {
 					w.QuotaLimited = quotaLimited(a.Cfg.Current(), vs)
