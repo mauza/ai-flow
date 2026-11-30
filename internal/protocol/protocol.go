@@ -42,15 +42,16 @@ type Bundle struct {
 	Outputs      map[string]any `json:"outputs,omitempty"`
 	ResultSchema map[string]any `json:"result_schema"`
 
-	Repo      *RepoAccess         `json:"repo,omitempty"`
-	LLM       *LLMAccess          `json:"llm,omitempty"`
-	Harness   string              `json:"harness,omitempty"`
-	Tools     []string            `json:"tools,omitempty"` // built-in harness tools allowed
-	MCP       []MCPTool           `json:"mcp,omitempty"`
-	Skills    map[string]SkillDir `json:"skills,omitempty"`
-	Agent     *AgentSetup         `json:"agent,omitempty"` // agent nodes: harness and project instructions
-	Check     *CheckSpec          `json:"check,omitempty"`
-	SecretEnv []string            `json:"secret_env,omitempty"` // approved names only; values are injected by the launcher
+	Repo          *RepoAccess         `json:"repo,omitempty"`
+	LLM           *LLMAccess          `json:"llm,omitempty"`
+	Harness       string              `json:"harness,omitempty"`
+	Tools         []string            `json:"tools,omitempty"` // built-in harness tools allowed
+	MCP           []MCPTool           `json:"mcp,omitempty"`
+	Skills        map[string]SkillDir `json:"skills,omitempty"`
+	FallbackAgent *AgentSetup         `json:"fallback_agent,omitempty"` // Pi configuration for an Antigravity handoff
+	Agent         *AgentSetup         `json:"agent,omitempty"`          // agent nodes: harness and project instructions
+	Check         *CheckSpec          `json:"check,omitempty"`
+	SecretEnv     []string            `json:"secret_env,omitempty"` // approved names only; values are injected by the launcher
 
 	TimeoutSeconds int `json:"timeout_seconds"`
 }

@@ -99,3 +99,46 @@ spec:
 		t.Fatalf("expected upstream mismatch error, got %v", issues)
 	}
 }
+
+func TestAntigravityAgentAllowsPiFallback(t *testing.T) {
+	cfg := antigravityTestConfig(t)
+	proxy := cfg.Catalog.Planner.Model
+	direct := "gemini-4-neon-high"
+	for _, tc := range []struct {
+		name, primary, fallbacks, wantError string
+	}{
+		{"direct to Pi", direct, proxy, ""},
+		{"proxy to direct", proxy, direct, "cannot fall back from a proxied agent model"},
+		{"direct after Pi handoff", direct, proxy + ", " + direct, "cannot fall back from a proxied agent model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := flow.Parse([]byte(`apiVersion: ai-flow/v1alpha1
+kind: Flow
+metadata: {name: agy-fallback, project: sandbox}
+spec:
+  start: work
+  nodes:
+    work:
+      type: agent
+      model: ` + tc.primary + `
+      prompt: do the work
+      llm:
+        fallbacks: [` + tc.fallbacks + `]
+        on_limit:
+          quota_exhausted: {action: fallback}
+      outcomes: [done]
+      next: {done: $success}
+`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			issues := Validate(Resolve(f, cfg), cfg)
+			if tc.wantError == "" && HasErrors(issues) {
+				t.Fatalf("unexpected validation errors: %v", issues)
+			}
+			if tc.wantError != "" && (!HasErrors(issues) || !strings.Contains(issues[0].String(), tc.wantError)) {
+				t.Fatalf("expected %q, got %v", tc.wantError, issues)
+			}
+		})
+	}
+}

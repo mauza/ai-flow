@@ -79,6 +79,12 @@ func executionDependencies(res *resolve.Resolved, cfg *config.Config, version in
 			// Only when set, so harnesses without either keep earlier hashes.
 			deps["harness/"+n.Harness] = config.Harness{Instructions: h.Instructions, Settings: h.Settings}
 		}
+		if n.UsesPiFallback(cfg) {
+			h := cfg.Catalog.Harnesses["pi"]
+			if h.Instructions != "" || len(h.Settings) > 0 {
+				deps["harness/pi"] = config.Harness{Instructions: h.Instructions, Settings: h.Settings}
+			}
+		}
 		if n.LLM != nil {
 			for _, name := range append([]string{n.LLM.Model}, n.LLM.Fallbacks...) {
 				m := cfg.Catalog.Models[name]
