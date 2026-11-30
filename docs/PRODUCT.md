@@ -193,16 +193,23 @@ say), nothing from the files is applied, the database version is served, and
 The catalog in the repository (`deploy/config/catalog.yaml`) is built into the
 binary and is a base layer under the files, remembered and merged the same way:
 an entry that changed in it since the last start replaces the database's entry,
-so a release brings its new presets, templates and skills. If the files changed
-the same entry, the files win; an entry the base did not change keeps its UI
-edits. A deployment that differs on purpose (models and their upstreams, grants,
-planner model or guidance) keeps those entries in its files, and the files win
-only when they changed the entry in the same start. If a release changes an
-entry the deployment overrides, the base's version replaces the override in
-the database, so after upgrading re-check such entries and update the files
-in the same change. The first
-start with a base only records it. An invalid result applies nothing from it
-and shows why, like a file error.
+so a release brings its new presets, templates and skills. A UI edit is replaced
+like any file change; an entry the base did not change keeps its UI edits.
+
+Who owns an entry the base changed is decided per entry:
+
+- The files do not define it, or define it as a verbatim copy of the base's
+  version (even a stale one, from an earlier release): the base's change applies.
+- The files define it with content that differs from the base's version last
+  applied: that is a deliberate override (models and their upstreams, runtimes,
+  grants, planner model or guidance), the files own it, and the base's change to
+  that entry does not apply. Edits to it in the files still apply.
+- The files changed the entry in the same start: the files win.
+
+A deployment can therefore carry the whole catalog in its files, copied verbatim,
+and override only what it means to. The first start with a base only records it
+(every files entry is then the files' own). An invalid result applies nothing from
+the base and shows why, like a file error.
 
 A runtime's `image` can end in `${AI_FLOW_IMAGE_TAG}`, for example
 `registry.example.com/ai-flow/ai-flow-agent:${AI_FLOW_IMAGE_TAG}`. It is filled

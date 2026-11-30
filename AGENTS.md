@@ -55,8 +55,9 @@ sha, so these pins are the only thing that deploys them):
    fails active runs, so ship that only with no queued/running/waiting runs. Agent steps
    survive a restart.
 4. Presets, skills, harnesses and defaults in `deploy/config/catalog.yaml` ship in the
-   binary. Entries the deployment overrides live in home-k8s `config.yaml` (its files win
-   only when they change the entry); re-check them when a release changes the same entry.
+   binary. Overrides (models, runtimes, grants, planner guidance) live in home-k8s
+   `config.yaml`: an entry there that differs from the repo's owns that entry, and later
+   repo changes to it do not apply; a verbatim copy does not block them.
 5. Bump pins in home-k8s, all in ONE commit (config needing a new binary must not land
    before it). Read the current pins first, never reuse the sha you last deployed:
    ```sh

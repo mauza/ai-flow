@@ -114,23 +114,85 @@ func TestEmbeddedCatalogFirstSightOnlyRecords(t *testing.T) {
 	}
 }
 
-func TestFilesBeatTheEmbeddedCatalog(t *testing.T) {
+// filesCopy is base-check exactly as baseCatalog writes it: what a deployment
+// that copies the repo catalog into its files carries.
+func filesCopy(prompt string) string {
+	return `presets:
+  base-check:
+    category: discovery
+    description: a base preset
+    type: llm
+    prompt: ` + prompt + `
+    outputs: { summary: string }
+    outcomes: [ok]
+planner:
+`
+}
+
+// A deliberate override in the files (content differs from the embedded entry
+// as last applied) is owned by the files: a release changing the entry does
+// not replace it.
+func TestFilesOverrideBeatsEmbeddedChange(t *testing.T) {
 	dir, st := configDir(t), openStore(t)
-	startBase(t, st, dir, baseCatalog("v1", "same"))
 	editFile(t, dir, "planner:\n", filesPreset("pinned"))
+	startBase(t, st, dir, baseCatalog("v1", "same")) // first adoption: the files own it
+	a, stored := startBase(t, st, dir, baseCatalog("v2", "same"))
+	if got := a.Cfg.Current().Catalog.Presets["base-check"].Prompt; got != "pinned" || len(stored.FromFiles) != 0 {
+		t.Fatalf("override replaced: %q %+v", got, stored)
+	}
+	a, _ = startBase(t, st, dir, baseCatalog("v3", "same"))
+	if got := a.Cfg.Current().Catalog.Presets["base-check"].Prompt; got != "pinned" {
+		t.Fatalf("override replaced later: %q", got)
+	}
+	// Editing the override in the files still applies.
+	editFile(t, dir, "prompt: pinned", "prompt: pinned-2")
+	a, _ = startBase(t, st, dir, baseCatalog("v3", "same"))
+	if got := a.Cfg.Current().Catalog.Presets["base-check"].Prompt; got != "pinned-2" {
+		t.Fatalf("file edit: %q", got)
+	}
+}
+
+// A verbatim (stale) copy of the embedded entry in the files is not an
+// override: each release's change applies, however many releases pass.
+func TestStaleVerbatimCopyInFilesDoesNotBlockEmbeddedChange(t *testing.T) {
+	dir, st := configDir(t), openStore(t)
+	editFile(t, dir, "planner:\n", filesCopy("v1"))
+	startBase(t, st, dir, baseCatalog("v1", "same"))
+	for _, v := range []string{"v2", "v3"} {
+		a, stored := startBase(t, st, dir, baseCatalog(v, "same"))
+		if got := a.Cfg.Current().Catalog.Presets["base-check"].Prompt; got != v {
+			t.Fatalf("%s did not apply over the stale copy: %q (%s)", v, got, stored.Error)
+		}
+	}
+}
+
+// A UI edit is replaced by an embedded change like any file change.
+func TestEmbeddedChangeReplacesUIEditOfAStaleCopy(t *testing.T) {
+	dir, st := configDir(t), openStore(t)
+	editFile(t, dir, "planner:\n", filesCopy("v1"))
 	a, _ := startBase(t, st, dir, baseCatalog("v1", "same"))
-	if a.Cfg.Current().Catalog.Presets["base-check"].Prompt != "pinned" {
-		t.Fatal("the files' own change applies")
+	if _, err := a.EditConfig(t.Context(), false, app.ConfigEdit{Section: "presets", Name: "base-check",
+		YAML: "category: discovery\ndescription: ui\ntype: llm\nprompt: ui\noutputs: { summary: string }\noutcomes: [ok]\n"}); err != nil {
+		t.Fatal(err)
 	}
-	// The release changes the entry, but the files did not: the base replaces it.
+	a, _ = startBase(t, st, dir, baseCatalog("v1", "same"))
+	if a.Cfg.Current().Catalog.Presets["base-check"].Prompt != "ui" {
+		t.Fatal("unchanged: UI edit kept")
+	}
 	a, _ = startBase(t, st, dir, baseCatalog("v2", "same"))
-	if got := a.Cfg.Current().Catalog.Presets["base-check"].Prompt; got != "v2" {
-		t.Fatalf("a base change to an entry the files did not change applies: %q", got)
+	if a.Cfg.Current().Catalog.Presets["base-check"].Prompt != "v2" {
+		t.Fatal("changed embedded entry replaces the DB entry")
 	}
-	// Both change it in the same start: the files win.
-	editFile(t, dir, "prompt: pinned", "prompt: files-v3")
-	a, stored := startBase(t, st, dir, baseCatalog("v3", "same"))
-	if got := a.Cfg.Current().Catalog.Presets["base-check"].Prompt; got != "files-v3" {
+}
+
+// When the files change the entry in the same start as the release, the files win.
+func TestFilesChangeBeatsEmbeddedChange(t *testing.T) {
+	dir, st := configDir(t), openStore(t)
+	editFile(t, dir, "planner:\n", filesCopy("v1"))
+	startBase(t, st, dir, baseCatalog("v1", "same"))
+	editFile(t, dir, "prompt: v1", "prompt: files-v2")
+	a, stored := startBase(t, st, dir, baseCatalog("v2", "same"))
+	if got := a.Cfg.Current().Catalog.Presets["base-check"].Prompt; got != "files-v2" {
 		t.Fatalf("both changed the entry, files must win: %q (%s)", got, stored.Error)
 	}
 }
