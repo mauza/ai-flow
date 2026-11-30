@@ -15,6 +15,14 @@ RUN apt-get update \
  && useradd -u 65532 -g 65532 -M -d /tmp -s /usr/sbin/nologin nonroot
 COPY --from=agy /usr/local/bin/agy /usr/local/bin/agy
 COPY bin/linux/ai-flow /ai-flow
+# The binary is built outside (make build-linux) with the same values stamped
+# into /api/version via -ldflags; these only label the image.
+ARG VERSION=
+ARG COMMIT=
+ARG BUILD_TIME=
+LABEL org.opencontainers.image.version=$VERSION \
+      org.opencontainers.image.revision=$COMMIT \
+      org.opencontainers.image.created=$BUILD_TIME
 ENV AI_FLOW_AGY=agy
 USER 65532:65532
 EXPOSE 8080 8081

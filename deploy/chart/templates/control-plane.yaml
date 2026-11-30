@@ -70,6 +70,9 @@ spec:
             - secretRef:
                 name: {{ .Values.secretName }}
           env:
+            # Resolves ${AI_FLOW_IMAGE_TAG} in runtime images, so they follow this release.
+            - name: AI_FLOW_IMAGE_TAG
+              value: {{ .Values.image.tag | quote }}
             {{- if .Values.garage.enabled }}
             - name: GARAGE_ADMIN_TOKEN
               valueFrom: { secretKeyRef: { name: {{ include "ai-flow.garageSecret" . }}, key: admin-token } }

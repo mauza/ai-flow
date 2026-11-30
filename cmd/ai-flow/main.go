@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mauza/ai-flow/deploy"
 	"github.com/mauza/ai-flow/internal/app"
 	"github.com/mauza/ai-flow/internal/broker"
 	"github.com/mauza/ai-flow/internal/config"
@@ -49,7 +50,12 @@ import (
 	"github.com/mauza/ai-flow/web"
 )
 
-var version = "dev"
+// Set by -ldflags (see the Makefile); empty when unknown.
+var (
+	version   = "dev"
+	commit    string
+	buildTime string
+)
 
 type multiFlag []string
 
@@ -169,15 +175,15 @@ func serverCmd(ctx context.Context, args []string) error {
 	defer st.Close()
 	// The catalog and projects come from the database from now on; the
 	// environment still comes from the files.
-	cfg, stored, err := app.LoadStoredConfig(ctx, st, cfg)
+	cfg, stored, err := app.LoadStoredConfigWithBase(ctx, st, cfg, deploy.Catalog)
 	if err != nil {
 		return err
 	}
 	switch {
-	case stored.Seeded:
-		slog.Info("catalog and projects seeded into the database from the config files; edit them in the UI from now on")
 	case stored.Error != "":
 		slog.Error("config files", "err", stored.Error)
+	case stored.Seeded:
+		slog.Info("catalog and projects seeded into the database from the config files; edit them in the UI from now on")
 	case len(stored.FromFiles) > 0:
 		slog.Info("took entries the config files changed since the last start", "entries", stored.FromFiles)
 	}
@@ -211,6 +217,7 @@ func serverCmd(ctx context.Context, args []string) error {
 			return err
 		}
 		k := launcher.NewKube(cs, env)
+		k.Version = version
 		launch, pods = k, k
 		refresh = k.RefreshArgoApp
 	}
@@ -257,6 +264,7 @@ func serverCmd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	ui.Build = server.BuildInfo{Version: version, Commit: commit, BuildTime: buildTime}
 	var lin *intake.Linear
 	if env.Linear.Enabled {
 		if lin, err = intake.NewLinear(cfg, a); err != nil {
