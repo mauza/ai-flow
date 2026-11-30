@@ -201,10 +201,14 @@ func (a *App) runHoneMapsSchedule(ctx context.Context, project string, sc config
 // to done once a run covering them succeeded (and was not reverted), and marks
 // releases whose tasks are all done as released.
 func (a *App) reconcileShippedMaps(ctx context.Context, project, workDir string, summaries []storymap.Summary) ([]FileChange, []string, error) {
+	// A succeeded run is not shipped work when its pull request is still open
+	// (a draft nobody merged) or was closed: the ledger tracks merges, so a
+	// card whose entry says otherwise stays open.
 	reverted := map[string]bool{}
 	if a.Engine != nil {
 		for _, it := range a.Engine.Ledger(ctx, project) {
-			if it.Status == engine.LedgerReverted {
+			switch it.Status {
+			case engine.LedgerReverted, engine.LedgerPROpen, engine.LedgerRejected:
 				reverted[it.Key] = true
 			}
 		}
