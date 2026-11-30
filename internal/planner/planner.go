@@ -592,6 +592,9 @@ func writePresetMenu(sb *strings.Builder, presets map[string]*config.Preset) {
 			fmt.Fprintf(sb, " Requires: %s.", strings.Join(pr.Requires, "; "))
 		}
 		fmt.Fprintf(sb, " Outcomes: %s.", strings.Join(pr.Outcomes, ", "))
+		if len(pr.OptionalOutcomes) > 0 {
+			fmt.Fprintf(sb, " Optional outcomes (route them to use them; unrouted, the node lacks them): %s.", strings.Join(pr.OptionalOutcomes, ", "))
+		}
 		if len(pr.Outputs) > 0 {
 			fmt.Fprintf(sb, " Outputs: %s.", inline(pr.Outputs))
 		}
@@ -724,7 +727,7 @@ Escalate only for those reasons: an unresolved unknown earns an investigation, a
 - When an audit or review returns several separate findings, break the work up: route them to fix-next-finding, which fixes one finding per visit (fresh session, its own test and commit), and a switch on nodes.<fix>.outputs.remaining > 0 that loops back to it until none remain, then run verification once. Give that loop max_visits for the number of findings you expect (the project's review budget raises it). Keep one fix step for a single small finding.
 - A verification step's blocked outcome means the environment could not run it (no Docker, no production, a missing tool); the work step cannot fix that. Never route blocked back to the step that writes code: route it onward only when a step on every path after it verifies the same thing (for example a production check after deploy), otherwise end the run with a report. When a verification is blocked while another branch of the same join found something to fix (failed checks, review changes, QA defects), route the findings to the fix step and verify everything again: test for findings before blocked in the join's cases, so a blocked step never discards work that can be fixed. When only the environment blocked a verification and every check passed and every review approved, do not throw the work away: open a draft pull request (with: { draft: true }) whose body names what was not verified, then end in $success. Ask QA only for what a run pod can do; leave production behaviour to checks after deploy.
 - Override preset run for repo-specific commands. run is a literal shell script: ${{ }} is NOT rendered there. Write the exact literal commands from the project instructions directly in run; NEVER pass an LLM output string into bash -c or eval (models often emit prose instead of bare commands). Pass only safe data values (such as a commit SHA or branch name) through inputs (inputs: {sha: "${{ nodes.merge.outputs.sha }}"}) and read $AI_FLOW_INPUT_SHA. Preset maps (inputs, with, outputs, cases) are replaced, not merged; supply the complete map/list when overriding. Wire earlier outputs explicitly when they are not from the immediately previous step.
-- Schema pitfalls to avoid on attempt 1: switch nodes require at least one cases entry; template calls (uses: template/<name>) only accept model, runtime, harness, and grants (never outcomes); wait_for_deploy outcomes are [deployed, timeout] (never restored); declare list output types as YAML [string] (unquoted); and if a QA step is blocked by a missing test-harness seam (not app startup failure), do not re-run it on subsequent review-fix rounds.
+- Schema pitfalls to avoid on attempt 1: switch nodes require at least one cases entry; template calls (uses: template/<name>) only accept model, runtime, harness, and grants (never outcomes); wait_for_deploy outcomes are [deployed, timeout] plus optional unreachable (never restored); declare list output types as YAML [string] (unquoted); and if a QA step is blocked by a missing test-harness seam (not app startup failure), do not re-run it on subsequent review-fix rounds.
 - Keep prompts short and specific to the step.
 - Reply with one or two sentences explaining the design, then exactly one ` + "```yaml" + ` block containing the complete flow.
 `
@@ -771,13 +774,14 @@ func writeDeploy(sb *strings.Builder, base string, d *config.Deploy) {
 1. work and its local verification (tests, lint, local-stack-test; qa-test for user-facing changes), in parallel where independent;
 2. open-pull-request, then ci-checks (passed → on; failed → back to the fix step). A PR that conflicts with its base gets no CI, so ci-checks reports it as failed with outputs.failed = ["merge conflict with <base>"]: route failed through a switch (when: 'nodes.<ci>.outputs.failed.exists(f, f.startsWith("merge conflict"))') to update-branch, and other failures to the fix step, so a conflict does not spend the repair budget;
 3. deploy (merge) → wait-for-deploy → monitor-deploy; deploy conflict (other work merged first) → update-branch (repo write grant) → ci-checks, so the run re-verifies and merges again (deploy max_visits 2 or more);
+3a. wait-for-deploy unreachable (no version endpoint answered at all: an outage, not a bad release) never rolls back or reverts: route it back to wait-for-deploy (max_visits 3, on_exhausted to the report below) so a recovering production continues through monitor-deploy, and end with a comment-task report ("production unreachable, not caused by this release; check production") then $fail. Never route unreachable to rollback-release, deploy-triage-then-revert or revert-deploy;
 4. healthy → comment-task or $success; degraded or timeout → deploy-triage → revert-deploy (repo write grant; route fail to resolve-revert with repo write grant so merge conflicts during revert are resolved cleanly) → open-pull-request → ci-checks → deploy → $fail, so the run reports the rollback.
 
 The validator enforces that every deploy follows a passing ci-checks with no repo-writing step after it, and that after a deploy the run only succeeds through wait-for-deploy then monitor-deploy (healthy). Tasks that should not ship (investigations, drafts) end before deploy.
 `)
 	if d.Rollback != nil {
 		sb.WriteString(`
-This project has a fast rollback (deploy.rollback), which restores the previous release in about a minute without a rebuild. Use it first in step 4: degraded or timeout → rollback-release → wait-for-rollback → deploy-triage → revert-deploy → … as above, so production recovers before the source revert ships at normal speed. rollback-release failed or timeout, and wait-for-rollback timeout → deploy-triage (the revert path still recovers).
+This project has a fast rollback (deploy.rollback), which restores the previous release in about a minute without a rebuild. Use it first in step 4: degraded or timeout → rollback-release → wait-for-rollback → deploy-triage → revert-deploy → … as above, so production recovers before the source revert ships at normal speed. rollback-release failed or timeout, and wait-for-rollback timeout → deploy-triage (the revert path still recovers). wait-for-rollback unreachable (the previous release cannot be reached either, so the release is not the likely cause) and deploy-triage infrastructure → the unreachable report, never revert-deploy.
 `)
 	}
 }

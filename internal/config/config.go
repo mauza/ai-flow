@@ -507,6 +507,10 @@ type Preset struct {
 	Requires   []string `json:"requires,omitempty"`
 	MinSize    string   `json:"min_size,omitempty"`
 	PromptFile string   `json:"prompt_file,omitempty"`
+	// OptionalOutcomes are outcomes (listed in Outcomes too) that a flow using the
+	// preset need not route: unless its next routes one, the node does not have
+	// it. They let a preset gain an outcome without breaking saved flows.
+	OptionalOutcomes []string `json:"optional_outcomes,omitempty"`
 }
 
 // FlowTemplate is a reusable multi-node subgraph referenced as `uses: template/<name>`.

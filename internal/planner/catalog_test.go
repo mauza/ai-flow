@@ -159,7 +159,7 @@ func TestDeployingProjectGetsTheReleasePipeline(t *testing.T) {
 	}
 	cfg.Projects["sandbox"].Spec.Deploy = &config.Deploy{Branch: "main", URL: "https://games.example"}
 	prompt := p.systemPrompt(cfg.Projects["sandbox"])
-	for _, cue := range []string{"## Deploys on merge", "Merging a PR into `main` ships to production", "(https://games.example)", "deploy (merge) → wait-for-deploy → monitor-deploy", "revert-deploy"} {
+	for _, cue := range []string{"## Deploys on merge", "Merging a PR into `main` ships to production", "(https://games.example)", "deploy (merge) → wait-for-deploy → monitor-deploy", "revert-deploy", "wait-for-deploy unreachable"} {
 		if !strings.Contains(prompt, cue) {
 			t.Errorf("missing %q", cue)
 		}

@@ -93,6 +93,10 @@ func TestCatalogPresetsResolve(t *testing.T) {
 				Metadata: flow.Metadata{Name: "catalog-" + name, Project: "sandbox"},
 				Spec:     flow.Spec{Start: "step", Nodes: map[string]*flow.Node{"step": node}},
 			}
+			// An optional outcome is part of the contract once the flow routes it.
+			for _, o := range preset.OptionalOutcomes {
+				node.Next[o] = flow.Fail
+			}
 			// Route the resolver's effective outcomes, including implicit ones.
 			for i, outcome := range resolve.Resolve(f, cfg).Nodes["step"].Outcomes {
 				node.Next[outcome] = flow.Fail
