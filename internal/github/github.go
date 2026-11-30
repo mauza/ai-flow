@@ -117,25 +117,45 @@ func (c *Client) OpenPR(ctx context.Context, r Repo, head, base, title, body str
 	return &pr, err
 }
 
-// OpenPRHeads lists the head branches of the repository's open pull requests.
-func (c *Client) OpenPRHeads(ctx context.Context, r Repo) ([]string, error) {
-	var heads []string
+// OpenPull is an open pull request as the list endpoint reports it.
+type OpenPull struct {
+	Number    int    `json:"number"`
+	HTMLURL   string `json:"html_url"`
+	Title     string `json:"title"`
+	Draft     bool   `json:"draft"`
+	CreatedAt string `json:"created_at"` // RFC 3339
+	Head      struct {
+		Ref string `json:"ref"`
+		SHA string `json:"sha"`
+	} `json:"head"`
+}
+
+// OpenPulls lists the repository's open pull requests.
+func (c *Client) OpenPulls(ctx context.Context, r Repo) ([]OpenPull, error) {
+	var all []OpenPull
 	for page := 1; ; page++ {
-		var prs []struct {
-			Head struct {
-				Ref string `json:"ref"`
-			} `json:"head"`
-		}
+		var prs []OpenPull
 		if err := c.do(ctx, "GET", fmt.Sprintf("/repos/%s/%s/pulls?state=open&per_page=100&page=%d", r.Owner, r.Name, page), nil, &prs); err != nil {
 			return nil, err
 		}
-		for _, pr := range prs {
-			heads = append(heads, pr.Head.Ref)
-		}
+		all = append(all, prs...)
 		if len(prs) < 100 {
-			return heads, nil
+			return all, nil
 		}
 	}
+}
+
+// OpenPRHeads lists the head branches of the repository's open pull requests.
+func (c *Client) OpenPRHeads(ctx context.Context, r Repo) ([]string, error) {
+	prs, err := c.OpenPulls(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	var heads []string
+	for _, pr := range prs {
+		heads = append(heads, pr.Head.Ref)
+	}
+	return heads, nil
 }
 
 // PRFiles lists the files a pull request changes, with a renamed file's old path.

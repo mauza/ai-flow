@@ -393,6 +393,12 @@ type Improvement struct {
 	// MinFailures is the minimum unreviewed agent-blamed failures in one cluster
 	// before the improver drafts a prompt edit proposal (default 3).
 	MinFailures int `json:"min_failures,omitempty"`
+	// AutoApply applies a newly drafted proposal at once, as author "auto",
+	// instead of leaving it for a person. Off by default.
+	AutoApply bool `json:"auto_apply,omitempty"`
+	// AutoApplyMaxPerDay caps automatic applies across the install per rolling
+	// day (default 1).
+	AutoApplyMaxPerDay int `json:"auto_apply_max_per_day,omitempty"`
 	// ScheduleInterval runs the improver periodically (e.g. 24h). Zero disables the schedule.
 	ScheduleInterval flow.Duration `json:"schedule_interval,omitzero"`
 	// Rubrics adds or overrides the built-in starter rubrics (efficiency,
@@ -427,6 +433,14 @@ func (im Improvement) EffectiveMinFailures() int {
 		return 3
 	}
 	return im.MinFailures
+}
+
+// EffectiveAutoApplyMax returns the daily cap on automatic applies, defaulting to 1.
+func (im Improvement) EffectiveAutoApplyMax() int {
+	if im.AutoApplyMaxPerDay <= 0 {
+		return 1
+	}
+	return im.AutoApplyMaxPerDay
 }
 
 type Model struct {
@@ -746,6 +760,20 @@ func (s ProjectSchedule) EffectiveMaxOpenPRs() int {
 type ScheduleTask struct {
 	Title string `json:"title"`
 	Body  string `json:"body,omitempty"`
+	// Evidence appends a section of facts from the control plane's own records
+	// to the body each time the schedule triggers. "fleet": every project's
+	// failures, unshipped work, rollbacks, stalled schedules, open pull
+	// requests, attention items and quota over Window.
+	Evidence string        `json:"evidence,omitempty"`
+	Window   flow.Duration `json:"window,omitempty"` // default 7d, at most 90d
+}
+
+// EffectiveWindow is how far back the evidence reaches.
+func (t ScheduleTask) EffectiveWindow() time.Duration {
+	if t.Window.Duration <= 0 {
+		return 7 * 24 * time.Hour
+	}
+	return t.Window.Duration
 }
 
 // Review sets how hard a project's flows work to find and fix problems.
@@ -1333,6 +1361,9 @@ func (c *Config) check() error {
 		if im.MinFailures < 0 || im.MinFailures > 100 {
 			errs = append(errs, "improvement.min_failures: must be between 0 and 100")
 		}
+		if im.AutoApplyMaxPerDay < 0 {
+			errs = append(errs, "improvement.auto_apply_max_per_day: must not be negative")
+		}
 		seenRubric := map[string]bool{}
 		for i, rb := range im.Rubrics {
 			name := strings.TrimSpace(rb.Name)
@@ -1463,6 +1494,14 @@ func (c *Config) check() error {
 			}
 			if sc.HoneMaps != nil && sc.HoneMaps.Model != "" && c.Catalog.Models[sc.HoneMaps.Model] == nil {
 				errs = append(errs, fmt.Sprintf("project %s: schedule %q hone_maps.model %q is not in catalog", name, sname, sc.HoneMaps.Model))
+			}
+			if sc.Task != nil {
+				if sc.Task.Evidence != "" && sc.Task.Evidence != "fleet" {
+					errs = append(errs, fmt.Sprintf("project %s: schedule %q task.evidence %q must be \"fleet\"", name, sname, sc.Task.Evidence))
+				}
+				if w := sc.Task.Window.Duration; w < 0 || w > 90*24*time.Hour || (w > 0 && w < time.Hour) || (w > 0 && sc.Task.Evidence == "") {
+					errs = append(errs, fmt.Sprintf("project %s: schedule %q task.window needs evidence and must be between 1h and 90d", name, sname))
+				}
 			}
 			if sc.MaxActiveRuns < 0 || sc.MaxOpenTasks < 0 || sc.MaxOpenPRs < 0 {
 				errs = append(errs, fmt.Sprintf("project %s: schedule %q limits must be non-negative", name, sname))

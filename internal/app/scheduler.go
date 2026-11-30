@@ -313,12 +313,20 @@ func (a *App) runSchedule(ctx context.Context, project string, sc config.Project
 		}
 		return a.runStoryMapSchedule(ctx, project, sc, rec, slots)
 	case sc.Task != nil && strings.TrimSpace(sc.Task.Title) != "":
+		body := sc.Task.Body
+		if sc.Task.Evidence == "fleet" {
+			ev, err := a.FleetEvidence(ctx, sc.Task.EffectiveWindow())
+			if err != nil {
+				return ScheduleState{}, fmt.Errorf("fleet evidence: %w", err)
+			}
+			body = strings.TrimSpace(body) + "\n\n" + ev
+		}
 		t := &store.Task{
 			ID:         ids.New("t"),
 			Source:     "schedule",
 			Identifier: sc.Name + "-" + time.UnixMilli(now).UTC().Format("2006-01-02"),
 			Title:      sc.Task.Title,
-			Body:       sc.Task.Body,
+			Body:       body,
 			Project:    project,
 		}
 		if err := a.createScheduledTask(ctx, t, rec); err != nil {

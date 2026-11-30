@@ -64,6 +64,7 @@ func (s *Server) Handler() http.Handler {
 	api("GET /api/overview", s.overview)
 	api("GET /api/quota", s.getQuota)
 	api("GET /api/attention", s.attention)
+	api("GET /api/fleet/evidence", s.fleetEvidence)
 	api("GET /api/tasks", s.listTasks)
 	api("POST /api/tasks", s.createTask)
 	api("GET /api/tasks/{id}", s.getTask)

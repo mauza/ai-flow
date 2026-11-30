@@ -244,9 +244,9 @@ func failureCause(msg string) string {
 	return clip(line, 140)
 }
 
-// collectChangelog gathers what finished in [start, end) from the runs, the
-// improvement ledger and the schedules.
-func (a *App) collectChangelog(ctx context.Context, project string, start, end int64) (*changelogData, error) {
+// finishedRuns lists every run (of all projects when project is empty) that
+// finished in [start, end), newest first.
+func (a *App) finishedRuns(ctx context.Context, project string, start, end int64) ([]*store.Run, error) {
 	var runs []*store.Run
 	for page := 0; ; page++ {
 		got, err := a.Store.ListRuns(ctx, store.RunFilter{Project: project, FinishedFrom: start, FinishedTo: end, Limit: changelogPage, Offset: page * changelogPage})
@@ -255,8 +255,17 @@ func (a *App) collectChangelog(ctx context.Context, project string, start, end i
 		}
 		runs = append(runs, got...)
 		if len(got) < changelogPage {
-			break
+			return runs, nil
 		}
+	}
+}
+
+// collectChangelog gathers what finished in [start, end) from the runs, the
+// improvement ledger and the schedules.
+func (a *App) collectChangelog(ctx context.Context, project string, start, end int64) (*changelogData, error) {
+	runs, err := a.finishedRuns(ctx, project, start, end)
+	if err != nil {
+		return nil, err
 	}
 	cards := a.runCards(ctx, project)
 	d := &changelogData{}
