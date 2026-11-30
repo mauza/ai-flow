@@ -217,6 +217,7 @@ func serverCmd(ctx context.Context, args []string) error {
 			return err
 		}
 		k := launcher.NewKube(cs, env)
+		k.Version = version
 		launch, pods = k, k
 		refresh = k.RefreshArgoApp
 	}
