@@ -106,7 +106,7 @@ func TestConvergeLastCandidateDiagnostics(t *testing.T) {
 				t.Fatalf("candidate mismatch: %q != %q", res.YAML, body)
 			}
 			if body != "" {
-				want := p.validate(body, nil)
+				want := p.validate(body, false)
 				if !reflect.DeepEqual(res.Issues, want) {
 					t.Fatalf("stale issues: got %+v, want %+v", res.Issues, want)
 				}
@@ -139,5 +139,61 @@ func TestSplitReply(t *testing.T) {
 	exp, body := splitReply("Here is the flow.\n\n```yaml\nkind: Flow\n```\nDone.")
 	if body != "kind: Flow\n" || exp != "Here is the flow.\n\nDone." {
 		t.Errorf("got %q / %q", exp, body)
+	}
+}
+
+func TestPlannerRepairsParkedPullRequest(t *testing.T) {
+	const parked = `spec:
+  start: pr
+  nodes:
+    pr: {type: action, action: open_pull_request, next: {done: ci}}
+    ci: {type: action, action: wait_for_checks, next: {passed: $success, failed: $fail, none: $fail, timeout: $fail}}
+`
+	repaired := strings.Replace(parked, "passed: $success", "passed: ship", 1) +
+		"    ship: {type: action, action: merge_pull_request, next: {merged: $success, conflict: $fail, blocked: $fail, timeout: $fail}}\n"
+	for _, mode := range []string{"plan", "revise"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg, err := config.Load("../../deploy/config")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.Projects["sandbox"].Spec.Planner.RequirePRMerge = true
+			cfg.Catalog.Planner.Model = "test"
+			cfg.Catalog.Planner.Stream = false
+			cfg.Catalog.Planner.MaxAttempts = 2
+			cfg.Catalog.Models["test"] = &config.Model{Upstream: "test", Model: "test"}
+			calls := 0
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct{ Messages []llm.Message }
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				calls++
+				reply := parked
+				if calls == 2 {
+					last := request.Messages[len(request.Messages)-1].Content
+					if !strings.Contains(last, "ci.next.passed") || !strings.Contains(last, "successful merge") {
+						t.Errorf("repair missing actionable route: %s", last)
+					}
+					reply = repaired
+				}
+				json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": "```yaml\n" + reply + "```"}}}})
+			}))
+			defer upstream.Close()
+			cfg.Env.LLM.Upstreams["test"] = config.Upstream{BaseURL: upstream.URL}
+			p := New(cfg, llm.New(cfg), nil)
+			req := Request{FlowName: "test", Project: "sandbox"}
+			var res *Result
+			if mode == "revise" {
+				res, err = p.Revise(t.Context(), req, parked, nil, "Finish the release.")
+			} else {
+				res, err = p.Plan(t.Context(), req)
+			}
+			if err != nil || !res.Valid || res.Attempts != 2 || len(res.Repairs) != 1 {
+				t.Fatalf("expected repaired plan: %+v (%v)", res, err)
+			}
+		})
 	}
 }
