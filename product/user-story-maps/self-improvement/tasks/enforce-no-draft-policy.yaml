@@ -1,0 +1,16 @@
+title: Enforce a project's no-draft pull request policy in the engine
+activity: ship-not-park
+release: r1-measure-and-stop-waste
+order: 5
+persona: ai-flow
+story: As a product owner I want projects that forbid drafts to never get one so that approved work is shipped or clearly rejected, not parked.
+description: Planner guidance said "do not open a draft PR", yet runs ended at open_draft with approved, green work that nobody merged, which blocked the project's schedules on max_open_prs.
+acceptance:
+  - A project setting (for example review.drafts false) makes open_pull_request refuse draft:true and makes flow validation reject an open_draft path, so the planner repairs it into ship-with-"Not verified" or a failure report.
+  - Open ai-flow drafts older than a configurable age are surfaced in attention and in the changelog.
+  - Tests cover validation and the action.
+metrics:
+  - self-r1-done
+status: todo
+value: high
+confidence: high

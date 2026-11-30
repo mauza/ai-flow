@@ -1,0 +1,16 @@
+title: Fall back to another model when a direct-upstream harness hits a limit
+activity: limits-and-models
+release: r1-measure-and-stop-waste
+order: 3
+persona: ai-flow
+story: As ai-flow I want on_limit fallback to work for direct-upstream harnesses so that a quota limit costs a model switch, not a failed run.
+description: on_limit fallback currently fails the step on the antigravity harness because it has no second model; it should re-run the step on the node's fallback model and harness.
+acceptance:
+  - An agent step on a direct-upstream harness that reports quota_exhausted with on_limit fallback re-runs on the configured fallback model (switching harness if needed) and records the switch in the visit.
+  - Without a fallback configured, behavior is unchanged.
+  - Regression test with a fake harness that returns the quota error.
+metrics:
+  - self-r1-done
+status: todo
+value: medium
+confidence: high

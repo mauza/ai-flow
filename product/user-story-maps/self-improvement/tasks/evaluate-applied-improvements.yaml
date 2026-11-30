@@ -1,0 +1,17 @@
+title: Evaluate auto-applied improvements and undo the ones that hurt
+activity: learn-safely
+release: r2-safe-self-release
+order: 2
+persona: ai-flow
+story: As ai-flow I want every applied prompt or preset improvement to be measured against the runs that follow so that bad changes are undone automatically.
+description: Improvement proposals change planner guidance and presets; there is no check that the change helped.
+acceptance:
+  - After an improvement is applied, the next N graded runs of the affected target are compared with the N before (success rate, the failure cause it targeted, tokens); a worse result reverts the edit and records why in the ledger and changelog.
+  - Applied, kept and reverted improvements appear in the project changelog.
+depends_on:
+  - run-outcome-metrics
+metrics:
+  - self-r2-done
+status: todo
+value: high
+confidence: medium

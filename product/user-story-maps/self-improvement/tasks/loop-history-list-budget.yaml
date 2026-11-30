@@ -1,0 +1,15 @@
+title: Keep long list outputs intact in loop history
+activity: ship-not-park
+release: r1-measure-and-stop-waste
+order: 7
+persona: ai-flow
+story: As ai-flow I want a work-queue step to see its whole remaining queue so that long finding lists are not cut off mid-loop.
+description: Loop history clips each pass's outputs to 800 characters; a long open-findings list loses items.
+acceptance:
+  - Loop history keeps list outputs of the step being revisited whole up to the loop-history budget, trimming other passes first.
+  - Regression test with a 20-item open list.
+metrics:
+  - self-r1-done
+status: todo
+value: medium
+confidence: high

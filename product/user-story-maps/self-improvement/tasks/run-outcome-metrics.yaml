@@ -1,0 +1,18 @@
+title: Export run outcome and shipped-work metrics
+activity: outcome-metrics
+release: r1-measure-and-stop-waste
+order: 1
+persona: product-owner
+story: As a product owner I want ai-flow's results as metrics so that its north star and guardrails are measured, not narrated.
+description: Expose Prometheus metrics on the control plane for run outcomes, failure cause classes, shipped changes that stayed live, rollbacks and reverts, schedule stalls, and tokens per shipped change.
+acceptance:
+  - GET /metrics on the control plane exposes counters for finished runs by project, outcome and a bounded failure cause class (limit, harness, validation, ci, review, deploy, other), and for merged releases, rollbacks and source reverts by project.
+  - A gauge reports, per project, the changes merged in the last 7 days that are still live and unreverted (the north-star metric), and another reports seconds each schedule has been skipped by a limit.
+  - Labels are bounded (project, outcome, cause class, schedule); never run ids, task titles, branch names or URLs. A test asserts the label sets.
+  - docs/RELIABILITY.md lists the metrics and an example PromQL query for each guardrail in product/README.md.
+metrics:
+  - self-r1-done
+status: todo
+value: high
+confidence: high
+hypothesis: With the north star measurable, the honing loop can rank work by measured effect instead of by the latest failure it read about.
