@@ -121,13 +121,15 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 
 	prompt := b.Prompt
 	var runErr error
+	var onStart func()
 	limitTries, limitWaited := map[string]int{}, time.Duration(0)
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
 			prompt = fmt.Sprintf("You have not called %s yet. Call %s now with the outcome (one of: %s), a short summary, and the outputs.", finish, finish, strings.Join(b.Outcomes, ", "))
 			r.progress("Asking the agent to finish")
 		}
-		runErr = r.runHarness(ctx, h, h.args(s, prompt, attempt > 0), env, transcript, shim)
+		runErr = r.runHarness(ctx, h, h.args(s, prompt, attempt > 0), env, transcript, shim, onStart)
+		onStart = nil
 		if _, err := os.Stat(resultPath); err == nil || stop() != nil || ctx.Err() != nil {
 			break
 		}
@@ -150,16 +152,18 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 				}
 				s.b = &fallbackBundle
 				message := fmt.Sprintf("Switched from %s to %s (%s) after a model limit", previousModel, model.Name, name)
-				line, _ := json.Marshal(map[string]string{"type": "model_fallback", "message": message})
-				transcript.record(line)
-				r.progress(message)
+				onStart = func() {
+					line, _ := json.Marshal(map[string]string{"type": "model_fallback", "message": message})
+					transcript.record(line)
+					r.progress(message)
+				}
 				r.setLastStop("")
 				env, err = setup(h)
 				if err != nil {
 					return &protocol.Result{Error: err.Error()}
 				}
 				attempt, prompt, finish = -1, b.Prompt, h.finishTool()
-			} else if stop() != nil {
+			} else if stop() != nil || ctx.Err() != nil {
 				break
 			}
 		}
@@ -178,7 +182,7 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 				r.progress("Out of token budget; asking the agent to report what it has")
 				runErr = r.runHarness(ctx, h, h.args(s, fmt.Sprintf(
 					"You have used up your budget (tokens or turns). Do no more work: call %s now with the outcome (one of: %s) that fits what you have, a summary that says the step stopped at its budget and what is still undone, and the outputs you can fill.",
-					finish, strings.Join(b.Outcomes, ", ")), true), env, transcript, shim)
+					finish, strings.Join(b.Outcomes, ", ")), true), env, transcript, shim, nil)
 			}
 		}
 	}
@@ -246,7 +250,7 @@ func (r *Runner) reportDirectUsage(in, out, cached int64) {
 	}
 }
 
-func (r *Runner) runHarness(ctx context.Context, h harness, args, env []string, transcript *transcriptCapture, shim *Shim) error {
+func (r *Runner) runHarness(ctx context.Context, h harness, args, env []string, transcript *transcriptCapture, shim *Shim, onStart func()) error {
 	bin := h.binary()
 	cctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -275,6 +279,9 @@ func (r *Runner) runHarness(ctx context.Context, h harness, args, env []string, 
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", filepath.Base(bin), err)
+	}
+	if onStart != nil {
+		onStart()
 	}
 	r.progress("Agent started")
 	err := cmd.Wait()
