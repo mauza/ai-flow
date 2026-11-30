@@ -375,6 +375,14 @@ type DeletedFlow struct {
 // with *ErrFlowActive while any run of the flow is queued, running or waiting;
 // the check and the deletes share the transaction, so no run can slip between.
 func (s *Store) DeleteFlow(ctx context.Context, name string) (*DeletedFlow, error) {
+	return s.DeleteFlowWithReleaseMetrics(ctx, name, nil)
+}
+
+const ReleaseMetricArchivePrefix = "metrics/release-archive/"
+
+// DeleteFlowWithReleaseMetrics archives normalized evidence in the same
+// transaction as deletion. collect must read through the transaction's Reader.
+func (s *Store) DeleteFlowWithReleaseMetrics(ctx context.Context, name string, collect func(*Reader) ([]byte, error)) (*DeletedFlow, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -409,6 +417,17 @@ func (s *Store) DeleteFlow(ctx context.Context, name string) (*DeletedFlow, erro
 	}
 	if len(active) > 0 {
 		return nil, &ErrFlowActive{Runs: active}
+	}
+	if collect != nil && len(out.Runs) > 0 {
+		evidence, err := collect(&Reader{q: tx})
+		if err != nil {
+			return nil, err
+		}
+		if len(evidence) > 0 {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO kv (key, value) VALUES (?, ?)`, ReleaseMetricArchivePrefix+out.Runs[0], string(evidence)); err != nil {
+				return nil, err
+			}
+		}
 	}
 	for _, q := range []string{
 		`DELETE FROM run_grades WHERE run_id IN (SELECT id FROM runs WHERE flow_name = ?)`,

@@ -100,6 +100,39 @@ func TestMetricsRepeatedFinishAndFlowDeletion(t *testing.T) {
 	getScrape(t, s.Handler()).want(t, finishedRuns, "counter", scrapeSample{map[string]string{"project": "sandbox", "outcome": "failed", "cause": "other"}, 1})
 }
 
+func TestMetricsReleaseCountersSurviveFlowDeletion(t *testing.T) {
+	s, name := metricRelease(t)
+	other := metricFlow(t, s, "other-release", metricReleaseSpec)
+	ctx := t.Context()
+	for _, flowName := range []string{name, other} {
+		r := metricRun(t, s, flowName, "")
+		metricVisit(t, s, r, "ship", "action", "merged", "", `{"number":7,"sha":"aaa1111"}`)
+		if flowName == name {
+			metricVisit(t, s, r, "live", "action", "deployed", "", `{"version":"aaa1111"}`)
+			metricVisit(t, s, r, "soak", "action", "healthy", "", `{"polls":3}`)
+			metricVisit(t, s, r, "back", "action", "rolled_back", "", `{"workflow_run_id":42}`)
+			metricVisit(t, s, r, "restored", "action", "deployed", "", `{"restored_baseline":true}`)
+			metricVisit(t, s, r, "revert_merge", "action", "merged", "", `{"number":8,"sha":"bbb2222","reverts_sha":"aaa1111"}`)
+		}
+		metricOK(t, s.app.Store.SetRunState(ctx, r, store.RunSucceeded, "", store.Now()))
+	}
+	checkCounters := func() {
+		m := getScrape(t, s.Handler())
+		m.want(t, merged, "counter", projectSample(2))
+		for _, family := range []string{rolledBack, reverted, "ai_flow_verified_restorations_total", "ai_flow_verified_shipments_total"} {
+			m.want(t, family, "counter", projectSample(1))
+		}
+	}
+	checkCounters()
+	for _, flowName := range []string{name, other} {
+		if rec := do(s.Handler(), "DELETE", "/api/flows/"+flowName, nil); rec.Code != 200 {
+			t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+		}
+		s = metricRestart(t, s)
+		checkCounters()
+	}
+}
+
 func TestMetricsScheduleForceAndPause(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := metricRestart(t, testServer(t, ""))

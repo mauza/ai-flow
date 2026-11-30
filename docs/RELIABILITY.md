@@ -170,14 +170,15 @@ export does not reconstruct commit ancestry or collect checkpoint observations,
 so it does not publish the product retention count or count a superseded SHA
 as still live on the strength of an old soak.
 
-Release families use surviving recorded action visits, not a full GitHub or
-production inventory. They can miss external merges, out-of-band deploys,
-rollbacks/reverts, or an action completed remotely before its result was
-persisted. Deleting flow history removes its release evidence and can lower
-release counters; stored finish and token counters are not derived from that
-history on each scrape. Legacy merge timestamps and repository attribution
-are best effort where the original record lacks them. The gauge does not
-continuously probe production or prove the absence of out-of-band undo.
+Release families use recorded action evidence, not a full GitHub or production
+inventory. They can miss external merges, out-of-band deploys, rollbacks/reverts,
+or an action completed remotely before its result was persisted. Flow deletion
+retains normalized release evidence in SQLite in the same transaction that
+removes the history; scrapes deduplicate it with evidence from remaining visits.
+This cannot recover history deleted before archival was introduced. Stored finish
+and token counters are also retained. Legacy merge timestamps and repository
+attribution are best effort where the original record lacks them. The gauge does
+not continuously probe production or prove the absence of out-of-band undo.
 
 ### PromQL for the north star and guardrails
 
@@ -189,8 +190,7 @@ seven-day scrape window, not an exact calendar-week event count. It needs at
 least two samples per series, can extrapolate fractional counts, and cannot
 recover increments before the first sample of a new series. A release action
 shows up when its evidence becomes visible in a scrape, not as a sample dated
-at the GitHub event time. Release counter drops from deleted evidence can be
-interpreted as resets and distort increases.
+at the GitHub event time.
 
 On a successful scrape, project-only series are emitted for every configured
 project, even at zero. The two run outcome families (`ai_flow_finished_runs_total`

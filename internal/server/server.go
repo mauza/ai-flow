@@ -592,7 +592,7 @@ func (s *Server) resumeRun(w http.ResponseWriter, r *http.Request) {
 // transcripts). 409 while any of its runs is queued, running or waiting.
 func (s *Server) deleteFlow(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	res, err := s.app.Engine.DeleteFlow(r.Context(), name)
+	res, err := s.app.DeleteFlow(r.Context(), name)
 	var active *store.ErrFlowActive
 	switch {
 	case errors.Is(err, store.ErrNotFound):

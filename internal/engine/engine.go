@@ -1210,10 +1210,10 @@ func (e *Engine) Steer(ctx context.Context, runID string, pause *bool, note *str
 // DeleteFlow removes a flow with its versions, chat and finished runs. It
 // fails with *store.ErrFlowActive while a run of the flow is queued, running
 // or waiting. Objects such as transcripts are the caller's to remove.
-func (e *Engine) DeleteFlow(ctx context.Context, name string) (*store.DeletedFlow, error) {
+func (e *Engine) DeleteFlow(ctx context.Context, name string, collectReleaseMetrics func(*store.Reader) ([]byte, error)) (*store.DeletedFlow, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.store.DeleteFlow(ctx, name)
+	return e.store.DeleteFlowWithReleaseMetrics(ctx, name, collectReleaseMetrics)
 }
 
 // Cancel stops a run.

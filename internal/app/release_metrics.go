@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/mauza/ai-flow/internal/config"
 	"github.com/mauza/ai-flow/internal/engine"
+	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/github"
 	"github.com/mauza/ai-flow/internal/store"
 )
@@ -21,30 +23,30 @@ type ReleaseMetrics struct {
 	Merged, Rollbacks, Restorations, Reverts, Verified, Live7d int64
 }
 
-type releaseTarget struct{ project, repo, branch string }
+type releaseTarget struct{ Project, Repo, Branch string }
 type mergeKey struct {
-	project, repo string
-	number        int
+	Project, Repo string
+	Number        int
 }
 type rollbackKey struct {
-	project, repo string
-	id            int64
+	Project, Repo string
+	Id            int64
 }
 type releaseMerge struct {
-	key           mergeKey
-	target        releaseTarget
-	sha, reverts  string
-	at            int64
-	authoritative bool
+	Key           mergeKey
+	Target        releaseTarget
+	SHA, Reverts  string
+	At            int64
+	Authoritative bool
 }
 
 type releaseObservation struct {
-	target    releaseTarget
-	kind, sha string
-	merge     mergeKey
-	rollback  rollbackKey
-	at        int64
-	runID     string
+	Target    releaseTarget
+	Kind, SHA string
+	Merge     mergeKey
+	Rollback  rollbackKey
+	At        int64
+	RunID     string
 }
 
 type releaseEvidence struct {
@@ -95,176 +97,233 @@ func (a *App) collectReleaseEvidence(ctx context.Context, reader *store.Reader, 
 	if a.Engine == nil {
 		return e, nil
 	}
+	archived, err := reader.ListKV(ctx, store.ReleaseMetricArchivePrefix)
+	if err != nil {
+		return e, err
+	}
+	for _, key := range slices.Sorted(maps.Keys(archived)) {
+		var archive releaseArchive
+		if err := json.Unmarshal([]byte(archived[key]), &archive); err != nil {
+			return e, err
+		}
+		for _, m := range archive.Merges {
+			e.addMerge(m)
+		}
+		e.observations = append(e.observations, archive.Observations...)
+	}
 	// No UI pagination cap. The scan only reads local evidence, never providers.
 	for project := range cfg.Projects {
 		runs, err := reader.ListRuns(ctx, store.RunFilter{Project: project, Limit: -1})
 		if err != nil {
 			return e, err
 		}
-		for _, r := range runs {
-			res, err := engine.PinnedResolved(ctx, reader, cfg, r)
-			if errors.Is(err, store.ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				return e, err
-			}
-			repo := repoIdentity(cfg, res.Repo)
-			var branch string
-			if res.Project != nil && res.Project.Spec.Deploy != nil {
-				branch = res.Project.Spec.Deploy.Branch
-			}
-			vs, err := reader.Visits(ctx, r.ID)
-			if err != nil {
-				return e, err
-			}
-			var original releaseMerge
-			var prepared, version, previous string
-			var revertPR int
-			var rollback rollbackKey
-			for _, v := range vs {
-				n := res.Nodes[v.Node]
-				if n == nil || v.Status != store.VisitSucceeded || v.FinishedAt == 0 {
-					continue
-				}
-				if engine.PreparedRevert(res, v, original.sha) {
-					prepared, revertPR = v.CommitSHA, 0
-				} else if v.CommitSHA != "" && !strings.EqualFold(v.CommitSHA, prepared) {
-					prepared, revertPR = "", 0
-				}
-				if n.Action == "" {
-					continue
-				}
-				var out releaseOutput
-				_ = json.Unmarshal(v.Outputs, &out)
-				legacyIdentity := out.Repository == ""
-				if legacyIdentity {
-					out.Repository = repo
-					if n.Action == "merge_pull_request" {
-						if parsed, _, ok := parsePRURL(out.URL); ok {
-							out.Repository = parsed.Canonical()
-						}
-					}
-				}
-				out.Repository = strings.ToLower(out.Repository)
-				if out.Base == "" {
-					out.Base = r.Base
-				}
-				target := releaseTarget{project, out.Repository, branch}
-				obs := releaseObservation{target: target, at: v.FinishedAt, runID: r.ID}
-				switch n.Action {
-				case "open_pull_request":
-					if v.Outcome == "done" && prepared != "" {
-						revertPR = out.Number
-						if revertPR == 0 {
-							revertPR = prFromURL(out.URL)
-						}
-					}
-				case "merge_pull_request":
-					if v.Outcome != "merged" || out.Repository == "" {
-						continue
-					}
-					if out.Number == 0 {
-						out.Number = prFromURL(out.URL)
-					}
-					if out.Number <= 0 {
-						continue
-					}
-					if branch != out.Base {
-						target.branch = ""
-					}
-					key := mergeKey{project, out.Repository, out.Number}
-					m := releaseMerge{key: key, target: target, sha: strings.ToLower(out.SHA), reverts: out.RevertsSHA, at: out.MergedAt, authoritative: out.MergedAt > 0}
-					if !m.authoritative {
-						m.at = v.FinishedAt
-					}
-					// Legacy runs have a prepared commit + a recorded opening of this PR
-					// after that preset. New action records use the confirmed PR head.
-					if legacyIdentity && !m.authoritative && out.RevertsSHA == "" && prepared != "" && revertPR == out.Number &&
-						original.target == target && target.branch != "" && original.key != key {
-						m.reverts = original.sha
-					}
-					old, ok := e.merges[key]
-					if m.reverts == "" {
-						m.reverts = old.reverts
-					}
-					if m.sha == "" {
-						m.sha = old.sha
-					}
-					if !ok || (m.authoritative && !old.authoritative) || (m.authoritative == old.authoritative && m.at < old.at) {
-						e.merges[key] = m
-					}
-					if m.reverts != "" && e.merges[key].reverts == "" {
-						saved := e.merges[key]
-						saved.reverts = m.reverts
-						e.merges[key] = saved
-					}
-					original = m
-					prepared, version, previous, revertPR, rollback = "", "", "", 0, rollbackKey{}
-				case "rollback_deploy":
-					if v.Outcome != "rolled_back" || out.Repository == "" {
-						continue
-					}
-					id := out.WorkflowID
-					if id == 0 {
-						raw, err := reader.GetKV(ctx, fmt.Sprintf("dispatch/%s/%d", r.ID, v.Seq))
-						if err != nil && !errors.Is(err, store.ErrNotFound) {
-							return e, err
-						}
-						_, raw, _ = strings.Cut(raw, ":")
-						id, _ = strconv.ParseInt(raw, 10, 64)
-					}
-					if id <= 0 {
-						continue
-					}
-					rollback = rollbackKey{project, out.Repository, id}
-					previous = out.Previous
-					obs.kind, obs.rollback, obs.sha = "rollback", rollback, out.SHA
-					if obs.sha == "" {
-						obs.sha = original.sha
-					}
-					e.observations = append(e.observations, obs)
-				case "wait_for_deploy":
-					if target.branch == "" || target.repo == "" {
-						continue
-					}
-					if v.Outcome == "deployed" && out.RestoredBaseline {
-						// Probes may restore different versions; the last probe's
-						// version is not evidence of a single live artifact.
-						obs.kind, obs.rollback = "restored", rollback
-						e.observations = append(e.observations, obs)
-						version = ""
-						continue
-					}
-					if v.Outcome != "deployed" || out.Version == "" || (out.ExpectedSHA != "" && !sameReleaseSHA(out.ExpectedSHA, out.Version)) {
-						obs.kind, obs.sha = "unknown", original.sha
-						if out.ExpectedSHA != "" {
-							obs.sha = out.ExpectedSHA
-						}
-						e.observations = append(e.observations, obs)
-						version = ""
-						continue
-					}
-					version = out.Version
-					obs.kind, obs.sha = "live", version
-					if previous != "" && sameReleaseSHA(previous, version) {
-						obs.rollback = rollback
-					}
-					e.observations = append(e.observations, obs)
-				case "check_health":
-					if original.target != target || target.branch == "" || version == "" {
-						continue
-					}
-					obs.kind, obs.sha, obs.merge = v.Outcome, version, original.key
-					if obs.kind == "healthy" && out.Polls <= 0 {
-						obs.kind = "unknown"
-					}
-					e.observations = append(e.observations, obs)
-				}
-			}
+		if err := e.collectRuns(ctx, reader, cfg, runs); err != nil {
+			return e, err
 		}
 	}
 	return e, nil
+}
+
+type releaseArchive struct {
+	Merges       []releaseMerge
+	Observations []releaseObservation
+}
+
+// DeleteFlow retains only normalized metrics evidence, not the deleted run or visit payloads.
+func (a *App) DeleteFlow(ctx context.Context, name string) (*store.DeletedFlow, error) {
+	cfg := a.Cfg.Current()
+	return a.Engine.DeleteFlow(ctx, name, func(reader *store.Reader) ([]byte, error) {
+		runs, err := reader.ListRuns(ctx, store.RunFilter{FlowName: name, Limit: -1})
+		if err != nil {
+			return nil, err
+		}
+		e := releaseEvidence{merges: map[mergeKey]releaseMerge{}}
+		if err := e.collectRuns(ctx, reader, cfg, runs); err != nil {
+			return nil, err
+		}
+		if len(e.merges) == 0 && len(e.observations) == 0 {
+			return nil, nil
+		}
+		return json.Marshal(releaseArchive{slices.Collect(maps.Values(e.merges)), e.observations})
+	})
+}
+
+func (e releaseEvidence) addMerge(m releaseMerge) {
+	old, ok := e.merges[m.Key]
+	if m.Reverts == "" {
+		m.Reverts = old.Reverts
+	}
+	if m.SHA == "" {
+		m.SHA = old.SHA
+	}
+	if !ok || (m.Authoritative && !old.Authoritative) || (m.Authoritative == old.Authoritative && m.At < old.At) {
+		e.merges[m.Key] = m
+	} else {
+		if old.Reverts == "" {
+			old.Reverts = m.Reverts
+		}
+		if old.SHA == "" {
+			old.SHA = m.SHA
+		}
+		e.merges[m.Key] = old
+	}
+}
+
+func (e *releaseEvidence) collectRuns(ctx context.Context, reader *store.Reader, cfg *config.Config, runs []*store.Run) error {
+	for _, r := range runs {
+		vs, err := reader.Visits(ctx, r.ID)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(vs, func(v *store.Visit) bool {
+			return v.Type == flow.TypeAction && v.Status == store.VisitSucceeded && v.FinishedAt != 0
+		}) {
+			continue
+		}
+		res, err := engine.PinnedResolved(ctx, reader, cfg, r)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		repo := repoIdentity(cfg, res.Repo)
+		var branch string
+		if res.Project != nil && res.Project.Spec.Deploy != nil {
+			branch = res.Project.Spec.Deploy.Branch
+		}
+		var original releaseMerge
+		var prepared, version, previous string
+		var revertPR int
+		var rollback rollbackKey
+		for _, v := range vs {
+			n := res.Nodes[v.Node]
+			if n == nil || v.Status != store.VisitSucceeded || v.FinishedAt == 0 {
+				continue
+			}
+			if engine.PreparedRevert(res, v, original.SHA) {
+				prepared, revertPR = v.CommitSHA, 0
+			} else if v.CommitSHA != "" && !strings.EqualFold(v.CommitSHA, prepared) {
+				prepared, revertPR = "", 0
+			}
+			if n.Action == "" {
+				continue
+			}
+			var out releaseOutput
+			_ = json.Unmarshal(v.Outputs, &out)
+			legacyIdentity := out.Repository == ""
+			if legacyIdentity {
+				out.Repository = repo
+				if n.Action == "merge_pull_request" {
+					if parsed, _, ok := parsePRURL(out.URL); ok {
+						out.Repository = parsed.Canonical()
+					}
+				}
+			}
+			out.Repository = strings.ToLower(out.Repository)
+			if out.Base == "" {
+				out.Base = r.Base
+			}
+			target := releaseTarget{r.Project, out.Repository, branch}
+			obs := releaseObservation{Target: target, At: v.FinishedAt, RunID: r.ID}
+			switch n.Action {
+			case "open_pull_request":
+				if v.Outcome == "done" && prepared != "" {
+					revertPR = out.Number
+					if revertPR == 0 {
+						revertPR = prFromURL(out.URL)
+					}
+				}
+			case "merge_pull_request":
+				if v.Outcome != "merged" || out.Repository == "" {
+					continue
+				}
+				if out.Number == 0 {
+					out.Number = prFromURL(out.URL)
+				}
+				if out.Number <= 0 {
+					continue
+				}
+				if branch != out.Base {
+					target.Branch = ""
+				}
+				key := mergeKey{r.Project, out.Repository, out.Number}
+				m := releaseMerge{Key: key, Target: target, SHA: strings.ToLower(out.SHA), Reverts: out.RevertsSHA, At: out.MergedAt, Authoritative: out.MergedAt > 0}
+				if !m.Authoritative {
+					m.At = v.FinishedAt
+				}
+				// Legacy runs have a prepared commit + a recorded opening of this PR
+				// after that preset. New action records use the confirmed PR head.
+				if legacyIdentity && !m.Authoritative && out.RevertsSHA == "" && prepared != "" && revertPR == out.Number &&
+					original.Target == target && target.Branch != "" && original.Key != key {
+					m.Reverts = original.SHA
+				}
+				e.addMerge(m)
+				original = m
+				prepared, version, previous, revertPR, rollback = "", "", "", 0, rollbackKey{}
+			case "rollback_deploy":
+				if v.Outcome != "rolled_back" || out.Repository == "" {
+					continue
+				}
+				id := out.WorkflowID
+				if id == 0 {
+					raw, err := reader.GetKV(ctx, fmt.Sprintf("dispatch/%s/%d", r.ID, v.Seq))
+					if err != nil && !errors.Is(err, store.ErrNotFound) {
+						return err
+					}
+					_, raw, _ = strings.Cut(raw, ":")
+					id, _ = strconv.ParseInt(raw, 10, 64)
+				}
+				if id <= 0 {
+					continue
+				}
+				rollback = rollbackKey{r.Project, out.Repository, id}
+				previous = out.Previous
+				obs.Kind, obs.Rollback, obs.SHA = "rollback", rollback, out.SHA
+				if obs.SHA == "" {
+					obs.SHA = original.SHA
+				}
+				e.observations = append(e.observations, obs)
+			case "wait_for_deploy":
+				if target.Branch == "" || target.Repo == "" {
+					continue
+				}
+				if v.Outcome == "deployed" && out.RestoredBaseline {
+					// Probes may restore different versions; the last probe's
+					// version is not evidence of a single live artifact.
+					obs.Kind, obs.Rollback = "restored", rollback
+					e.observations = append(e.observations, obs)
+					version = ""
+					continue
+				}
+				if v.Outcome != "deployed" || out.Version == "" || (out.ExpectedSHA != "" && !sameReleaseSHA(out.ExpectedSHA, out.Version)) {
+					obs.Kind, obs.SHA = "unknown", original.SHA
+					if out.ExpectedSHA != "" {
+						obs.SHA = out.ExpectedSHA
+					}
+					e.observations = append(e.observations, obs)
+					version = ""
+					continue
+				}
+				version = out.Version
+				obs.Kind, obs.SHA = "live", version
+				if previous != "" && sameReleaseSHA(previous, version) {
+					obs.Rollback = rollback
+				}
+				e.observations = append(e.observations, obs)
+			case "check_health":
+				if original.Target != target || target.Branch == "" || version == "" {
+					continue
+				}
+				obs.Kind, obs.SHA, obs.Merge = v.Outcome, version, original.Key
+				if obs.Kind == "healthy" && out.Polls <= 0 {
+					obs.Kind = "unknown"
+				}
+				e.observations = append(e.observations, obs)
+			}
+		}
+	}
+	return nil
 }
 
 func (e releaseEvidence) aggregate(cfg *config.Config, now int64) map[string]ReleaseMetrics {
@@ -277,96 +336,97 @@ func (e releaseEvidence) aggregate(cfg *config.Config, now int64) map[string]Rel
 	// Count only linked reverts of a known merge in the same deploy target.
 	originals := map[artifact]bool{}
 	for _, m := range e.merges {
-		if m.target.branch != "" && m.sha != "" {
-			originals[artifact{m.target, m.sha}] = true
+		if m.Target.Branch != "" && m.SHA != "" {
+			originals[artifact{m.Target, m.SHA}] = true
 		}
 	}
 	for _, m := range e.merges {
-		p := out[m.key.project]
+		p := out[m.Key.Project]
 		p.Merged++
-		original := artifact{m.target, strings.ToLower(m.reverts)}
-		if m.sha != "" && m.sha != original.sha && originals[original] {
+		original := artifact{m.Target, strings.ToLower(m.Reverts)}
+		if m.SHA != "" && m.SHA != original.sha && originals[original] {
 			p.Reverts++
 			reverted[original] = true
 		}
-		out[m.key.project] = p
+		out[m.Key.Project] = p
 	}
 	// At equal timestamps, retain visit order within a run. Conflicting
 	// observations across runs in the same millisecond are not fresh proof.
 	slices.SortStableFunc(e.observations, func(a, b releaseObservation) int {
-		if a.at < b.at {
+		if a.At < b.At {
 			return -1
 		}
-		if a.at > b.at {
+		if a.At > b.At {
 			return 1
 		}
-		return 0
+		// Moving observations to the archive must not reorder tied runs.
+		return strings.Compare(a.RunID, b.RunID)
 	})
 	type state struct {
-		sha       string
+		SHA       string
 		healthy   bool
-		at        int64
-		runID     string
+		At        int64
+		RunID     string
 		ambiguous bool
 	}
 	live := map[releaseTarget]state{}
 	verified := map[mergeKey]bool{}
 	workflows, restored := map[rollbackKey]bool{}, map[rollbackKey]bool{}
 	for _, obs := range e.observations {
-		p := out[obs.target.project]
-		st := live[obs.target]
-		switch obs.kind {
+		p := out[obs.Target.Project]
+		st := live[obs.Target]
+		switch obs.Kind {
 		case "rollback":
-			if workflows[obs.rollback] {
+			if workflows[obs.Rollback] {
 				continue
 			}
 			p.Rollbacks++
-			workflows[obs.rollback] = true
-			if sameReleaseSHA(st.sha, obs.sha) {
+			workflows[obs.Rollback] = true
+			if sameReleaseSHA(st.SHA, obs.SHA) {
 				st.healthy = false
 			}
 		case "live", "restored":
-			if obs.kind == "restored" {
+			if obs.Kind == "restored" {
 				st = state{}
-			} else if !sameReleaseSHA(st.sha, obs.sha) {
-				st = state{sha: obs.sha, ambiguous: st.at == obs.at && st.runID != obs.runID}
+			} else if !sameReleaseSHA(st.SHA, obs.SHA) {
+				st = state{SHA: obs.SHA, ambiguous: st.At == obs.At && st.RunID != obs.RunID}
 			}
-			if workflows[obs.rollback] && !restored[obs.rollback] {
+			if workflows[obs.Rollback] && !restored[obs.Rollback] {
 				p.Restorations++
-				restored[obs.rollback] = true
+				restored[obs.Rollback] = true
 			}
 		case "healthy":
-			if sameReleaseSHA(st.sha, obs.sha) {
-				st.healthy = !st.ambiguous && !(st.at == obs.at && st.runID != obs.runID && !st.healthy)
+			if sameReleaseSHA(st.SHA, obs.SHA) {
+				st.healthy = !st.ambiguous && !(st.At == obs.At && st.RunID != obs.RunID && !st.healthy)
 			}
-			m := e.merges[obs.merge]
-			if m.reverts == "" && m.target == obs.target && sameReleaseSHA(m.sha, obs.sha) && !verified[obs.merge] {
-				verified[obs.merge] = true
+			m := e.merges[obs.Merge]
+			if m.Reverts == "" && m.Target == obs.Target && sameReleaseSHA(m.SHA, obs.SHA) && !verified[obs.Merge] {
+				verified[obs.Merge] = true
 				p.Verified++
 			}
 		case "degraded", "timeout", "unknown":
-			if sameReleaseSHA(st.sha, obs.sha) {
+			if sameReleaseSHA(st.SHA, obs.SHA) {
 				st.healthy = false
 			}
 		}
-		st.at, st.runID = obs.at, obs.runID
-		live[obs.target] = st
-		out[obs.target.project] = p
+		st.At, st.RunID = obs.At, obs.RunID
+		live[obs.Target] = st
+		out[obs.Target.Project] = p
 	}
 	cutoff := now - (7 * 24 * time.Hour).Milliseconds()
 	for k := range verified {
 		m := e.merges[k]
-		if m.at < cutoff || m.at > now || reverted[artifact{m.target, m.sha}] {
+		if m.At < cutoff || m.At > now || reverted[artifact{m.Target, m.SHA}] {
 			continue
 		}
-		current := cfg.Projects[k.project]
-		if current == nil || current.Spec.Deploy == nil || current.Spec.Deploy.Branch != m.target.branch || repoIdentity(cfg, current.Spec.Repo) != m.target.repo {
+		current := cfg.Projects[k.Project]
+		if current == nil || current.Spec.Deploy == nil || current.Spec.Deploy.Branch != m.Target.Branch || repoIdentity(cfg, current.Spec.Repo) != m.Target.Repo {
 			continue
 		}
-		if st := live[m.target]; st.healthy && sameReleaseSHA(st.sha, m.sha) {
-			p := out[k.project]
+		if st := live[m.Target]; st.healthy && sameReleaseSHA(st.SHA, m.SHA) {
+			p := out[k.Project]
 			p.Live7d++
-			out[k.project] = p
+			out[k.Project] = p
 		}
 	}
 	return out
