@@ -197,11 +197,23 @@ func (t *Tracker) loadState(ctx context.Context) {
 		slog.Warn("load quota exhaustion", "err", err)
 		return
 	}
+	clamped := map[string]time.Time{}
 	t.mu.Lock()
-	defer t.mu.Unlock()
 	for k, v := range rows {
 		if until, err := time.Parse(time.RFC3339, v); err == nil && until.After(t.now()) {
-			t.exhausted[strings.TrimPrefix(k, exhaustedKeyPrefix)] = minTime(until, t.now().Add(MaxExhaustedFor))
+			upstream := strings.TrimPrefix(k, exhaustedKeyPrefix)
+			bounded := minTime(until, t.now().Add(MaxExhaustedFor))
+			t.exhausted[upstream] = bounded
+			if !bounded.Equal(until) {
+				clamped[upstream] = bounded
+			}
+		}
+	}
+	t.mu.Unlock()
+	// Store the bound, or every restart would grant a fresh week.
+	for upstream, until := range clamped {
+		if err := t.kv.SetKV(ctx, exhaustedKeyPrefix+upstream, until.UTC().Format(time.RFC3339)); err != nil {
+			slog.Warn("persist clamped quota exhaustion", "upstream", upstream, "err", err)
 		}
 	}
 }

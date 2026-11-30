@@ -1,0 +1,15 @@
+title: Require corroboration before a long shared quota hold
+activity: limits-and-models
+release: r1-measure-and-stop-waste
+order: 12
+persona: ai-flow
+story: As ai-flow I want a single pod report to hold an upstream for at most a short time unless a second source confirms it so that one bad report cannot stall every project for a week.
+description: A pod on a direct-upstream harness can still impose a hold of up to a week on its own upstream from one report.
+acceptance:
+  - A single report holds for at most a short window (for example 1 h); a longer hold needs a second independent report from another visit, or a provider-side check, within that window.
+  - Tests for one report, two reports, and expiry.
+metrics:
+  - self-r1-done
+status: todo
+value: medium
+confidence: medium

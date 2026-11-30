@@ -383,8 +383,8 @@ variable `IMAGE_REGISTRY` and the secrets `REGISTRY_USERNAME` and `REGISTRY_PASS
 the deployment follows the newest timestamp tag (for example Argo CD Image Updater with
 the newest-build strategy), and `rollback.yml` (variables `HARBOR_API` and
 `HARBOR_PROJECT`) untags a bad release so the deployment falls back. Runtime images that
-end in `${AI_FLOW_IMAGE_TAG}` and the catalog built into the binary move with the control
-plane.
+end in `${AI_FLOW_IMAGE_TAG}` move with the control plane; catalog changes still reach the
+deployment through its config files.
 
 What to expect:
 

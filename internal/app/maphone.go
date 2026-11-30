@@ -210,12 +210,18 @@ func (a *App) reconcileShippedMaps(ctx context.Context, project, workDir string,
 	// A succeeded run is not shipped work when its pull request is still open
 	// (a draft nobody merged) or was closed: the ledger tracks merges, so a
 	// card whose entry says otherwise stays open.
+	// Work sent for a whole activity or release is recorded under that key, not
+	// the cards', so match by pull request too.
 	reverted := map[string]bool{}
+	unmerged := map[string]bool{}
 	if a.Engine != nil {
 		for _, it := range a.Engine.Ledger(ctx, project) {
 			switch it.Status {
 			case engine.LedgerReverted, engine.LedgerPROpen, engine.LedgerRejected:
 				reverted[it.Key] = true
+				if it.PRURL != "" {
+					unmerged[it.PRURL] = true
+				}
 			}
 		}
 	}
@@ -236,7 +242,7 @@ func (a *App) reconcileShippedMaps(ctx context.Context, project, workDir string,
 		shippedPR := map[string]string{}
 		shipped := map[string]bool{}
 		for _, w := range works { // newest first
-			if w.Run == nil || w.Run.Status != store.RunSucceeded {
+			if w.Run == nil || w.Run.Status != store.RunSucceeded || unmerged[w.Run.PRURL] {
 				continue
 			}
 			for _, tid := range w.Scope.Tasks {

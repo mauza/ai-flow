@@ -1,0 +1,16 @@
+title: Confirm a rollback against the release that was actually live before
+activity: self-soak
+release: r1-measure-and-stop-waste
+order: 8
+persona: ai-flow
+story: As ai-flow I want rollback confirmation to expect the commit that was serving before the release so that a healthy rollback is not reported as a timeout.
+description: wait-for-rollback expects run.previous_sha, the merged commit's first parent. When commits that do not release (product/ only) sit between releases, that commit never had an image, so a correct rollback times out and the flow continues with the wrong release identity.
+acceptance:
+  - Before merging, the deploy action records the commit each deploy.versions endpoint reports, and wait-for-rollback expects that commit.
+  - "Regression test: A live, B changes only product/, C fails; untagging C restores A; the rollback is confirmed against A, not B."
+  - Existing flows keep validating; the old previous_sha stays available for other uses.
+metrics:
+  - self-r1-done
+status: todo
+value: high
+confidence: high

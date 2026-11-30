@@ -237,19 +237,9 @@ result would be invalid (the files' planner names a model deleted in the UI,
 say), nothing from the files is applied, the database version is served, and
 **Settings** shows why until it is resolved.
 
-The catalog in the repository (`deploy/config/catalog.yaml`) is built into the
-binary and is a base layer under the files, remembered and merged the same way:
-an entry that changed in it since the last start replaces the database's entry,
-so a release brings its new presets, templates and skills. If the files changed
-the same entry, the files win; an entry the base did not change keeps its UI
-edits. A deployment that differs on purpose (models and their upstreams, grants,
-planner model or guidance) keeps those entries in its files, and the files win
-only when they changed the entry in the same start. If a release changes an
-entry the deployment overrides, the base's version replaces the override in
-the database, so after upgrading re-check such entries and update the files
-in the same change. The first
-start with a base only records it. An invalid result applies nothing from it
-and shows why, like a file error.
+Presets, templates and skills in the repository (`deploy/config/catalog.yaml`)
+reach a deployment only through its config files: a release that changes them
+needs the deployment's catalog file updated in the same rollout.
 
 A runtime's `image` can end in `${AI_FLOW_IMAGE_TAG}`, for example
 `registry.example.com/ai-flow/ai-flow-agent:${AI_FLOW_IMAGE_TAG}`. It is filled

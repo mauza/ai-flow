@@ -118,10 +118,13 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
+          # Without the previous commit (a new branch or rewritten history) compare
+          # with the first parent; if that is missing too, fail rather than guess.
+          base="$BEFORE"
+          if ! git cat-file -e "$base^{commit}" 2>/dev/null; then base="$GITHUB_SHA^"; fi
+          git cat-file -e "$base^{commit}" || { echo "::error::no commit to compare $GITHUB_SHA with"; exit 1; }
           release=true
-          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
-            if [ -z "$(git diff --name-only "$BEFORE" "$GITHUB_SHA" -- . ':(exclude)product')" ]; then release=false; fi
-          fi
+          if [ -z "$(git diff --name-only "$base" "$GITHUB_SHA" -- . ':(exclude)product')" ]; then release=false; fi
           echo "release=$release" >> "$GITHUB_OUTPUT"
           echo "release: $release"
       - uses: actions/setup-go@v6
@@ -140,21 +143,26 @@ jobs:
           REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
           REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
         run: printf '%s' "$REGISTRY_PASSWORD" | docker login "${IMAGE_REGISTRY%%/*}" -u "$REGISTRY_USERNAME" --password-stdin
-      # Every image gets its sha-<sha> tag first; the timestamp tags, the ones a
-      # deployment follows, go on last so a half-pushed release is never picked up.
+      # Every image gets its sha-<sha> tag first. Then the timestamp tags: the
+      # runtime images, checked, and the control plane last, because a deployment
+      # follows the control plane's newest timestamp and launches pods with the
+      # runtime images of that same timestamp.
       - name: Build and push the images
         if: steps.changes.outputs.release == 'true'
         run: |
           set -euo pipefail
-          images="ai-flow ai-flow-agent ai-flow-agent-go ai-flow-agent-web"
+          runtimes="ai-flow-agent ai-flow-agent-go ai-flow-agent-web"
           stamp=$(date -u +%Y%m%d-%H%M%S)
           make images VERSION="$(git describe --always)" COMMIT="$GITHUB_SHA" BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-          for img in $images; do
+          for img in ai-flow $runtimes; do
             docker tag "$img:dev" "$IMAGE_REGISTRY/$img:sha-$GITHUB_SHA"
             docker push "$IMAGE_REGISTRY/$img:sha-$GITHUB_SHA"
           done
-          for img in $images; do
+          for img in $runtimes; do
             docker tag "$img:dev" "$IMAGE_REGISTRY/$img:$stamp"
             docker push "$IMAGE_REGISTRY/$img:$stamp"
+            docker manifest inspect "$IMAGE_REGISTRY/$img:$stamp" > /dev/null
           done
+          docker tag ai-flow:dev "$IMAGE_REGISTRY/ai-flow:$stamp"
+          docker push "$IMAGE_REGISTRY/ai-flow:$stamp"
           echo "released $stamp ($GITHUB_SHA)" | tee -a "$GITHUB_STEP_SUMMARY"

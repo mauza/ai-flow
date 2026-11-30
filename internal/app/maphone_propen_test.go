@@ -20,6 +20,14 @@ import (
 // card: two web-games cards were marked "Shipped via" unmerged drafts, so the
 // story-map schedule never picked them again.
 func TestHoneMapsKeepsCardsWithUnmergedPROpen(t *testing.T) {
+	// The ledger key is the card when one card was sent, the activity when
+	// a whole activity was.
+	for _, sent := range []struct{ kind, id string }{{"task", "draft-card"}, {"activity", "read"}} {
+		t.Run(sent.kind, func(t *testing.T) { keepsCardOpen(t, sent.kind, sent.id) })
+	}
+}
+
+func keepsCardOpen(t *testing.T, kind, id string) {
 	ctx := t.Context()
 	repo := githubtest.New("acme", "demo", map[string]string{
 		"product/README.md": "# Demo\n## Mission\nShip.\n",
@@ -55,7 +63,7 @@ releases:
 	if _, err := a.Workspaces.Ensure(ctx, "sandbox", workspace.Source{Repo: github.Repo{Host: "github.com", Owner: "acme", Name: "demo"}, Branch: "main"}); err != nil {
 		t.Fatal(err)
 	}
-	sent, err := a.SendToFlow(ctx, "sandbox", "core", "task", "draft-card", "", false)
+	sent, err := a.SendToFlow(ctx, "sandbox", "core", kind, id, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +75,7 @@ releases:
 		t.Fatal(err)
 	}
 	if err := a.Engine.UpsertLedger(ctx, "sandbox", engine.LedgerEntry{
-		Key: "draft-card", Title: "Draft card", Status: engine.LedgerPROpen, PRURL: "https://github.com/acme/demo/pull/7",
+		Key: id, Title: "Draft card", Status: engine.LedgerPROpen, PRURL: "https://github.com/acme/demo/pull/7",
 	}); err != nil {
 		t.Fatal(err)
 	}
