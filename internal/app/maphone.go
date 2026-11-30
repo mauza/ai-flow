@@ -153,7 +153,13 @@ func (a *App) runHoneMapsSchedule(ctx context.Context, project string, sc config
 	if hm.ShouldCommit() && hasSrc && a.GitHub != nil {
 		msg := "product: hone user story maps\n\n" + summaryText
 		cctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-		sha, err := a.Workspaces.Commit(cctx, project, src, msg, nil)
+		// Only the files honing changed: other pending scratch edits (an
+		// unpushed changelog, a human's draft) must not ride along.
+		paths := make([]string, len(merged))
+		for i, c := range merged {
+			paths[i] = c.Path
+		}
+		sha, err := a.Workspaces.CommitPaths(cctx, project, src, msg, nil, paths)
 		cancel()
 		if err != nil {
 			return ScheduleState{}, fmt.Errorf("committing honed story maps: %w", err)
@@ -353,7 +359,8 @@ func (a *App) honeMapsContext(ctx context.Context, project, workDir string, src 
 	}
 
 	if a.Engine != nil {
-		b.WriteString(engine.ChangelogContext(a.Engine.Changelog(ctx, project)))
+		entries, _ := a.Engine.Changelog(ctx, project) // context only: what decodes is enough
+		b.WriteString(engine.ChangelogContext(entries))
 	}
 
 	// Overall project & feature set.

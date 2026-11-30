@@ -92,6 +92,12 @@ releases:
 		t.Fatal(err)
 	}
 
+	// A pending edit outside honing's files (say an unpushed changelog) must
+	// stay local when honing commits.
+	if err := a.Workspaces.Write("sandbox", "product/CHANGELOG.md", []byte("unpushed\n")); err != nil {
+		t.Fatal(err)
+	}
+
 	st, err := a.TriggerSchedule(ctx, "sandbox", "hone-storymaps", false)
 	if err != nil {
 		t.Fatalf("hone_maps trigger failed: %v", err)
@@ -120,6 +126,12 @@ releases:
 	// 3. follow-up was created
 	// 4. product/README.md stayed untouched
 	files := repo.Files()
+	if _, ok := files["product/CHANGELOG.md"]; ok {
+		t.Fatal("honing committed an unrelated pending file")
+	}
+	if ws, _ := a.Workspaces.Status("sandbox"); ws == nil || len(ws.Changes) != 1 || ws.Changes[0].Path != "product/CHANGELOG.md" {
+		t.Fatalf("pending edit should remain: %+v", ws)
+	}
 	if !strings.Contains(files["product/README.md"], "Make civic bills legible") {
 		t.Fatalf("product/README.md must remain untouched: %q", files["product/README.md"])
 	}

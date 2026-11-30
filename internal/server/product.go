@@ -58,7 +58,11 @@ func (s *Server) projectChangelog(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "unknown project "+p)
 		return
 	}
-	entries := s.app.Engine.Changelog(r.Context(), p)
+	entries, err := s.app.Engine.Changelog(r.Context(), p)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
 	if entries == nil {
 		entries = []engine.ChangelogEntry{}
 	}
