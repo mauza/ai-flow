@@ -10,7 +10,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # A newer push to main must not kill a release that is already pushing images.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   test:
@@ -91,3 +92,69 @@ jobs:
       - name: Lint and render default/kind, generated/existing secrets
         run: make helm-check
       - run: git diff --check
+
+  # Publishes the images a deployment can pick up (for example Argo CD Image
+  # Updater following the newest YYYYMMDD-HHMMSS tag). Off until the repository
+  # variable IMAGE_REGISTRY is set (e.g. registry.example.com/ai-flow), so forks
+  # stay green. Needs secrets REGISTRY_USERNAME and REGISTRY_PASSWORD.
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.IMAGE_REGISTRY != ''
+    needs: [test, helm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    env:
+      IMAGE_REGISTRY: ${{ vars.IMAGE_REGISTRY }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      # Story-map commits (product/**) change no code: do not release them.
+      - name: Does this push change anything besides product/?
+        id: changes
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          release=true
+          if git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            if [ -z "$(git diff --name-only "$BEFORE" "$GITHUB_SHA" -- . ':(exclude)product')" ]; then release=false; fi
+          fi
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "release: $release"
+      - uses: actions/setup-go@v6
+        if: steps.changes.outputs.release == 'true'
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        if: steps.changes.outputs.release == 'true'
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Log in to the registry
+        if: steps.changes.outputs.release == 'true'
+        env:
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+        run: printf '%s' "$REGISTRY_PASSWORD" | docker login "${IMAGE_REGISTRY%%/*}" -u "$REGISTRY_USERNAME" --password-stdin
+      # Every image gets its sha-<sha> tag first; the timestamp tags, the ones a
+      # deployment follows, go on last so a half-pushed release is never picked up.
+      - name: Build and push the images
+        if: steps.changes.outputs.release == 'true'
+        run: |
+          set -euo pipefail
+          images="ai-flow ai-flow-agent ai-flow-agent-go ai-flow-agent-web"
+          stamp=$(date -u +%Y%m%d-%H%M%S)
+          make images VERSION="$(git describe --always)" COMMIT="$GITHUB_SHA" BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          for img in $images; do
+            docker tag "$img:dev" "$IMAGE_REGISTRY/$img:sha-$GITHUB_SHA"
+            docker push "$IMAGE_REGISTRY/$img:sha-$GITHUB_SHA"
+          done
+          for img in $images; do
+            docker tag "$img:dev" "$IMAGE_REGISTRY/$img:$stamp"
+            docker push "$IMAGE_REGISTRY/$img:$stamp"
+          done
+          echo "released $stamp ($GITHUB_SHA)" | tee -a "$GITHUB_STEP_SUMMARY"
