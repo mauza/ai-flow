@@ -36,11 +36,7 @@ import (
 // layer under the files, tracked the same way: an entry that changed in it
 // since the last start replaces the database's entry, unless the files changed
 // the same entry too, and then the files win. A deployment keeps its
-// deliberate differences (models, grants, planner settings) in its files: an
-// entry the files define with content that differs from the embedded version
-// last applied is the files' own, and embedded changes to it do not apply. An
-// entry the files carry as a verbatim copy of the embedded one (however stale)
-// or do not define takes the embedded change.
+// deliberate differences (models, grants, planner settings) in its files.
 const (
 	kvCatalog      = "config/catalog"
 	kvProject      = "config/project/"
@@ -49,7 +45,6 @@ const (
 	kvFilesProject = "config/files/project/"
 	kvFilesError   = "config/files/error"
 	kvBaseCatalog  = "config/files/base"
-	kvVerbatim     = "config/files/verbatim"
 	kvImpApplied   = "improvement/applied/"
 )
 
@@ -83,11 +78,6 @@ func LoadStoredConfigWithBase(ctx context.Context, st *store.Store, files *confi
 	baseline := map[string]string{kvFilesCatalog: string(fileCat)}
 	if base != nil {
 		baseline[kvBaseCatalog] = string(base)
-		_, _, verbatim, err := layerCatalogs(string(base), string(fileCat), string(base), string(fileCat), nil)
-		if err != nil {
-			return nil, nil, err
-		}
-		baseline[kvVerbatim] = verbatim.json()
 	}
 	for name, d := range fileProjects {
 		baseline[kvFilesProject+name] = string(d)
@@ -104,7 +94,7 @@ func LoadStoredConfigWithBase(ctx context.Context, st *store.Store, files *confi
 		seed, out := string(fileCat), files
 		report := &StoredConfig{Seeded: true}
 		if base != nil {
-			layered, _, _, err := layerCatalogs(string(base), string(fileCat), string(base), string(fileCat), nil)
+			layered, _, err := layerCatalogs(string(base), string(fileCat), string(base), string(fileCat))
 			if err == nil {
 				out, err = files.WithDocs([]byte(layered), slices.Collect(maps.Values(fileProjects)))
 			}
@@ -112,7 +102,6 @@ func LoadStoredConfigWithBase(ctx context.Context, st *store.Store, files *confi
 				report.Error = fmt.Sprintf("the catalog shipped with the binary was not applied: %v", err)
 				out = files
 				delete(baseline, kvBaseCatalog)
-				delete(baseline, kvVerbatim)
 			} else {
 				seed = layered
 			}
@@ -174,7 +163,6 @@ func LoadStoredConfigWithBase(ctx context.Context, st *store.Store, files *confi
 			protected[strings.TrimPrefix(k, kvImpApplied)] = &f
 		}
 		prevLayer, nowLayer := prevCat, string(fileCat)
-		var verbatim verbatimSet
 		if base != nil {
 			prevBase, err := st.GetKV(ctx, kvBaseCatalog)
 			if errors.Is(err, store.ErrNotFound) {
@@ -182,11 +170,7 @@ func LoadStoredConfigWithBase(ctx context.Context, st *store.Store, files *confi
 			} else if err != nil {
 				return nil, nil, err
 			}
-			var prevVerbatim verbatimSet
-			if raw, err := st.GetKV(ctx, kvVerbatim); err == nil {
-				json.Unmarshal([]byte(raw), &prevVerbatim)
-			}
-			prevLayer, nowLayer, verbatim, err = layerCatalogs(prevBase, prevCat, string(base), nowLayer, prevVerbatim)
+			prevLayer, nowLayer, err = layerCatalogs(prevBase, prevCat, string(base), nowLayer)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -202,9 +186,6 @@ func LoadStoredConfigWithBase(ctx context.Context, st *store.Store, files *confi
 			break
 		}
 		set := maps.Clone(baseline)
-		if base != nil {
-			set[kvVerbatim] = verbatim.json()
-		}
 		var del []string
 		for _, k := range slices.Sorted(maps.Keys(protected)) {
 			f := protected[k]
@@ -266,43 +247,18 @@ func docMap(doc string) (map[string]any, error) {
 	return m, nil
 }
 
-// verbatimSet names the entries ("presets/name", "planner") the files carry as
-// a copy of the embedded entry, kept across starts: once the base moves on, a
-// copy that was verbatim stays a stale copy, not an override.
-type verbatimSet map[string]bool
-
-func (v verbatimSet) json() string {
-	b, _ := json.Marshal(slices.Sorted(maps.Keys(v)))
-	return string(b)
-}
-
-func (v *verbatimSet) UnmarshalJSON(b []byte) error {
-	var names []string
-	if err := json.Unmarshal(b, &names); err != nil {
-		return err
-	}
-	*v = verbatimSet{}
-	for _, n := range names {
-		(*v)[n] = true
-	}
-	return nil
-}
-
 // layerCatalogs returns the file layer (base catalog under the files' catalog)
-// before and after a start, for mergeFileChanges, and the entries the files
-// carry verbatim. Per entry: if the files changed it, the files' version; else
-// if the base changed it, the base's, unless the files define it with content
-// that was never the base's (a deliberate override), in which case it stays the
-// files'; otherwise it is unchanged. Before, the files' entry wins.
-func layerCatalogs(prevBase, prevFiles, base, files string, prevVerbatim verbatimSet) (string, string, verbatimSet, error) {
+// before and after a start, for mergeFileChanges. Per entry: if the files
+// changed it, the files' version; else if the base changed it, the base's;
+// otherwise it is unchanged. Before, the files' entry wins over the base's.
+func layerCatalogs(prevBase, prevFiles, base, files string) (string, string, error) {
 	var m [4]map[string]any
 	for i, doc := range []string{prevBase, prevFiles, base, files} {
 		var err error
 		if m[i], err = docMap(doc); err != nil {
-			return "", "", nil, err
+			return "", "", err
 		}
 	}
-	verbatim := verbatimSet{}
 	pb, pf, nb, nf := m[0], m[1], m[2], m[3]
 	prev, now := map[string]any{}, map[string]any{}
 	for k, v := range nf {
@@ -340,24 +296,12 @@ func layerCatalogs(prevBase, prevFiles, base, files string, prevVerbatim verbati
 		if ipf {
 			pv, ip = vpf, true
 		}
-		key := section + "/" + name
-		if section == "" {
-			key = name
-		}
-		filesChanged := ipf != inf || !sameJSON(vpf, vnf)
 		nv, in := pv, ip
 		switch {
-		case filesChanged:
+		case ipf != inf || !sameJSON(vpf, vnf):
 			nv, in = vnf, inf
 		case ipb != inb || !sameJSON(vpb, vnb):
-			// A files entry that is not a copy of the base as last applied is an override.
-			override := ipf && !(ipb && sameJSON(vpf, vpb)) && !prevVerbatim[key]
-			if !override {
-				nv, in = vnb, inb
-			}
-		}
-		if inf && inb && sameJSON(vnf, vnb) || inf && !filesChanged && prevVerbatim[key] {
-			verbatim[key] = true
+			nv, in = vnb, inb
 		}
 		if ip {
 			put(prev, section, name, pv)
@@ -381,10 +325,10 @@ func layerCatalogs(prevBase, prevFiles, base, files string, prevVerbatim verbati
 	}
 	p, err := yaml.Marshal(prev)
 	if err != nil {
-		return "", "", nil, err
+		return "", "", err
 	}
 	n, err := yaml.Marshal(now)
-	return string(p), string(n), verbatim, err
+	return string(p), string(n), err
 }
 
 // appliedFields marks the fields of a config entry that applied improvement
