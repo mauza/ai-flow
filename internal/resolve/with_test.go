@@ -27,6 +27,8 @@ func TestValidateActionWithShapes(t *testing.T) {
 		{"string list is normalized", `        queries: ["up", "sum(rate(x[5m]))"]`, ""},
 		{"json text", `        queries: '[{"name":"n","query":"up"}]'`, ""},
 		{"templated is checked at run time", `        queries: ${{ nodes.q.outputs.x ?? "[]" }}`, ""},
+		{"empty list text", `        queries: "[]"`, ""},
+		{"empty yaml list", `        queries: []`, ""},
 		{"number in list", `        queries: [1]`, `node q.with.queries: queries[0]: want a PromQL string or {name, query, max}`},
 		{"missing query", `        queries: [{name: rate}]`, `node q.with.queries: queries[0]: query is empty`},
 		{"prose", `        queries: five xx rate`, `node q.with.queries: queries: want a JSON list`},
