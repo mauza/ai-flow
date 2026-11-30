@@ -35,7 +35,9 @@ func (r *Runner) directLimit(ctx context.Context, shim *Shim, err error, tries m
 
 	ol := shim.onLimit(kind)
 	action := ol.Action
-	for {
+	// Each action either returns or moves to its `then`; orFail turns a repeated
+	// retry/wait into fail, so this bound only guards a policy that slips past.
+	for range 4 {
 		switch action {
 		case flow.ActRetry:
 			max := ol.Max
@@ -69,6 +71,8 @@ func (r *Runner) directLimit(ctx context.Context, shim *Shim, err error, tries m
 			return false
 		}
 	}
+	shim.signal(LimitStop{Kind: kind, Action: flow.ActFail, Message: msg})
+	return false
 }
 
 // reportLimit tells the control plane an upstream limit was hit, so its quota

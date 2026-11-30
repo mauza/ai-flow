@@ -466,6 +466,8 @@ func (v *validator) checkModelNode(n *Node) {
 		}
 		if ol.Then != "" && !slices.Contains(flow.LimitActions, ol.Then) {
 			v.errf(id, "llm.on_limit."+kind+".then", "must be one of %s", strings.Join(flow.LimitActions, ", "))
+		} else if ol.Then == flow.ActRetry || ol.Then == flow.ActWait {
+			v.errf(id, "llm.on_limit."+kind+".then", "%s would repeat the action that just ran out; use fail, fallback or outcome", ol.Then)
 		}
 		if (ol.Action == flow.ActFallback || ol.Then == flow.ActFallback) && len(n.LLM.Fallbacks) == 0 {
 			v.warnf(id, "llm.on_limit."+kind, "fallback without llm.fallbacks behaves like fail")
