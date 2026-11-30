@@ -67,9 +67,10 @@ work → (unit tests ‖ lint ‖ local-stack-test ‖ qa-test) → open-pull-re
   ends in `timeout`, not a rollback). Write queries where no data means healthy.
 - `wait-for-deploy` and `wait-for-rollback` also have an optional `unreachable`
   outcome (route it to use it; unrouted, the node has only `deployed` and `timeout`
-  as before): no version endpoint gave any HTTP answer for the whole wait. That is an
-  outage, not a bad release, so route it to another `wait-for-deploy` (bounded by
-  `max_visits`) and then a report, never to `rollback-release` or `revert-deploy`.
+  as before): no version endpoint gave any HTTP answer for the whole wait. The
+  probes cannot tell an outside outage from a release that stops every instance
+  starting, so route it to another `wait-for-deploy` (bounded by
+  `max_visits`) and then a report of the observed facts, never to `rollback-release` or `revert-deploy`.
   `deploy-triage` has an optional `infrastructure` outcome for the same conclusion
   (previous release also down, connection-level errors, a diff that cannot affect
   startup); route it to the report.

@@ -44,7 +44,7 @@ func (e *Engine) execAction(ctx context.Context, r *store.Run, res *resolve.Reso
 				summary: fmt.Sprintf("Gave up after %s: %s", shortDuration(n.Timeout.Duration), strings.TrimSpace(v.Progress))}
 			if errs, ok := neverAnswered(n, v); ok {
 				res = &actionResult{outcome: flow.OutcomeUnreachable, outputs: map[string]any{"log_tail": errs},
-					summary: fmt.Sprintf("No version endpoint answered in %s (an outage, not evidence against the release): %s", shortDuration(n.Timeout.Duration), errs)}
+					summary: fmt.Sprintf("No version endpoint gave any HTTP answer in %s (cause not established; release health unconfirmed): %s", shortDuration(n.Timeout.Duration), errs)}
 			}
 			return e.finishAction(ctx, r, v, res)
 		}
