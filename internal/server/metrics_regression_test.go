@@ -1,6 +1,8 @@
 package server
 
 import (
+	"maps"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -9,6 +11,58 @@ import (
 	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/store"
 )
+
+func TestMetricsScrapeContract(t *testing.T) {
+	s, name := metricRelease(t)
+	s.app.Cfg.Current().Projects["sandbox"].Spec.Schedules = []config.ProjectSchedule{{
+		Name: "periodic", Every: flow.Duration{Duration: time.Hour}, Flow: name,
+	}}
+	r := metricRun(t, s, name, "")
+	metricOK(t, s.app.Store.SetRunState(t.Context(), r, store.RunFailed, "", store.Now()))
+	m := getScrape(t, s.Handler())
+	if m == nil {
+		return
+	}
+	want := map[string]struct {
+		typ    string
+		labels []string // sorted by label name
+	}{
+		"ai_flow_finished_runs_total":         {"counter", []string{"cause", "outcome", "project"}},
+		"ai_flow_runs":                        {"gauge", []string{"outcome", "project"}},
+		"ai_flow_merged_releases_total":       {"counter", []string{"project"}},
+		"ai_flow_rollbacks_total":             {"counter", []string{"project"}},
+		"ai_flow_verified_restorations_total": {"counter", []string{"project"}},
+		"ai_flow_source_reverts_total":        {"counter", []string{"project"}},
+		"ai_flow_verified_shipments_total":    {"counter", []string{"project"}},
+		"ai_flow_shipped_changes_7d":          {"gauge", []string{"project"}},
+		"ai_flow_run_tokens_total":            {"counter", []string{"project"}},
+		"ai_flow_run_uncached_tokens_total":   {"counter", []string{"project"}},
+		"ai_flow_schedule_limit_skip_seconds": {"gauge", []string{"project", "schedule"}},
+	}
+	for name, contract := range want {
+		if got := m.types[name]; got != contract.typ {
+			t.Errorf("%s TYPE = %q, want %q", name, got, contract.typ)
+		}
+		if len(m.samples[name]) == 0 {
+			t.Errorf("%s: expected at least one sample", name)
+		}
+		for _, sample := range m.samples[name] {
+			if got := slices.Sorted(maps.Keys(sample.labels)); !slices.Equal(got, contract.labels) {
+				t.Errorf("%s label keys = %v, want %v", name, got, contract.labels)
+			}
+		}
+	}
+	for name := range m.types {
+		if _, ok := want[name]; !ok {
+			t.Errorf("unexpected TYPE for %s", name)
+		}
+	}
+	for name := range m.samples {
+		if _, ok := want[name]; !ok {
+			t.Errorf("unexpected sample for %s", name)
+		}
+	}
+}
 
 func TestMetricsDeduplicateMergeUsingAuthorityTime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
