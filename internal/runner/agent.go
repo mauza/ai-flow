@@ -158,7 +158,8 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 			return &protocol.Result{Outcome: flow.OutcomeLimit, Summary: fmt.Sprintf("Stopped by %s: %s", st.Kind, st.Message),
 				Outputs: map[string]any{"limit": st.Kind}}
 		}
-		return &protocol.Result{Error: fmt.Sprintf("%s: %s", st.Kind, st.Message)}
+		// outputs.limit is the typed cause the scheduler reads; the text is for people.
+		return &protocol.Result{Error: fmt.Sprintf("%s: %s", st.Kind, st.Message), Outputs: map[string]any{"limit": st.Kind}}
 	}
 	res, err := readResult(resultPath)
 	if err != nil {

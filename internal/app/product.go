@@ -98,6 +98,8 @@ type MapWork struct {
 	Task  *store.Task    `json:"task"`
 	Run   *store.Run     `json:"run,omitempty"`
 	Runs  []*store.Run   `json:"-"`
+	// QuotaLimited: the latest run failed on an upstream quota, not on the card.
+	QuotaLimited bool `json:"-"`
 }
 
 // MapWorks lists the ai-flow tasks created from a map, newest first.
@@ -123,6 +125,11 @@ func (a *App) MapWorks(ctx context.Context, project, mapID string) ([]*MapWork, 
 		w.Runs, _ = a.Store.ListRuns(ctx, store.RunFilter{TaskID: t.ID, Limit: 50})
 		if len(w.Runs) > 0 {
 			w.Run = w.Runs[0]
+			if w.Run.Status == store.RunFailed {
+				if vs, err := a.Store.Visits(ctx, w.Run.ID); err == nil {
+					w.QuotaLimited = quotaLimited(a.Cfg.Current(), vs)
+				}
+			}
 		}
 		out = append(out, &w)
 	}

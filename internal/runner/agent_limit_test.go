@@ -66,6 +66,9 @@ func TestAgentAntigravityQuotaExhaustedIsALimit(t *testing.T) {
 	if !strings.HasPrefix(res.Error, flow.LimitQuotaExhausted+": ") {
 		t.Fatalf("want a quota_exhausted limit error, got %+v", res)
 	}
+	if res.Outputs["limit"] != flow.LimitQuotaExhausted {
+		t.Fatalf("the typed cause must travel with the error: %+v", res.Outputs)
+	}
 	if len(*reports) != 1 {
 		t.Fatalf("reports = %+v", *reports)
 	}
