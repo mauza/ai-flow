@@ -76,42 +76,52 @@ func matches(title string) bool {
 	return false
 }
 
-// Cache remembers each project's extracted north star for TTL, including "none",
-// so steps do not read or fetch the product docs every time. The zero value
+// Cache remembers each project's extracted north star, including "none". Get
+// never waits for a refresh: it returns the last value at once and refreshes
+// in the background, at most one refresh per project at a time. The zero value
 // uses a ten minute TTL.
 type Cache struct {
 	TTL time.Duration
 
 	mu sync.Mutex
-	m  map[string]entry
+	m  map[string]*entry
 }
 
 type entry struct {
-	text string
-	at   time.Time
+	text       string
+	at         time.Time
+	refreshing bool
 }
 
-// Get returns the cached text for project, calling load when it is missing or
-// stale.
-func (c *Cache) Get(project string, load func() string) string {
+// Get returns the cached text for project. With nothing cached it returns
+// local(), a cheap read of what is already on disk, and refreshes in the
+// background; a stale value is served as is while refresh() runs. refresh
+// returns the new text and may be slow.
+func (c *Cache) Get(project string, local, refresh func() string) string {
 	ttl := c.TTL
 	if ttl == 0 {
 		ttl = 10 * time.Minute
 	}
 	c.mu.Lock()
-	e, ok := c.m[project]
-	c.mu.Unlock()
-	if ok && time.Since(e.at) < ttl {
-		return e.text
-	}
-	text := load()
-	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.m == nil {
-		c.m = map[string]entry{}
+		c.m = map[string]*entry{}
 	}
-	c.m[project] = entry{text, time.Now()}
-	c.mu.Unlock()
-	return text
+	e := c.m[project]
+	if e == nil {
+		e = &entry{text: local()}
+		c.m[project] = e
+	}
+	if !e.refreshing && time.Since(e.at) >= ttl {
+		e.refreshing = true
+		go func() {
+			text := refresh()
+			c.mu.Lock()
+			e.text, e.at, e.refreshing = text, time.Now(), false
+			c.mu.Unlock()
+		}()
+	}
+	return e.text
 }
 
 // Section wraps text as the prompt section every consumer shares; "" for none.

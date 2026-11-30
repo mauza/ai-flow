@@ -13,13 +13,11 @@ import (
 
 func TestNorthStarReadsProductReadme(t *testing.T) {
 	ws := workspace.New(t.TempDir(), nil, store.Now)
-	a := &App{Workspaces: ws}
 	ctx := context.Background()
-	if got := a.NorthStar(ctx, "p"); got != "" {
+	if got := (&App{Workspaces: ws}).NorthStar(ctx, "none"); got != "" {
 		t.Fatalf("no product docs should give nothing, got %q", got)
 	}
 
-	// The miss above is cached: a new file shows up only after the TTL.
 	dir := filepath.Join(ws.WorkDir("p"), "product")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -27,11 +25,8 @@ func TestNorthStarReadsProductReadme(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("# P\n\nintro\n\n## Mission\n\nServe cats.\n\n## Install\n\nrun\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.NorthStar(ctx, "p"); got != "" {
-		t.Fatalf("expected the cached miss, got %q", got)
-	}
-	a2 := &App{Workspaces: ws}
-	got := a2.NorthStar(ctx, "p")
+	// A cold cache reads the existing checkout at once, without pulling.
+	got := (&App{Workspaces: ws}).NorthStar(ctx, "p")
 	if !strings.Contains(got, "Serve cats.") || strings.Contains(got, "run") {
 		t.Errorf("north star = %q", got)
 	}

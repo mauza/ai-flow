@@ -3,6 +3,7 @@ package northstar
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 const readme = `# Acme
@@ -69,15 +70,71 @@ func TestExtractTruncates(t *testing.T) {
 	}
 }
 
-func TestCacheLoadsOncePerTTL(t *testing.T) {
+// A slow refresh must not delay callers, and concurrent misses start one.
+func TestCacheNeverBlocksAndRefreshesOnce(t *testing.T) {
 	var c Cache
+	started := make(chan struct{}, 8)
+	release := make(chan struct{})
+	refresh := func() string {
+		started <- struct{}{}
+		<-release
+		return "fresh"
+	}
+	local := func() string { return "disk" }
+
+	done := make(chan string, 20)
+	for i := 0; i < 20; i++ {
+		go func() { done <- c.Get("p", local, refresh) }()
+	}
+	for i := 0; i < 20; i++ {
+		select {
+		case got := <-done:
+			if got != "disk" {
+				t.Errorf("cold get = %q, want the local read", got)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("a caller waited on the blocked refresh")
+		}
+	}
+	<-started
+	select {
+	case <-started:
+		t.Fatal("a second refresh started while one was running")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if got := c.Get("p", local, refresh); got != "disk" {
+		t.Errorf("while refreshing = %q, want the last value", got)
+	}
+
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for c.Get("p", local, refresh) != "fresh" {
+		if time.Now().After(deadline) {
+			t.Fatal("refreshed value never served")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	select {
+	case <-started:
+		t.Fatal("refreshed again inside the TTL")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestCacheRefreshesStaleValue(t *testing.T) {
+	c := Cache{TTL: time.Millisecond}
+	local := func() string { return "old" }
 	n := 0
-	load := func() string { n++; return "" }
-	c.Get("p", load)
-	c.Get("p", load)
-	c.Get("q", load)
-	if n != 2 {
-		t.Errorf("loads = %d, want 2 (an empty result is cached too)", n)
+	refresh := func() string { n++; return "new" }
+	if got := c.Get("p", local, refresh); got != "old" {
+		t.Fatalf("cold = %q", got)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for c.Get("p", local, refresh) != "new" {
+		if time.Now().After(deadline) {
+			t.Fatal("stale value never refreshed")
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
 }
 
