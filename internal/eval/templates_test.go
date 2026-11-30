@@ -3,6 +3,7 @@ package eval
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mauza/ai-flow/internal/config"
@@ -59,8 +60,8 @@ func TestReleasePipelineRoutesUnreachableToAReport(t *testing.T) {
 	for _, c := range []struct{ node, outcome, to string }{
 		{"live", "unreachable", "live"},
 		{"live", "exhausted", "unreachable_report"},
-		{"restored", "unreachable", "unreachable_report"},
-		{"triage", "infrastructure", "unreachable_report"},
+		{"restored", "unreachable", "rollback_unreachable_report"},
+		{"triage", "infrastructure", "infrastructure_report"},
 	} {
 		got := n[c.node].OnExhausted
 		if c.outcome != "exhausted" {
@@ -70,7 +71,23 @@ func TestReleasePipelineRoutesUnreachableToAReport(t *testing.T) {
 			t.Errorf("%s %s routes to %q, want %q", c.node, c.outcome, got, c.to)
 		}
 	}
-	if next := n["unreachable_report"].Next; len(next) != 1 || next["done"] != flow.Fail {
-		t.Errorf("the report must end the run without a revert: %v", next)
+	// Each report ends the run without a revert and states observed facts, not a cause.
+	for id, facts := range map[string][]string{
+		"unreachable_report":          {"Last errors", "No rollback ran", "not established", "unconfirmed", "Check production"},
+		"rollback_unreachable_report": {"previous release", "Last errors", "does not prove", "unconfirmed", "Check production"},
+		"infrastructure_report":       {"nodes.triage.outputs.cause", "not a confirmed cause", "unconfirmed", "Check production"},
+	} {
+		if next := n[id].Next; len(next) != 1 || next["done"] != flow.Fail {
+			t.Errorf("%s must end the run without a revert: %v", id, next)
+		}
+		body, _ := n[id].With["body"].(string)
+		for _, f := range facts {
+			if !strings.Contains(body, f) {
+				t.Errorf("%s lacks %q", id, f)
+			}
+		}
+		if strings.Contains(body, "not caused by this release") {
+			t.Errorf("%s asserts a cause the probes cannot establish", id)
+		}
 	}
 }

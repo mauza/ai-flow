@@ -30,7 +30,7 @@ func releaseWithOutage(live string) string {
     report:
       type: action
       action: comment_task
-      with: { body: "production unreachable, not caused by this release" }
+      with: { body: "production unreachable, release health unconfirmed, check production" }
       next: { done: $fail }
 `
 }
@@ -86,7 +86,7 @@ func liveVisit(t *testing.T, h *harness, id string) *store.Visit {
 	return nil
 }
 
-// Production that never answers is not a bad release: a flow that declares
+// Production that never answers is not proof of a bad release: a flow that declares
 // unreachable gets it, with the errors, and never reaches the revert.
 func TestWaitForDeployUnreachableWhenNothingEverAnswers(t *testing.T) {
 	h, id := releaseFlow(t, outage("oldsha0000000"), nil, releaseWithOutage(liveUnreachable))

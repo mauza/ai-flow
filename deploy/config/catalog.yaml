@@ -762,7 +762,7 @@ presets:
     type: action
     max_visits: 2
     on_exhausted: $fail
-    description: Wait until production reports the merged commit (CI built it and the rollout finished). timeout means endpoints answered but never with that commit (or unhealthy); unreachable means none answered at all, an outage that says nothing about the release.
+    description: Wait until production reports the merged commit (CI built it and the rollout finished). timeout means endpoints answered but never with that commit (or unhealthy); unreachable means none answered at all, and the probes cannot say whether the release or an outside outage is the cause (a release that stops every instance starting looks the same), so do not roll back or revert on it alone; re-probe, then report the facts.
     action: wait_for_deploy
     outputs: { version: string, log_tail: string }
     outcomes: [deployed, timeout, unreachable]
@@ -800,7 +800,7 @@ presets:
     type: action
     max_visits: 1
     on_exhausted: $fail
-    description: Wait until production reports the commit that was live before this release. unreachable means no endpoint answered at all, so the release is not the likely cause.
+    description: Wait until production reports the commit that was live before this release. unreachable means no endpoint answered at all; with the new release already rolled back, that the previous release is unreachable too is the evidence that points at infrastructure.
     action: wait_for_deploy
     with: { expect: "${{ run.previous_sha }}" }
     outputs: { version: string, log_tail: string }
