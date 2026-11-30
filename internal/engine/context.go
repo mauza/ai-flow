@@ -158,7 +158,7 @@ func (e *Engine) ContextMarkdown(ctx context.Context, r *store.Run, res *resolve
 			fmt.Fprintf(&sb, "- %s#%d → %s: %s\n", v.Node, v.Visit, v.Outcome, oneLine(v.Summary, 200))
 		}
 		sb.WriteString("\n")
-		writeLoopHistory(&sb, done)
+		writeLoopHistory(&sb, done, n.ID)
 	}
 	if r.Resumes > 0 && seq > r.ResumeSeq {
 		writeResume(&sb, r, visits)
@@ -371,9 +371,11 @@ const loopHistoryBudget = 8000
 
 // writeLoopHistory lists every pass of each step that ran more than once, with
 // its outputs, so a step in a loop can see all earlier feedback rather than only
-// the latest. When it is too long, the oldest passes are dropped first.
-func writeLoopHistory(sb *strings.Builder, done []*store.Visit) {
-	count := map[string]int{}
+// the latest. The step being prepared counts as a pass, so a step on its second
+// visit sees its first with outputs. When it is too long, the oldest passes
+// are dropped first.
+func writeLoopHistory(sb *strings.Builder, done []*store.Visit, cur string) {
+	count := map[string]int{cur: 1} // the visit being prepared is a pass too
 	for _, v := range done {
 		count[v.Node]++
 	}

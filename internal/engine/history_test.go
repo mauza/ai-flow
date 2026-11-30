@@ -107,3 +107,42 @@ func TestSwitchCELHandlesUnvisitedNodeHistory(t *testing.T) {
 		t.Fatalf("want succeeded without no-such-key error, got %s %q (%s)", r.Status, r.Error, h.path(id))
 	}
 }
+
+// Regression: a work-queue loop (fix one finding, a switch routes "more" back to
+// the fix) lost its queue on the second pass. Only one fix pass had completed,
+// so Loop history skipped it, and "Previous step" was the output-less switch.
+func TestWorkQueueSecondPassSeesFirstPassOutputs(t *testing.T) {
+	h := newHarness(t)
+	id := h.flow(header + `  start: fix
+  nodes:
+    fix:
+      type: agent
+      model: ` + testModel + `
+      prompt: fix the next finding
+      outputs: { open: [string], remaining: number }
+      outcomes: [done]
+      max_visits: 4
+      next: { done: left }
+    left:
+      type: switch
+      cases: [{ when: "nodes.fix.outputs.remaining > 0", outcome: more }]
+      default: none
+      next: { more: fix, none: $success }
+`)
+	h.finish(id, "done", map[string]any{"open": []string{"F2 null deref", "F3 off by one"}, "remaining": 2})
+	r := h.run(id)
+	if r.Status != store.RunRunning || r.CurrentNode != "fix" {
+		t.Fatalf("want a second fix, got %s at %s (%s)", r.Status, r.CurrentNode, h.path(id))
+	}
+	res, err := h.e.Resolved(h.ctx, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, _ := h.st.LastVisit(h.ctx, id)
+	md := h.e.ContextMarkdown(h.ctx, r, res, res.Nodes["fix"], v.Seq)
+	for _, want := range []string{"## Loop history", "fix#1 → done", "F2 null deref", "F3 off by one"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("second pass context missing %q:\n%s", want, md)
+		}
+	}
+}
