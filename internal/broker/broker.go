@@ -31,6 +31,7 @@ import (
 	"github.com/mauza/ai-flow/internal/mcpx"
 	"github.com/mauza/ai-flow/internal/objstore"
 	"github.com/mauza/ai-flow/internal/protocol"
+	"github.com/mauza/ai-flow/internal/quota"
 	"github.com/mauza/ai-flow/internal/resolve"
 	"github.com/mauza/ai-flow/internal/runner"
 	"github.com/mauza/ai-flow/internal/store"
@@ -90,7 +91,7 @@ func (b *Broker) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/result", b.withDeliveryGrant(b.result))
 	mux.HandleFunc("POST /v1/progress", b.withGrant(b.progress))
 	mux.HandleFunc("POST /v1/usage", b.withDeliveryGrant(b.usage))
-	mux.HandleFunc("POST /v1/limit", b.withDeliveryGrant(b.limit))
+	mux.HandleFunc("POST /v1/limit", b.withGrant(b.limit))
 	mux.HandleFunc("POST /v1/transcript", b.withDeliveryGrant(b.transcript))
 	mux.HandleFunc("POST /v1/mcp/call", b.withGrant(b.mcpCall))
 	mux.HandleFunc("GET /llm/v1/models", b.withGrant(b.llmModels))
@@ -541,13 +542,23 @@ func (b *Broker) limit(w http.ResponseWriter, r *http.Request, c *grant.Claims) 
 		httpErr(w, 400, "kind must be quota_exhausted or rate_limited")
 		return
 	}
-	if !c.AllowsModel(lr.Model) {
-		httpErr(w, 403, fmt.Sprintf("model %q is not granted to this node", lr.Model))
+	// The grant is active (withGrant) but may cover fallback models on other
+	// upstreams: only the visit's pinned primary model, when it runs on a
+	// direct-upstream harness, says which upstream this pod can speak for.
+	v, err := b.store.GetVisit(r.Context(), c.Run, c.Seq)
+	if err != nil {
+		httpErr(w, 500, err.Error())
 		return
 	}
-	if m := b.cfg.Current().Catalog.Models[lr.Model]; m != nil {
-		b.reportLimit(m.Upstream, lr.Kind, time.Duration(lr.ResetAfterSeconds)*time.Second)
+	cfg := b.cfg.Current()
+	m := cfg.Catalog.Models[v.Model]
+	if v.Type != flow.TypeAgent || m == nil || !cfg.Env.LLM.Upstreams[m.Upstream].IsAntigravity() {
+		httpErr(w, 403, "visit does not run on a direct-upstream harness")
+		return
 	}
+	// Clamp before the Duration conversion: seconds*1e9 overflows int64.
+	secs := min(max(lr.ResetAfterSeconds, 0), int64(quota.MaxExhaustedFor/time.Second))
+	b.reportLimit(m.Upstream, lr.Kind, time.Duration(secs)*time.Second)
 	w.WriteHeader(204)
 }
 

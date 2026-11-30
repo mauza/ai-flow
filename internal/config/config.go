@@ -839,9 +839,8 @@ func ParseHealthQueries(raw string) ([]HealthQuery, error) {
 	default:
 		return nil, fmt.Errorf("queries: want a JSON list of PromQL strings or {name, query, max} objects")
 	}
-	if len(items) == 0 {
-		return nil, fmt.Errorf("queries: no queries")
-	}
+	// An empty list is valid: saved flows pass "[]" and the action reports it
+	// unavailable instead of falling back to the project's queries.
 	out := make([]HealthQuery, len(items))
 	for i, it := range items {
 		var q HealthQuery

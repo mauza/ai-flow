@@ -21,7 +21,8 @@ func TestParseHealthQueries(t *testing.T) {
 		{"blank string", `["  "]`, nil, "queries[0]: query is empty"},
 		{"number", `[1]`, nil, "queries[0]: want a PromQL string or {name, query, max}"},
 		{"not json", `sum(rate(x[5m]))`, nil, "want a JSON list"},
-		{"empty list", `[]`, nil, "no queries"},
+		{"empty list is valid: the action reports unavailable", `[]`, []HealthQuery{}, ""},
+		{"empty list with space", ` [ ] `, []HealthQuery{}, ""},
 	}
 	for _, c := range cases {
 		got, err := ParseHealthQueries(c.in)

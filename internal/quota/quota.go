@@ -167,6 +167,10 @@ const (
 	exhaustedKeyPrefix = "quota/exhausted/"
 	// defaultExhaustedFor applies when the upstream gives no reset time.
 	defaultExhaustedFor = 5 * time.Hour
+	// MaxExhaustedFor bounds any reported hold: a week is the longest quota
+	// window ai-flow tracks (WindowWeekly), so a real reset fits while a wrong
+	// or forged one cannot block an upstream for longer.
+	MaxExhaustedFor = WindowWeekly
 )
 
 func New(cfg *config.Config, st UsageReader) *Tracker {
@@ -197,7 +201,7 @@ func (t *Tracker) loadState(ctx context.Context) {
 	defer t.mu.Unlock()
 	for k, v := range rows {
 		if until, err := time.Parse(time.RFC3339, v); err == nil && until.After(t.now()) {
-			t.exhausted[strings.TrimPrefix(k, exhaustedKeyPrefix)] = until
+			t.exhausted[strings.TrimPrefix(k, exhaustedKeyPrefix)] = minTime(until, t.now().Add(MaxExhaustedFor))
 		}
 	}
 }
@@ -212,7 +216,7 @@ func (t *Tracker) RecordQuotaExhausted(upstream string, resetIn time.Duration) {
 	if resetIn <= 0 {
 		resetIn = defaultExhaustedFor
 	}
-	until := t.now().Add(resetIn)
+	until := t.now().Add(min(resetIn, MaxExhaustedFor))
 	t.mu.Lock()
 	t.exhausted[upstream] = until
 	t.mu.Unlock()
@@ -221,6 +225,13 @@ func (t *Tracker) RecordQuotaExhausted(upstream string, resetIn time.Duration) {
 			slog.Warn("persist quota exhaustion", "upstream", upstream, "err", err)
 		}
 	}
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 // Unavailable reports whether an upstream's quota is known to be used up, and

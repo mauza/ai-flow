@@ -442,7 +442,7 @@ func cardHistory(works []*MapWork, maxAttempts int, retryBefore int64) (handled,
 				handled[id] = true
 				continue
 			}
-			if !quotaFailure(w) {
+			if !w.QuotaLimited {
 				if attempts[id]++; attempts[id] >= maxAttempts {
 					handled[id] = true
 				}
@@ -455,14 +455,30 @@ func cardHistory(works []*MapWork, maxAttempts int, retryBefore int64) (handled,
 	return handled, completed, failed
 }
 
-// quotaFailure reports whether work failed because an upstream subscription
-// quota ran out, which says nothing about the card, so it costs no attempt.
-func quotaFailure(w *MapWork) bool {
-	text := w.Task.Error
-	if w.Run != nil {
-		text = w.Run.Error + " " + text
+// quotaLimited reports whether the run's failing step ended because an
+// upstream subscription quota ran out, which says nothing about the card, so it
+// costs no attempt. The runner records the limit kind on the visit's outputs.
+// Visits from before that are recognized only when they ran an antigravity
+// model and carry agy's own quota diagnostics, never by a bare "quota".
+func quotaLimited(cfg *config.Config, vs []*store.Visit) bool {
+	for i := len(vs) - 1; i >= 0; i-- {
+		v := vs[i]
+		if v.Status != store.VisitError {
+			continue
+		}
+		var out struct {
+			Limit string `json:"limit"`
+		}
+		if json.Unmarshal(v.Outputs, &out) == nil && out.Limit != "" {
+			return out.Limit == flow.LimitQuotaExhausted
+		}
+		m := cfg.Catalog.Models[v.Model]
+		if m == nil || !cfg.Env.LLM.Upstreams[m.Upstream].IsAntigravity() {
+			return false
+		}
+		return antigravity.ParseLimit(v.Error).Quota && (strings.Contains(v.Error, "AGY_ERROR:") || strings.Contains(v.Error, "Individual quota"))
 	}
-	return strings.Contains(text, flow.LimitQuotaExhausted+": ") || antigravity.ParseLimit(text).Quota
+	return false
 }
 
 // retryNote tells the planner what went wrong the last time.

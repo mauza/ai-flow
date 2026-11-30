@@ -52,6 +52,43 @@ func TestQueryMetricsAcceptsQueriesFromAnAgentAsStrings(t *testing.T) {
 	}
 }
 
+// Saved flows may pass an empty list, literal or rendered from a node output;
+// it always meant "no queries": the action routes to unavailable.
+func TestQueryMetricsEmptyListIsUnavailable(t *testing.T) {
+	for name, with := range map[string]string{
+		"literal text":     `queries: "[]"`,
+		"literal yaml":     `queries: []`,
+		"rendered":         `queries: ${{ nodes.inspect.outputs.queries_json }}`,
+		"rendered default": `queries: '${{ nodes.inspect.outputs.nope ?? "[]" }}'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got []string
+			h := newHarness(t)
+			h.cfg.Env.Metrics.URL = metricsServer(t, &got)
+			id := h.flow(header + `  start: inspect
+  nodes:
+    inspect:
+      type: agent
+      model: ` + testModel + `
+      prompt: x
+      outputs: {queries_json: string}
+      outcomes: [ready]
+      next: {ready: q}
+    q:
+      type: action
+      action: query_metrics
+      with:
+        ` + with + `
+      next: {alert: $fail, ok: $fail, unavailable: $success}
+`)
+			h.finish(id, "ready", map[string]any{"queries_json": "[]"})
+			if r := h.run(id); r.Status != store.RunSucceeded || len(got) != 0 {
+				t.Fatalf("%s: %s (%s), queried %q", r.Status, r.Error, h.path(id), got)
+			}
+		})
+	}
+}
+
 // A literal YAML list reached the action as Go's fmt.Sprint of the value
 // ("[map[name:n ...]]"), never as JSON.
 func TestQueryMetricsLiteralYAMLListReachesTheAction(t *testing.T) {

@@ -66,10 +66,13 @@ func TestAgentAntigravityQuotaExhaustedIsALimit(t *testing.T) {
 	if !strings.HasPrefix(res.Error, flow.LimitQuotaExhausted+": ") {
 		t.Fatalf("want a quota_exhausted limit error, got %+v", res)
 	}
+	if res.Outputs["limit"] != flow.LimitQuotaExhausted {
+		t.Fatalf("the typed cause must travel with the error: %+v", res.Outputs)
+	}
 	if len(*reports) != 1 {
 		t.Fatalf("reports = %+v", *reports)
 	}
-	if lr := (*reports)[0]; lr.Kind != flow.LimitQuotaExhausted || lr.Model != "gemini-flash" || lr.ResetAfterSeconds != 95*3600+41*60+42 {
+	if lr := (*reports)[0]; lr.Kind != flow.LimitQuotaExhausted || lr.ResetAfterSeconds != 95*3600+41*60+42 {
 		t.Fatalf("report = %+v", lr)
 	}
 	if runs() != 1 {
@@ -94,6 +97,42 @@ func TestAgentAntigravityRateLimitRetriesThenFails(t *testing.T) {
 	}
 	if runs() != 3 || len(*reports) != 3 {
 		t.Fatalf("want 1 run + 2 retries, got %d runs, %d reports", runs(), len(*reports))
+	}
+}
+
+// A saved flow may still say `then: retry` or `then: wait`; once the allowance
+// is spent the step must end, not loop on the exhausted action.
+func TestAgentAntigravityLimitPolicyCannotSpin(t *testing.T) {
+	quota1s := "Individual quota reached. Resets in 1s."
+	rate := `AGY_ERROR: {"status":"RESOURCE_EXHAUSTED","error_code":429}`
+	cases := []struct {
+		name, stderr, kind string
+		ol                 *flow.OnLimit
+		runs               int
+	}{
+		{"retry then retry", rate, flow.LimitRateLimited,
+			&flow.OnLimit{Action: flow.ActRetry, Max: 1, Backoff: flow.Duration{Duration: time.Millisecond}, Then: flow.ActRetry}, 2},
+		{"retry then wait", rate, flow.LimitRateLimited,
+			&flow.OnLimit{Action: flow.ActRetry, Max: 1, Backoff: flow.Duration{Duration: time.Millisecond}, Then: flow.ActWait}, 2},
+		{"wait then wait", quota1s, flow.LimitQuotaExhausted,
+			&flow.OnLimit{Action: flow.ActWait, MaxWait: flow.Duration{Duration: time.Second}, Then: flow.ActWait}, 2},
+		{"wait then retry", quota1s, flow.LimitQuotaExhausted,
+			&flow.OnLimit{Action: flow.ActWait, MaxWait: flow.Duration{Duration: time.Second}, Then: flow.ActRetry}, 2},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r, _, runs := agyLimitRunner(t, c.stderr, map[string]*flow.OnLimit{c.kind: c.ol})
+			done := make(chan *protocol.Result, 1)
+			go func() { done <- r.runAgent(context.Background()) }()
+			select {
+			case res := <-done:
+				if !strings.HasPrefix(res.Error, c.kind+": ") || runs() != c.runs {
+					t.Fatalf("want terminal %s after %d runs, got %d runs: %+v", c.kind, c.runs, runs(), res)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("limit policy spun past its allowance")
+			}
+		})
 	}
 }
 
