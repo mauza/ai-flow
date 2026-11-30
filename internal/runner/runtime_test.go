@@ -373,7 +373,7 @@ func TestPiWaitBoundsInheritedOutputPipe(t *testing.T) {
 	defer cancel()
 	capture := &transcriptCapture{}
 	start := time.Now()
-	err := r.runHarness(ctx, piHarness{}, []string{"-c", `sleep 30 & printf '%s' "$!" > "$PID_FILE"; printf '%s\n' '{"type":"before-exit"}'`}, append(cleanEnv(), "PID_FILE="+pidFile), capture, shim)
+	err := r.runHarness(ctx, piHarness{}, []string{"-c", `sleep 30 & printf '%s' "$!" > "$PID_FILE"; printf '%s\n' '{"type":"before-exit"}'`}, append(cleanEnv(), "PID_FILE="+pidFile), capture, shim, nil)
 	if err == nil || time.Since(start) > 8*time.Second {
 		t.Fatalf("inherited pipe was not bounded by WaitDelay: %v after %s", err, time.Since(start))
 	}

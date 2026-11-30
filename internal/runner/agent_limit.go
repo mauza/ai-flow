@@ -63,6 +63,11 @@ func (r *Runner) directLimit(ctx context.Context, shim *Shim, err error, tries m
 			}
 			action = orFail(ol.Then)
 		case flow.ActFallback:
+			// Reporting the limit can outlive the visit. Do not select another
+			// model if the visit was canceled or stopped in the meantime.
+			if ctx.Err() != nil || shim.StopInfo() != nil {
+				return false
+			}
 			if shim.advanceModel() {
 				clear(tries)
 				return true

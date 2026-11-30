@@ -197,3 +197,57 @@ printf '%s\n' '{"outcome":"done","summary":"fallback completed"}' > "$AI_FLOW_RE
 		t.Fatalf("visit result did not select the transcript recording the switch: got %q, want %q", res.TranscriptKey, want)
 	}
 }
+
+func TestAgentAntigravityQuotaFallsBackOnSameHarness(t *testing.T) {
+	r, reports, _ := agyLimitRunner(t, agyQuotaStderr, map[string]*flow.OnLimit{
+		flow.LimitQuotaExhausted: {Action: flow.ActFallback},
+	})
+	r.b.Prompt = "original prompt"
+	r.b.LLM.Models[0].UpstreamType = "antigravity"
+	r.b.LLM.Config.Fallbacks = []string{"fallback-model"}
+	r.b.LLM.Models = append(r.b.LLM.Models, protocol.ModelInfo{
+		Name: "fallback-model", UpstreamModel: "fallback-slug", UpstreamType: "antigravity",
+	})
+	agy := filepath.Join(t.TempDir(), "fake-agy")
+	if err := os.WriteFile(agy, []byte(`#!/bin/sh
+printf '%s\n' "$4" >> "$AI_FLOW_RESULT.models"
+if [ "$4" = gemini-3.8-flash-medium ]; then
+  printf '%s\n' 'Individual quota reached. Resets in 1h.' >&2
+  exit 3
+fi
+[ "$4" = fallback-slug ] && [ "$2" = 'original prompt' ] || exit 4
+case " $* " in *' --continue '*) exit 5;; esac
+printf '%s\n' '{"outcome":"done","summary":"fallback completed"}' > "$AI_FLOW_RESULT"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AI_FLOW_AGY", agy)
+	res := r.runAgent(context.Background())
+	models, err := os.ReadFile(filepath.Join(r.work, "flow", "result.json.models"))
+	if res.Error != "" || res.Outcome != "done" || len(*reports) != 1 || err != nil || string(models) != "gemini-3.8-flash-medium\nfallback-slug\n" {
+		t.Fatalf("want one direct invocation per model and a successful fallback; models %q (%v), reports %v, result %+v", models, err, *reports, res)
+	}
+}
+
+func TestAgentAntigravityCanceledDuringQuotaReportDoesNotSwitch(t *testing.T) {
+	r, _, runs := agyLimitRunner(t, agyQuotaStderr, map[string]*flow.OnLimit{
+		flow.LimitQuotaExhausted: {Action: flow.ActFallback},
+	})
+	r.b.LLM.Models[0].UpstreamType = "antigravity"
+	r.b.LLM.Config.Fallbacks = []string{"fallback-model"}
+	r.b.LLM.Models = append(r.b.LLM.Models, protocol.ModelInfo{Name: "fallback-model"})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	broker := r.http.Transport
+	r.http.Transport = runtimeTransport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/v1/limit" {
+			cancel()
+		}
+		return broker.RoundTrip(req)
+	})
+	res := r.runAgent(ctx)
+	_, err := os.Stat(filepath.Join(r.work, "flow", "pi"))
+	if res.Error != "node timed out before calling flow_finish" || runs() != 1 || !os.IsNotExist(err) {
+		t.Fatalf("want canceled visit without preparing a fallback; agy starts %d, Pi dir stat %v, result %+v", runs(), err, res)
+	}
+}
