@@ -172,6 +172,79 @@ func TestSavedStartAgainstExhaustedQuota(t *testing.T) {
 	}
 }
 
+func TestQueuedStartRechecksQuota(t *testing.T) {
+	for _, tc := range []struct{ name, llm string }{
+		{name: "scheduled_hold"},
+		{name: "declared_fallback", llm: `      llm:
+        fallbacks: [test-fallback]
+        on_limit:
+          quota_exhausted: {action: fallback}
+`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				a, l := newQuotaStartApp(t)
+				a.Cfg.Env.Runs.MaxConcurrent = 1
+				fv := saveQuotaFlow(t, a, quotaFlow+tc.llm)
+				blocker, err := a.Engine.CreateRun(ctx, fv.Name, fv.Version, "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				a.Engine.Tick(ctx)
+				if len(l.launches) != 1 || l.launches[0] != (quotaLaunch{model: heldModel}) {
+					t.Fatalf("precondition: blocker must occupy the slot: %+v", l.launches)
+				}
+				a.Cfg.Projects["sandbox"].Spec.Schedules = []config.ProjectSchedule{{
+					Name: "audit", Flow: fv.Name, Pacing: new(false), MaxActiveRuns: 2, Every: flow.Duration{Duration: time.Hour},
+				}}
+				st, err := a.TriggerSchedule(ctx, "sandbox", "audit", false)
+				if err != nil || st.LastRunID == "" {
+					t.Fatalf("precondition: schedule must queue a run: %+v, %v", st, err)
+				}
+				id := st.LastRunID
+				assertQueued := func() *store.Run {
+					t.Helper()
+					r, err := a.Store.GetRun(ctx, id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if r.Status != store.RunQueued || r.StartedAt != 0 || len(l.launches) != 1 {
+						t.Fatalf("want unstarted queued run, got status=%q started_at=%d launches=%+v", r.Status, r.StartedAt, l.launches)
+					}
+					return r
+				}
+				a.Engine.Tick(ctx)
+				assertQueued()
+				a.Quota.RecordQuotaExhausted(heldUpstream, time.Minute)
+				if err := a.Engine.Cancel(ctx, blocker.ID); err != nil {
+					t.Fatal(err)
+				}
+				a.Engine.Tick(ctx)
+				want := fallbackModel
+				if tc.llm == "" {
+					if r := assertQueued(); !strings.Contains(r.Error, heldUpstream) {
+						t.Errorf("want a visible quota hold, got %q", r.Error)
+					}
+					time.Sleep(time.Minute)
+					want = heldModel
+				}
+				a.Engine.Tick(ctx)
+				if len(l.launches) != 2 || l.launches[1] != (quotaLaunch{model: want}) {
+					t.Fatalf("want one launch on %q after the slot opens and quota permits, got %+v", want, l.launches)
+				}
+				r, err := a.Store.GetRun(ctx, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if r.Status != store.RunRunning || r.Error != "" {
+					t.Fatalf("want same run started without error, got status=%q error=%q", r.Status, r.Error)
+				}
+			})
+		})
+	}
+}
+
 func TestScheduledStartHoldsForResolvedModelQuota(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()

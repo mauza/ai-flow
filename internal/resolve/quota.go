@@ -36,12 +36,12 @@ func ModelQuotaIssues(r *Resolved, cfg *config.Config, check CheckUpstreamQuota)
 
 // AdmitModels checks the starting model of each model node after static
 // validation. It only changes the run's resolved nodes, retaining the limit
-// policy and the remaining fallback chain for use at runtime.
-func AdmitModels(r *Resolved, cfg *config.Config, check CheckUpstreamQuota) []Issue {
+// policy and the remaining fallback chain for use at runtime. changed reports
+// whether a fallback was selected; callers discard the changes on any hold.
+func AdmitModels(r *Resolved, cfg *config.Config, check CheckUpstreamQuota) (issues []Issue, changed bool) {
 	if check == nil {
-		return nil
+		return nil, false
 	}
-	var issues []Issue
 	for _, id := range r.Order {
 		n := r.Nodes[id]
 		if n.Type != flow.TypeAgent && n.Type != flow.TypeLLM {
@@ -70,13 +70,14 @@ func AdmitModels(r *Resolved, cfg *config.Config, check CheckUpstreamQuota) []Is
 				}
 				n.Model, n.LLM.Model = name, name
 				n.LLM.Fallbacks = slices.Clone(n.LLM.Fallbacks[i+1:])
+				changed = true
 				blocked = nil
 				break
 			}
 		}
 		issues = append(issues, blocked...)
 	}
-	return issues
+	return issues, changed
 }
 
 func modelQuotaIssue(cfg *config.Config, check CheckUpstreamQuota, node, name string, fallback bool) (Issue, bool) {

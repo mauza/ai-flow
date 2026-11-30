@@ -231,6 +231,15 @@ func (s *Store) SetRunState(ctx context.Context, r *Run, status, message string,
 }
 
 func (s *Store) SetRunStateWithCause(ctx context.Context, r *Run, status, message string, stamp int64, cause string) error {
+	return s.setRunState(ctx, r, status, message, stamp, cause, nil)
+}
+
+// StartRun commits an optional quota fallback snapshot with the start.
+func (s *Store) StartRun(ctx context.Context, r *Run, stamp int64, snapshot []byte) error {
+	return s.setRunState(ctx, r, RunRunning, "", stamp, "other", snapshot)
+}
+
+func (s *Store) setRunState(ctx context.Context, r *Run, status, message string, stamp int64, cause string, snapshot []byte) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -264,6 +273,9 @@ func (s *Store) SetRunStateWithCause(ctx context.Context, r *Run, status, messag
 		}
 	} else {
 		fields["started_at"] = stamp
+		if snapshot != nil {
+			fields["snapshot"] = string(snapshot)
+		}
 	}
 	if err := update(ctx, tx, "runs", "id = ?", []any{r.ID}, fields, false); err != nil {
 		return err

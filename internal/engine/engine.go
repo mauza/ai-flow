@@ -285,7 +285,7 @@ func (e *Engine) CreateRun(ctx context.Context, flowName string, version int, ta
 		}
 		return nil, fmt.Errorf("flow has errors: %s", strings.Join(msgs, "; "))
 	}
-	if issues := resolve.AdmitModels(res, cfg, e.unavailable); len(issues) > 0 {
+	if issues, _ := resolve.AdmitModels(res, cfg, e.unavailable); len(issues) > 0 {
 		return nil, &QuotaHoldError{Issues: issues}
 	}
 	if taskID == "" {
@@ -332,11 +332,43 @@ func resolveVersion(fv *store.FlowVersion, cfg *config.Config) (*resolve.Resolve
 }
 
 func (e *Engine) begin(ctx context.Context, r *store.Run) error {
-	res, err := e.Resolved(ctx, r)
+	snap, err := e.loadSnapshot(ctx, r)
 	if err != nil {
 		return err
 	}
-	if r.Resumes > 0 {
+	cfg := e.cfg.Current()
+	if err := snap.validate(cfg, r.ID); err != nil {
+		return err
+	}
+	res := snap.Resolved
+	var rebound []byte
+	if r.Resumes == 0 {
+		// Quota can change while the run waits for a slot. Only change the
+		// pinned bindings if every node can be admitted and the run starts.
+		issues, changed := resolve.AdmitModels(res, cfg, e.unavailable)
+		if len(issues) > 0 {
+			msg := (&QuotaHoldError{Issues: issues}).Error()
+			if r.Error != msg {
+				if err := e.store.UpdateRun(ctx, r.ID, map[string]any{"error": msg}); err != nil {
+					return err
+				}
+				e.publishRun(r)
+			}
+			return nil
+		}
+		if changed {
+			// Keep the pinned images and fingerprint version; only the set
+			// of model/harness dependencies can change during admission.
+			snap.Dependencies, err = executionDependencies(res, cfg, snap.Version)
+			if err != nil {
+				return err
+			}
+			rebound, err = json.Marshal(snap)
+			if err != nil {
+				return err
+			}
+		}
+	} else {
 		// A resume queued for a slot: its pending visit is where it goes on.
 		if v, err := e.store.LastVisit(ctx, r.ID); err == nil && v.Seq > r.ResumeSeq && v.Status == store.VisitPending {
 			if err := e.store.SetRunState(ctx, r, store.RunRunning, "", store.Now()); err != nil {
@@ -348,10 +380,13 @@ func (e *Engine) begin(ctx context.Context, r *store.Run) error {
 		}
 	}
 	stamp := store.Now()
-	if err := e.store.SetRunState(ctx, r, store.RunRunning, "", stamp); err != nil {
+	if err := e.store.StartRun(ctx, r, stamp, rebound); err != nil {
 		return err
 	}
-	r.Status, r.StartedAt = store.RunRunning, stamp
+	if rebound != nil {
+		r.Snapshot = rebound
+	}
+	r.Status, r.StartedAt, r.Error = store.RunRunning, stamp, ""
 	e.event(ctx, r, "", "started", "Run started")
 	if t := e.task(ctx, r); t != nil {
 		e.hub.Publish(hub.Event{Type: "task", ID: t.ID})
