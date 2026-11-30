@@ -74,13 +74,13 @@ func (r *Runner) directLimit(ctx context.Context, shim *Shim, err error, tries m
 // reportLimit tells the control plane an upstream limit was hit, so its quota
 // tracker holds scheduling and planning for that upstream. Best effort.
 func (r *Runner) reportLimit(kind, msg string, resetIn time.Duration) {
-	if r.b == nil || r.podURL == "" || r.b.LLM == nil || len(r.b.LLM.Models) == 0 {
+	if r.b == nil || r.podURL == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := r.post(ctx, "/v1/limit", protocol.LimitReport{
-		Model: r.b.LLM.Models[0].Name, Kind: kind, Message: truncate(msg, 300), ResetAfterSeconds: int64(resetIn.Seconds()),
+		Kind: kind, Message: truncate(msg, 300), ResetAfterSeconds: int64(resetIn.Seconds()),
 	}, nil); err != nil {
 		slog.Warn("report limit", "err", err)
 	}

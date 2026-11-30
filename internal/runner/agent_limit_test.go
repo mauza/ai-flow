@@ -69,7 +69,7 @@ func TestAgentAntigravityQuotaExhaustedIsALimit(t *testing.T) {
 	if len(*reports) != 1 {
 		t.Fatalf("reports = %+v", *reports)
 	}
-	if lr := (*reports)[0]; lr.Kind != flow.LimitQuotaExhausted || lr.Model != "gemini-flash" || lr.ResetAfterSeconds != 95*3600+41*60+42 {
+	if lr := (*reports)[0]; lr.Kind != flow.LimitQuotaExhausted || lr.ResetAfterSeconds != 95*3600+41*60+42 {
 		t.Fatalf("report = %+v", lr)
 	}
 	if runs() != 1 {

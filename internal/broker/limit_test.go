@@ -1,6 +1,7 @@
 package broker
 
 import (
+	"context"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -10,38 +11,148 @@ import (
 
 	"github.com/mauza/ai-flow/internal/config"
 	"github.com/mauza/ai-flow/internal/flow"
+	"github.com/mauza/ai-flow/internal/grant"
+	"github.com/mauza/ai-flow/internal/hub"
+	"github.com/mauza/ai-flow/internal/quota"
+	"github.com/mauza/ai-flow/internal/store"
 )
 
-// A direct-upstream harness reports its quota/rate limit; the broker maps the
-// model to its upstream and fires the matching hook.
-func TestBrokerLimitReportFiresHooks(t *testing.T) {
-	b, c := llmTestBroker(t)
-	b.cfg.Catalog.Models["gemini-4-neon-high"] = &config.Model{Upstream: "antigravity", Model: "gemini-4-neon-high"}
-	c.Models = append(c.Models, "gemini-4-neon-high")
-	var quotaUp, rateUp string
-	var quotaIn time.Duration
-	b.SetQuotaHook(func(up string, resetIn time.Duration) { quotaUp, quotaIn = up, resetIn })
-	b.SetLimitHook(func(up string, _ time.Duration) { rateUp = up })
+type limitCalls struct {
+	quotaUp   string
+	quotaIn   time.Duration
+	quotaHits int
+	rateUp    string
+}
 
-	post := func(body string) int {
-		w := httptest.NewRecorder()
-		b.limit(w, httptest.NewRequest("POST", "/v1/limit", strings.NewReader(body)), c)
-		return w.Code
+// limitBroker is a broker with a running antigravity agent visit whose pinned
+// primary model is on the antigravity upstream and whose grant also covers a
+// fallback model on another upstream.
+func limitBroker(t *testing.T) (*Broker, string, *limitCalls) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "limit.db"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if code := post(`{"model":"gemini-4-neon-high","kind":"quota_exhausted","reset_after_seconds":3600}`); code != 204 {
+	t.Cleanup(func() { st.Close() })
+	ctx := context.Background()
+	if err := st.CreateRun(ctx, &store.Run{ID: "lim", Status: store.RunRunning, CurrentNode: "work"}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := st.AddVisit(ctx, "lim", "work", flow.TypeAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateVisit(ctx, "lim", v.Seq, map[string]any{"status": store.VisitRunning, "model": "gemini-4-neon-high"}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Config{
+		Env: config.Environment{LLM: config.LLM{Upstreams: map[string]config.Upstream{
+			"antigravity": {Type: config.UpstreamAntigravity},
+			"home":        {BaseURL: "http://litellm/v1"},
+		}}},
+		Catalog: config.Catalog{Models: map[string]*config.Model{
+			"gemini-4-neon-high": {Upstream: "antigravity", Model: "gemini-4-neon-high"},
+			"gpt-fallback":       {Upstream: "home", Model: "gpt-fallback"},
+		}},
+	}
+	signer := grant.New([]byte("test-only-limit-signing-key"))
+	token, err := signer.Mint(grant.Claims{Kind: "grant", Run: "lim", Seq: v.Seq, Node: "work", Models: []string{"gemini-4-neon-high", "gpt-fallback"}}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := New(cfg, st, nil, signer, &runtimeObjects{}, hub.New(), nil, nil)
+	calls := &limitCalls{}
+	b.SetQuotaHook(func(up string, in time.Duration) {
+		calls.quotaUp, calls.quotaIn, calls.quotaHits = up, in, calls.quotaHits+1
+	})
+	b.SetLimitHook(func(up string, _ time.Duration) { calls.rateUp = up })
+	return b, token, calls
+}
+
+func postLimit(b *Broker, token, body string) int {
+	return runtimeRequest(b.Handler(), "POST", "/v1/limit", token, strings.NewReader(body)).Code
+}
+
+func TestBrokerLimitReportFiresHooks(t *testing.T) {
+	b, token, calls := limitBroker(t)
+	if code := postLimit(b, token, `{"kind":"quota_exhausted","reset_after_seconds":3600}`); code != 204 {
 		t.Fatalf("status %d", code)
 	}
-	if quotaUp != "antigravity" || quotaIn != time.Hour || rateUp != "" {
-		t.Fatalf("quota hook = %q %v, rate hook = %q", quotaUp, quotaIn, rateUp)
+	if calls.quotaUp != "antigravity" || calls.quotaIn != time.Hour || calls.rateUp != "" {
+		t.Fatalf("hooks = %+v", calls)
 	}
-	if code := post(`{"model":"gemini-4-neon-high","kind":"rate_limited"}`); code != 204 || rateUp != "antigravity" {
-		t.Fatalf("status %d, rate hook = %q", code, rateUp)
+	if code := postLimit(b, token, `{"kind":"rate_limited"}`); code != 204 || calls.rateUp != "antigravity" {
+		t.Fatalf("status %d, hooks = %+v", code, calls)
 	}
-	if code := post(`{"model":"not-granted","kind":"quota_exhausted"}`); code != 403 {
-		t.Fatalf("ungranted model: status %d", code)
-	}
-	if code := post(`{"model":"gemini-4-neon-high","kind":"context_exceeded"}`); code != 400 {
+	if code := postLimit(b, token, `{"kind":"context_exceeded"}`); code != 400 {
 		t.Fatalf("other kinds are not upstream limits: status %d", code)
+	}
+}
+
+// A pod can only speak for its own visit's primary upstream: a model it names
+// (such as a granted fallback on another upstream) is ignored.
+func TestBrokerLimitReportIgnoresCallerNamedModel(t *testing.T) {
+	b, token, calls := limitBroker(t)
+	if code := postLimit(b, token, `{"model":"gpt-fallback","kind":"quota_exhausted","reset_after_seconds":60}`); code != 204 {
+		t.Fatalf("status %d", code)
+	}
+	if calls.quotaUp != "antigravity" {
+		t.Fatalf("marked %q, want only the visit's own upstream", calls.quotaUp)
+	}
+}
+
+func TestBrokerLimitReportNeedsAnActiveDirectUpstreamVisit(t *testing.T) {
+	ctx := context.Background()
+	t.Run("finished visit", func(t *testing.T) {
+		b, token, calls := limitBroker(t)
+		if err := b.store.UpdateVisit(ctx, "lim", 1, map[string]any{"status": store.VisitSucceeded}); err != nil {
+			t.Fatal(err)
+		}
+		if code := postLimit(b, token, `{"kind":"quota_exhausted"}`); code != 403 || calls.quotaHits != 0 {
+			t.Fatalf("status %d, hooks %+v", code, calls)
+		}
+	})
+	t.Run("finished run", func(t *testing.T) {
+		b, token, calls := limitBroker(t)
+		if err := b.store.UpdateRun(ctx, "lim", map[string]any{"status": store.RunSucceeded}); err != nil {
+			t.Fatal(err)
+		}
+		if code := postLimit(b, token, `{"kind":"quota_exhausted"}`); code != 403 || calls.quotaHits != 0 {
+			t.Fatalf("status %d, hooks %+v", code, calls)
+		}
+	})
+	t.Run("visit not on the antigravity upstream", func(t *testing.T) {
+		b, token, calls := limitBroker(t)
+		if err := b.store.UpdateVisit(ctx, "lim", 1, map[string]any{"model": "gpt-fallback"}); err != nil {
+			t.Fatal(err)
+		}
+		if code := postLimit(b, token, `{"kind":"quota_exhausted"}`); code != 403 || calls.quotaHits != 0 {
+			t.Fatalf("status %d, hooks %+v", code, calls)
+		}
+	})
+	t.Run("not an agent visit", func(t *testing.T) {
+		b, token, calls := limitBroker(t)
+		if err := b.store.UpdateVisit(ctx, "lim", 1, map[string]any{"type": flow.TypeLLM}); err != nil {
+			t.Fatal(err)
+		}
+		if code := postLimit(b, token, `{"kind":"quota_exhausted"}`); code != 403 || calls.quotaHits != 0 {
+			t.Fatalf("status %d, hooks %+v", code, calls)
+		}
+	})
+}
+
+func TestBrokerLimitReportClampsTheReset(t *testing.T) {
+	b, token, calls := limitBroker(t)
+	for _, body := range []string{
+		`{"kind":"quota_exhausted","reset_after_seconds":9223372036854775807}`,
+		`{"kind":"quota_exhausted","reset_after_seconds":99999999999}`,
+	} {
+		if code := postLimit(b, token, body); code != 204 || calls.quotaIn != quota.MaxExhaustedFor {
+			t.Fatalf("%s: status %d, reset %v, want clamp to %v", body, code, calls.quotaIn, quota.MaxExhaustedFor)
+		}
+	}
+	if code := postLimit(b, token, `{"kind":"quota_exhausted","reset_after_seconds":-5}`); code != 204 || calls.quotaIn != 0 {
+		t.Fatalf("negative reset: status %d, reset %v", code, calls.quotaIn)
 	}
 }
 
