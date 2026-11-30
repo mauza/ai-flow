@@ -207,6 +207,55 @@ again after its task failed or its change was reverted, up to three times. An
 audit should therefore name the defect in the key, not repeat its title. Story map
 cards are recorded too.
 
+## Self-improvement
+
+ai-flow can improve itself on a schedule. Its failures (engine bugs, quota
+exhaustion, invalid planned flows, false rollbacks, approved drafts nobody merges)
+show only when runs are read across all projects, so:
+
+1. Link the control plane's own repository as a project.
+2. Give it a daily schedule whose `task` asks for the fleet evidence, and use the
+   `continuous-audit` template for the work:
+
+   ```yaml
+   spec:
+     schedules:
+       - name: self-audit
+         every: 24h
+         auto_start: true
+         task:
+           title: Fix the top root causes in ai-flow
+           body: Use template/continuous-audit on the evidence below.
+           evidence: fleet      # the only value
+           window: 7d           # default 7d, 1h to 90d
+   ```
+
+   Each trigger appends `## Fleet evidence (7d)` to the task body, because a step
+   pod cannot query the control plane. It covers all projects, worst first, in
+   about 12 KB (it trims the lowest-impact items and says so): failed runs grouped
+   by cause (limit and quota failures apart), runs that succeeded but sit at an
+   open PR, rollbacks and reverts, held or skipped schedules, open `ai-flow/` pull
+   requests (age, draft, conflicts, checks), attention items, quota per upstream,
+   and each project's newest changelog headline. `GET /api/fleet/evidence?window=7d`
+   returns the same markdown.
+3. Optionally let improvement proposals apply themselves:
+
+   ```yaml
+   improvement:
+     auto_apply: true               # default off
+     auto_apply_max_per_day: 1      # across the install, default 1
+   ```
+
+   A newly drafted proposal is applied at once as author `auto`. A conflict or a
+   failed validation leaves it pending, as without the setting, and is logged. Each
+   automatic apply is recorded as `shipped` in the improvement ledger of the
+   project it touches (evidence: proposal id and before and after hash), so the
+   changelog and the fleet evidence show it.
+
+The project's `product/README.md` north star (Mission, Vision, Goal, Principles) is
+injected into every step. It is what keeps the pass anchored: state there what
+"better" means for the control plane, or the audit fixes whatever is loudest.
+
 ## Quality baselines (`ratchet`)
 
 A check can compare numeric outputs with the project's best value so far:
