@@ -23,7 +23,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/mauza/ai-flow/deploy"
 	"github.com/mauza/ai-flow/internal/app"
 	"github.com/mauza/ai-flow/internal/broker"
 	"github.com/mauza/ai-flow/internal/config"
@@ -50,12 +49,7 @@ import (
 	"github.com/mauza/ai-flow/web"
 )
 
-// Set by -ldflags (see the Makefile); empty when unknown.
-var (
-	version   = "dev"
-	commit    string
-	buildTime string
-)
+var version = "dev"
 
 type multiFlag []string
 
@@ -175,15 +169,15 @@ func serverCmd(ctx context.Context, args []string) error {
 	defer st.Close()
 	// The catalog and projects come from the database from now on; the
 	// environment still comes from the files.
-	cfg, stored, err := app.LoadStoredConfigWithBase(ctx, st, cfg, deploy.Catalog)
+	cfg, stored, err := app.LoadStoredConfig(ctx, st, cfg)
 	if err != nil {
 		return err
 	}
 	switch {
-	case stored.Error != "":
-		slog.Error("config files", "err", stored.Error)
 	case stored.Seeded:
 		slog.Info("catalog and projects seeded into the database from the config files; edit them in the UI from now on")
+	case stored.Error != "":
+		slog.Error("config files", "err", stored.Error)
 	case len(stored.FromFiles) > 0:
 		slog.Info("took entries the config files changed since the last start", "entries", stored.FromFiles)
 	}
