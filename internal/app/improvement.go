@@ -23,6 +23,7 @@ import (
 	"github.com/mauza/ai-flow/internal/hub"
 	"github.com/mauza/ai-flow/internal/ids"
 	"github.com/mauza/ai-flow/internal/llm"
+	"github.com/mauza/ai-flow/internal/northstar"
 	"github.com/mauza/ai-flow/internal/store"
 )
 
@@ -813,6 +814,7 @@ func (a *App) GradeRunSync(ctx context.Context, runID string) ([]*store.RunGrade
 			fmt.Fprintf(&user, "\nProject agent instructions (%s):\n%s\n", run.Project, clip(strings.TrimSpace(p.Spec.Agent.Instructions), 2500))
 		}
 	}
+	user.WriteString("\n" + northstar.Section(a.NorthStar(ctx, run.Project)))
 	user.WriteString("\n<run_record>\n")
 	user.WriteString(record)
 	user.WriteString("\n</run_record>\n")
@@ -1376,6 +1378,9 @@ func (a *App) draftProposalForCluster(ctx context.Context, modelName string, cfg
 	fmt.Fprintf(&user, "Target: %s:%s\nFailures: %d runs, %d failing grades; rubrics: %s; themes: %s\n",
 		cl.TargetKind, cl.Target, len(cl.RunIDs), cl.Count, strings.Join(cl.Rubrics, ", "), strings.Join(cl.Themes, ", "))
 	fmt.Fprintf(&user, "\n## Current text (%s)\n```\n%s\n```\n", beforeHash, beforeText)
+	if cl.TargetKind == TargetProjectAgent || cl.TargetKind == TargetProjectPlanner {
+		user.WriteString("\n" + northstar.Section(a.NorthStar(ctx, cl.Target)))
+	}
 
 	if len(rejected) > 0 {
 		user.WriteString("\n## Previously rejected proposals for this target (DO NOT re-propose equivalent edits)\n")

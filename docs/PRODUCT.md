@@ -45,6 +45,16 @@ on:
     paths-ignore: ["product/**"]
 ```
 
+## The north star every step sees
+
+`product/README.md` is the product's anchor, and you own it. The sections whose
+headings mention Mission, Vision, Goal, North star or Principles (or the top of
+the file when none do), up to about 4 KB, are shown to the planner, to every
+agent and llm step as a "Product north star" section after the task, and to
+the improvement grader and proposal prompts. Keep the non-negotiables there.
+ai-flow reads them from the scratch checkout and refreshes it at most every
+ten minutes. A project without the file is unchanged.
+
 ## Layout in the repository
 
 ```

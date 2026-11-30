@@ -19,6 +19,7 @@ import (
 	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/github"
 	"github.com/mauza/ai-flow/internal/llm"
+	"github.com/mauza/ai-flow/internal/northstar"
 	"github.com/mauza/ai-flow/internal/resolve"
 )
 
@@ -27,6 +28,7 @@ type Planner struct {
 	llm          *llm.Client
 	gh           *github.Client
 	quotaSummary func(ctx context.Context, project string) string
+	northStar    func(ctx context.Context, project string) string
 }
 
 func New(cfg *config.Config, c *llm.Client, gh *github.Client) *Planner {
@@ -37,6 +39,12 @@ func New(cfg *config.Config, c *llm.Client, gh *github.Client) *Planner {
 // quota headroom into the planner's system prompt.
 func (p *Planner) SetQuotaSummary(fn func(ctx context.Context, project string) string) {
 	p.quotaSummary = fn
+}
+
+// SetNorthStar attaches a callback returning a project's product north star
+// (see internal/northstar), so the planner designs flows that serve it.
+func (p *Planner) SetNorthStar(fn func(ctx context.Context, project string) string) {
+	p.northStar = fn
 }
 
 type Request struct {
@@ -558,6 +566,9 @@ func (p *Planner) systemPromptCtx(ctx context.Context, proj *config.Project) str
 			sb.WriteString("Repeat reviews re-check everything and block on any real defect, new or old, so route review findings back to the fix step every time.")
 		}
 		sb.WriteString("\n")
+	}
+	if p.northStar != nil {
+		sb.WriteString("\n" + northstar.Section(p.northStar(ctx, proj.Metadata.Name)))
 	}
 	if g := strings.TrimSpace(proj.Spec.Planner.Guidance); g != "" {
 		sb.WriteString(g + "\n\n")

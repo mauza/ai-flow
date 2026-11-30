@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/mauza/ai-flow/internal/github"
+	"github.com/mauza/ai-flow/internal/northstar"
 	"github.com/mauza/ai-flow/internal/resolve"
 	"github.com/mauza/ai-flow/internal/store"
 	"github.com/mauza/ai-flow/internal/tmpl"
@@ -122,6 +123,9 @@ func (e *Engine) ContextMarkdown(ctx context.Context, r *store.Run, res *resolve
 	}
 	if res.Flow.Spec.Description != "" && res.Flow.Spec.Description != body {
 		fmt.Fprintf(&sb, "Flow goal: %s\n\n", res.Flow.Spec.Description)
+	}
+	if e.northStar != nil && r.Project != "" && (n.Type == flow.TypeAgent || n.Type == flow.TypeLLM) {
+		sb.WriteString(northstar.Section(e.northStar(ctx, r.Project)))
 	}
 
 	visits, _ := e.store.Visits(ctx, r.ID)

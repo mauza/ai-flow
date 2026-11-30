@@ -17,6 +17,7 @@ import (
 	"github.com/mauza/ai-flow/internal/hub"
 	"github.com/mauza/ai-flow/internal/ids"
 	"github.com/mauza/ai-flow/internal/llm"
+	"github.com/mauza/ai-flow/internal/northstar"
 	"github.com/mauza/ai-flow/internal/notify"
 	"github.com/mauza/ai-flow/internal/objstore"
 	"github.com/mauza/ai-flow/internal/planner"
@@ -50,6 +51,7 @@ type App struct {
 	// Quota tracks 5-hour and weekly subscription usage and paces schedules.
 	Quota *quota.Tracker
 
+	northStar  northstar.Cache // project → product north star text
 	notifiers  []Notifier
 	planning   sync.Map   // task id → struct{}
 	planningMu sync.Mutex // serialize starting a planner with manual status repair

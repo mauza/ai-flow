@@ -243,6 +243,8 @@ func serverCmd(ctx context.Context, args []string) error {
 		a.Notifier = n
 	}
 	eng.SetTaskCreator(a.CreateTaskFromFlow)
+	eng.SetNorthStar(a.NorthStar)
+	pl.SetNorthStar(a.NorthStar)
 	eng.OnRunDone(a.OnRunFinished)
 	br := broker.New(cfg, st, eng, signer, obj, h, pods, mcpx.NewPool(env.MCP.Servers))
 	br.SetLimitHook(qt.RecordLimitHit)
