@@ -11,6 +11,7 @@ acceptance:
   - Tests cover planned flows, saved flows, and the hold.
 metrics:
   - self-r1-done
-status: todo
+status: done
 value: high
 confidence: high
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/72

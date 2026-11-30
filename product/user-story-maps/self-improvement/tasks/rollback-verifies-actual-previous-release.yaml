@@ -11,6 +11,8 @@ acceptance:
   - Existing flows keep validating; the old previous_sha stays available for other uses.
 metrics:
   - self-r1-done
-status: todo
+status: done
 value: high
 confidence: high
+outcome: validated
+outcome_note: The rollback baseline fix was merged in commit 2659b9f and the follow-up merge commit 060649b.

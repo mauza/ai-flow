@@ -12,7 +12,8 @@ acceptance:
   - docs/RELIABILITY.md lists the metrics and an example PromQL query for each guardrail in product/README.md.
 metrics:
   - self-r1-done
-status: todo
+status: done
+hypothesis: With the north star measurable, the honing loop can rank work by measured effect instead of by the latest failure it read about.
 value: high
 confidence: high
-hypothesis: With the north star measurable, the honing loop can rank work by measured effect instead of by the latest failure it read about.
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/71
