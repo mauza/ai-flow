@@ -226,28 +226,73 @@ func setField(doc map[string]any, path []string, v any) {
 	}
 }
 
-// keep carries the applied fields of the database's entry over to the files'
-// changed one, so only they resist the files. Fields the files now agree on
-// stop being marked; fields the files changed differently become conflicts.
+// samePromptEnd treats final YAML block line endings as presentation.
+func samePromptEnd(a, b any) bool {
+	x, xok := a.(string)
+	y, yok := b.(string)
+	return xok && yok && strings.TrimRight(x, "\r\n") == strings.TrimRight(y, "\r\n")
+}
+
+// sameAppliedField applies that comparison to protected prompt fields only.
+// Structured fields and skill files retain exact value comparisons.
+func sameAppliedField(path []string, a, b any) bool {
+	switch strings.Join(path, ".") {
+	case "prompt", "instructions", "guidance", "spec.agent.instructions", "spec.planner.guidance":
+		if samePromptEnd(a, b) {
+			return true
+		}
+	}
+	return sameJSON(a, b)
+}
+
+// reconcile drops protections once the files carry the applied value. An
+// existing conflict persists until the files catch up, even across restarts
+// and edits to other fields.
+func (f *appliedFields) reconcile(db, prev, file any) {
+	if f == nil {
+		return
+	}
+	var left, conflicts [][]string
+	for _, path := range f.Fields {
+		dv, fv := getField(db, path), getField(file, path)
+		if sameAppliedField(path, dv, fv) {
+			continue
+		}
+		if !sameAppliedField(path, fv, getField(prev, path)) ||
+			slices.ContainsFunc(f.Conflicts, func(c []string) bool { return slices.Equal(c, path) }) {
+			conflicts = append(conflicts, path)
+		}
+		left = append(left, path)
+	}
+	f.Fields, f.Conflicts = left, conflicts
+}
+
+// keep overlays the fields still protected after reconciling the file.
 func (f *appliedFields) keep(db, prev, file any) any {
 	next, ok := file.(map[string]any)
 	if f == nil || !ok {
 		return file
 	}
-	var left [][]string
+	f.reconcile(db, prev, next)
 	for _, path := range f.Fields {
-		dv, fv := getField(db, path), getField(next, path)
-		f.Conflicts = slices.DeleteFunc(f.Conflicts, func(c []string) bool { return slices.Equal(c, path) })
-		if sameJSON(dv, fv) {
-			continue
-		}
-		if !sameJSON(fv, getField(prev, path)) {
-			f.Conflicts = append(f.Conflicts, path)
-		}
-		setField(next, path, dv)
-		left = append(left, path)
+		setField(next, path, getField(db, path))
 	}
-	f.Fields = left
+	return next
+}
+
+// A snapshot fingerprints harness instructions byte for byte. When unrelated
+// harness settings land, keep the served spelling of equivalent instructions
+// so retiring protection or later merging those settings cannot cause drift.
+func keepHarnessInstructions(db, file any) any {
+	next, ok := file.(map[string]any)
+	if !ok {
+		return file
+	}
+	path := []string{"instructions"}
+	dv := getField(db, path)
+	if samePromptEnd(dv, getField(next, path)) {
+		setField(next, path, dv)
+	}
 	return next
 }
 
@@ -284,12 +329,18 @@ func mergeFileChanges(dbCat string, dbProjects map[string]string, prevCat string
 		for _, name := range unionKeys(p, n) {
 			pv, inPrev := p[name]
 			nv, inNow := n[name]
+			f := protected[section+"/"+name]
 			if inPrev == inNow && sameJSON(pv, nv) {
+				f.reconcile(d[name], pv, nv)
 				continue
 			}
 			changed = append(changed, section+" "+name)
 			if inNow {
-				d[name] = protected[section+"/"+name].keep(d[name], pv, nv)
+				merged := f.keep(d[name], pv, nv)
+				if section == "harnesses" {
+					merged = keepHarnessInstructions(d[name], merged)
+				}
+				d[name] = merged
 			} else {
 				dropped(section + "/" + name)
 				delete(d, name)
@@ -302,12 +353,14 @@ func mergeFileChanges(dbCat string, dbProjects map[string]string, prevCat string
 	for _, key := range CatalogSettings {
 		pv, inPrev := prev[key]
 		nv, inNow := now[key]
+		f := protected["settings/"+key]
 		if inPrev == inNow && sameJSON(pv, nv) {
+			f.reconcile(db[key], pv, nv)
 			continue
 		}
 		changed = append(changed, "settings "+key)
 		if inNow {
-			db[key] = protected["settings/"+key].keep(db[key], pv, nv)
+			db[key] = f.keep(db[key], pv, nv)
 		} else {
 			dropped("settings/" + key)
 			delete(db, key)
@@ -324,17 +377,23 @@ func mergeFileChanges(dbCat string, dbProjects map[string]string, prevCat string
 	for _, name := range slices.Sorted(maps.Keys(names)) {
 		pv, inPrev := prevProjects[name]
 		nv, inNow := fileProjects[name]
-		if inPrev == inNow && sameYAML(pv, string(nv)) {
+		same := inPrev == inNow && sameYAML(pv, string(nv))
+		f := protected["projects/"+name]
+		if same && f == nil {
 			continue
 		}
-		changed = append(changed, "projects "+name)
+		if !same {
+			changed = append(changed, "projects "+name)
+		}
 		if !inNow {
 			dropped("projects/" + name)
 			delete(merged, name)
 			continue
 		}
-		merged[name] = string(nv)
-		if f := protected["projects/"+name]; f != nil {
+		if !same {
+			merged[name] = string(nv)
+		}
+		if f != nil {
 			var dbDoc, prevDoc, fileDoc any
 			for _, x := range []struct {
 				src string
@@ -343,6 +402,10 @@ func mergeFileChanges(dbCat string, dbProjects map[string]string, prevCat string
 				if err := yaml.Unmarshal([]byte(x.src), x.dst); err != nil {
 					return "", nil, nil, fmt.Errorf("project %s: %w", name, err)
 				}
+			}
+			if same {
+				f.reconcile(dbDoc, prevDoc, fileDoc)
+				continue
 			}
 			out, err := yaml.Marshal(f.keep(dbDoc, prevDoc, fileDoc))
 			if err != nil {
