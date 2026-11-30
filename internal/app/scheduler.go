@@ -13,8 +13,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mauza/ai-flow/internal/antigravity"
 	"github.com/mauza/ai-flow/internal/config"
 	"github.com/mauza/ai-flow/internal/engine"
+	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/hub"
 	"github.com/mauza/ai-flow/internal/ids"
 	"github.com/mauza/ai-flow/internal/quota"
@@ -440,8 +442,10 @@ func cardHistory(works []*MapWork, maxAttempts int, retryBefore int64) (handled,
 				handled[id] = true
 				continue
 			}
-			if attempts[id]++; attempts[id] >= maxAttempts {
-				handled[id] = true
+			if !quotaFailure(w) {
+				if attempts[id]++; attempts[id] >= maxAttempts {
+					handled[id] = true
+				}
 			}
 			if failed[id] == nil {
 				failed[id] = w
@@ -449,6 +453,16 @@ func cardHistory(works []*MapWork, maxAttempts int, retryBefore int64) (handled,
 		}
 	}
 	return handled, completed, failed
+}
+
+// quotaFailure reports whether work failed because an upstream subscription
+// quota ran out, which says nothing about the card, so it costs no attempt.
+func quotaFailure(w *MapWork) bool {
+	text := w.Task.Error
+	if w.Run != nil {
+		text = w.Run.Error + " " + text
+	}
+	return strings.Contains(text, flow.LimitQuotaExhausted+": ") || antigravity.ParseLimit(text).Quota
 }
 
 // retryNote tells the planner what went wrong the last time.

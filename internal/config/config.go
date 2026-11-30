@@ -9,6 +9,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -798,6 +799,52 @@ type HealthQuery struct {
 	Name  string  `json:"name"`
 	Query string  `json:"query"`
 	Max   float64 `json:"max"`
+}
+
+// ParseHealthQueries reads query_metrics' with.queries: a JSON list whose items
+// are {name, query, max} objects or bare PromQL strings (agents and planners
+// write both; a bare string is a query with max 0 named after itself). A single
+// object is a list of one.
+func ParseHealthQueries(raw string) ([]HealthQuery, error) {
+	raw = strings.TrimSpace(raw)
+	var items []json.RawMessage
+	switch {
+	case strings.HasPrefix(raw, "["):
+		if err := json.Unmarshal([]byte(raw), &items); err != nil {
+			return nil, fmt.Errorf("queries: %v", err)
+		}
+	case strings.HasPrefix(raw, "{"):
+		items = []json.RawMessage{json.RawMessage(raw)}
+	default:
+		return nil, fmt.Errorf("queries: want a JSON list of PromQL strings or {name, query, max} objects")
+	}
+	if len(items) == 0 {
+		return nil, fmt.Errorf("queries: no queries")
+	}
+	out := make([]HealthQuery, len(items))
+	for i, it := range items {
+		var q HealthQuery
+		if s := bytes.TrimSpace(it); len(s) > 0 && s[0] == '"' {
+			if err := json.Unmarshal(s, &q.Query); err != nil {
+				return nil, fmt.Errorf("queries[%d]: %v", i, err)
+			}
+		} else if len(s) == 0 || s[0] != '{' {
+			return nil, fmt.Errorf("queries[%d]: want a PromQL string or {name, query, max}", i)
+		} else if err := json.Unmarshal(s, &q); err != nil {
+			return nil, fmt.Errorf("queries[%d]: %v", i, err)
+		}
+		if q.Query = strings.TrimSpace(q.Query); q.Query == "" {
+			return nil, fmt.Errorf("queries[%d]: query is empty", i)
+		}
+		if q.Name == "" {
+			q.Name = q.Query
+			if r := []rune(q.Name); len(r) > 60 {
+				q.Name = string(r[:59]) + "…"
+			}
+		}
+		out[i] = q
+	}
+	return out, nil
 }
 
 type LinearLink struct {

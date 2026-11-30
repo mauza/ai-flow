@@ -920,7 +920,8 @@ func (e *Engine) queryMetrics(ctx context.Context, r *store.Run, res *resolve.Re
 	}
 	var queries []config.HealthQuery
 	if raw := strings.TrimSpace(with["queries"]); raw != "" {
-		if err := json.Unmarshal([]byte(raw), &queries); err != nil {
+		var err error
+		if queries, err = config.ParseHealthQueries(raw); err != nil {
 			return nil, rejectf("query_metrics with.queries: %v", err)
 		}
 	} else {

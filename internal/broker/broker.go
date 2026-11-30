@@ -63,6 +63,13 @@ type Broker struct {
 	grace   map[string]int // run/seq → calls left after the run's own budget ran out
 
 	onLimit func(upstream string, retryAfter time.Duration)
+	onQuota func(upstream string, resetIn time.Duration)
+}
+
+// SetQuotaHook registers a callback fired when an upstream reports its
+// subscription quota is used up (resetIn is zero when it gave no reset time).
+func (b *Broker) SetQuotaHook(fn func(upstream string, resetIn time.Duration)) {
+	b.onQuota = fn
 }
 
 // SetLimitHook registers a callback fired when an upstream returns 429 or
@@ -83,6 +90,7 @@ func (b *Broker) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/result", b.withDeliveryGrant(b.result))
 	mux.HandleFunc("POST /v1/progress", b.withGrant(b.progress))
 	mux.HandleFunc("POST /v1/usage", b.withDeliveryGrant(b.usage))
+	mux.HandleFunc("POST /v1/limit", b.withDeliveryGrant(b.limit))
 	mux.HandleFunc("POST /v1/transcript", b.withDeliveryGrant(b.transcript))
 	mux.HandleFunc("POST /v1/mcp/call", b.withGrant(b.mcpCall))
 	mux.HandleFunc("GET /llm/v1/models", b.withGrant(b.llmModels))
@@ -519,6 +527,39 @@ func (b *Broker) usage(w http.ResponseWriter, r *http.Request, c *grant.Claims) 
 		resp.Message = msg
 	}
 	writeJSON(w, 200, resp)
+}
+
+// limit records a quota or rate limit that a direct-upstream harness (such as
+// antigravity) hit, since its calls do not pass through /llm/v1.
+func (b *Broker) limit(w http.ResponseWriter, r *http.Request, c *grant.Claims) {
+	var lr protocol.LimitReport
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&lr); err != nil {
+		httpErr(w, 400, err.Error())
+		return
+	}
+	if lr.Kind != flow.LimitQuotaExhausted && lr.Kind != flow.LimitRateLimited {
+		httpErr(w, 400, "kind must be quota_exhausted or rate_limited")
+		return
+	}
+	if !c.AllowsModel(lr.Model) {
+		httpErr(w, 403, fmt.Sprintf("model %q is not granted to this node", lr.Model))
+		return
+	}
+	if m := b.cfg.Current().Catalog.Models[lr.Model]; m != nil {
+		b.reportLimit(m.Upstream, lr.Kind, time.Duration(lr.ResetAfterSeconds)*time.Second)
+	}
+	w.WriteHeader(204)
+}
+
+// reportLimit tells the limit hooks an upstream is rate limited or out of quota.
+func (b *Broker) reportLimit(upstream, kind string, resetIn time.Duration) {
+	if kind == flow.LimitQuotaExhausted {
+		if b.onQuota != nil {
+			b.onQuota(upstream, resetIn)
+		}
+	} else if b.onLimit != nil {
+		b.onLimit(upstream, 0)
+	}
 }
 
 func (b *Broker) mcpCall(w http.ResponseWriter, r *http.Request, c *grant.Claims) {
