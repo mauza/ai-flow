@@ -175,7 +175,8 @@ func (e *Engine) ContextMarkdown(ctx context.Context, r *store.Run, res *resolve
 		pm := e.ProjectMap(ctx, r.Project)
 		writeProjectMap(&sb, pm)
 		writeLedgerContext(&sb, e.Ledger(ctx, r.Project))
-		sb.WriteString(ChangelogContext(e.Changelog(ctx, r.Project)))
+		entries, _ := e.Changelog(ctx, r.Project) // context only: what decodes is enough
+		sb.WriteString(ChangelogContext(entries))
 		if _, ok := n.Outputs["project_map"]; ok {
 			sb.WriteString("## Updating the project map\n\nReturn outputs.project_map: the whole updated map as markdown (at most ~15KB), for every later step and run to start from: " +
 				"architecture and data flow, each module and what it owns, entry points, how to run, test and build (exact commands), conventions, " +

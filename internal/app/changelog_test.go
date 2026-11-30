@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -102,7 +104,7 @@ func TestChangelogOneEntryPerPeriodAndCatchUp(t *testing.T) {
 
 	a.writeChangelogs(ctx, mon.Add(2*time.Hour))
 	a.writeChangelogs(ctx, mon.Add(30*time.Hour)) // same period: nothing new
-	got := a.Engine.Changelog(ctx, "sandbox")
+	got := mustChangelog(t, a)
 	if len(got) != 1 || got[0].End != mon.UnixMilli() || got[0].Heading != "2026-11-16 to 2026-11-22" {
 		t.Fatalf("first: %+v", got)
 	}
@@ -110,7 +112,7 @@ func TestChangelogOneEntryPerPeriodAndCatchUp(t *testing.T) {
 	// Down for three weeks: one entry covers the gap.
 	a.writeChangelogs(ctx, mon.Add(24*24*time.Hour))
 	a.writeChangelogs(ctx, mon.Add(25*24*time.Hour))
-	got = a.Engine.Changelog(ctx, "sandbox")
+	got = mustChangelog(t, a)
 	if len(got) != 2 || got[0].Start != mon.UnixMilli() || got[0].Heading != "2026-11-23 to 2026-12-13" {
 		t.Fatalf("catch-up: %+v", got)
 	}
@@ -151,7 +153,7 @@ func TestChangelogCommitWritesOnlyTheFile(t *testing.T) {
 	if st, _ := a.Workspaces.Status("sandbox"); st == nil || len(st.Changes) != 1 || st.Changes[0].Path != "product/notes.md" {
 		t.Fatalf("pending edit lost: %+v", st)
 	}
-	if e := a.Engine.Changelog(ctx, "sandbox"); len(e) != 1 || !e[0].Committed || e[0].CommitSHA == "" {
+	if e, _ := a.Engine.Changelog(ctx, "sandbox"); len(e) != 1 || !e[0].Committed || e[0].CommitSHA == "" {
 		t.Fatalf("entry not marked committed: %+v", e)
 	}
 
@@ -171,11 +173,150 @@ func TestChangelogReachesTheHoningPrompt(t *testing.T) {
 	if err := a.Store.SetKV(ctx, engine.ChangelogKey("sandbox", 1), string(b)); err != nil {
 		t.Fatal(err)
 	}
-	got := engine.ChangelogContext(a.Engine.Changelog(ctx, "sandbox"))
+	got := engine.ChangelogContext(mustChangelog(t, a))
 	if !strings.Contains(got, "2026-11-16 to 2026-11-22") || len(got) > 2200 {
 		t.Fatalf("%d bytes: %.120s", len(got), got)
 	}
 	if prompt := a.honeMapsContext(ctx, "sandbox", t.TempDir(), workspace.Source{}, false, nil, nil); !strings.Contains(prompt, "## Latest project changelog entry (2026-11-16 to 2026-11-22)") {
 		t.Fatalf("honing context lacks the changelog:\n%s", prompt)
+	}
+}
+
+// changelogRepoApp is a reportApp whose project repo is a fake GitHub holding
+// a hand-written product/CHANGELOG.md.
+func changelogRepoApp(t *testing.T) (*App, *githubtest.Repo) {
+	t.Helper()
+	a, _ := reportApp(t, narrative)
+	repo := githubtest.New("acme", "demo", map[string]string{"product/README.md": "# Demo\n## Mission\nHelp.\n", "product/CHANGELOG.md": "hand written\n"})
+	srv := httptest.NewServer(repo)
+	t.Cleanup(srv.Close)
+	a.GitHub = github.New(srv.URL, "t")
+	a.Workspaces = workspace.New(t.TempDir(), a.GitHub, store.Now)
+	a.Cfg.Current().Catalog.Grants["repo/ai-flow-sandbox"].URL = "https://github.com/acme/demo.git"
+	a.Cfg.Current().Projects["sandbox"].Spec.Base = "main"
+	a.Cfg.Current().Projects["sandbox"].Spec.Changelog = &config.ProjectChangelog{}
+	return a, repo
+}
+
+func TestChangelogFailedPushIsRetriedNotMarkedCommitted(t *testing.T) {
+	a, repo := changelogRepoApp(t)
+	ctx := context.Background()
+	mon := time.Date(2026, 11, 23, 0, 0, 0, 0, time.UTC)
+
+	repo.FailPushes(1)
+	a.writeChangelogs(ctx, mon.Add(time.Hour))
+	if e := mustChangelog(t, a); len(e) != 1 || e[0].Committed {
+		t.Fatalf("a failed push was recorded as committed: %+v", e)
+	}
+	if repo.Files()["product/CHANGELOG.md"] != "hand written\n" {
+		t.Fatal("remote changed despite the 503")
+	}
+
+	a.writeChangelogs(ctx, mon.Add(2*time.Hour)) // the next tick, GitHub healthy
+	if f := repo.Files()["product/CHANGELOG.md"]; !strings.Contains(f, "## 2026-11-16 to 2026-11-22") {
+		t.Fatalf("retry did not push: %q", f)
+	}
+	if e := mustChangelog(t, a); !e[0].Committed || e[0].CommitSHA == "" {
+		t.Fatalf("entry not committed after a good retry: %+v", e)
+	}
+}
+
+func TestChangelogDoesNotOverwriteHistoryItCannotRead(t *testing.T) {
+	a, repo := changelogRepoApp(t)
+	ctx := context.Background()
+	if err := a.Store.SetKV(ctx, engine.ChangelogKey("sandbox", 5), "{not json"); err != nil {
+		t.Fatal(err)
+	}
+	a.writeChangelogs(ctx, time.Date(2026, 11, 23, 1, 0, 0, 0, time.UTC))
+	if repo.Files()["product/CHANGELOG.md"] != "hand written\n" {
+		t.Fatalf("the file was regenerated from partial history: %q", repo.Files()["product/CHANGELOG.md"])
+	}
+	if raw, _ := a.Store.ListKV(ctx, "changelog/sandbox/"); len(raw) != 1 {
+		t.Fatalf("an entry was written on top of unreadable history: %v", raw)
+	}
+	if _, err := a.Engine.Changelog(ctx, "sandbox"); err == nil {
+		t.Fatal("Changelog hid a malformed entry")
+	}
+}
+
+func TestChangelogSeesRunsBeyondTheNewestThousand(t *testing.T) {
+	a, _ := reportApp(t, narrative)
+	ctx := context.Background()
+	old := releaseRun(t, a, "old", store.RunFailed, "ci:failed")
+	mark(t, a, old, map[string]any{"error": "old failure", "created_at": 1, "finished_at": 1000})
+	for i := 0; i < 1100; i++ { // newer, unfinished runs push it past a newest-1000 listing
+		if err := a.Store.CreateRun(ctx, &store.Run{ID: fmt.Sprintf("n-%d", i), FlowName: "f", FlowVersion: 1, Project: "sandbox", Status: store.RunQueued, Branch: "b", Base: "main"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d, err := a.collectChangelog(ctx, "sandbox", 500, 2000)
+	if err != nil || len(d.failed) != 1 || !strings.Contains(d.failed[0], "old") {
+		t.Fatalf("%v %+v", err, d)
+	}
+}
+
+func TestChangelogNeverBlocksTheScheduleLoop(t *testing.T) {
+	release := make(chan struct{})
+	var calls atomic.Int32
+	a := setupImprovementApp(t, func(string) string { calls.Add(1); <-release; return narrative })
+	a.Cfg.Current().Projects["sandbox"].Spec.Deploy = releaseDeploy()
+	a.Cfg.Current().Projects["sandbox"].Spec.Changelog = &config.ProjectChangelog{}
+	r := releaseRun(t, a, "red", store.RunFailed, "ci:failed")
+	mark(t, a, r, map[string]any{"error": "boom", "finished_at": time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC).UnixMilli()})
+	mon := time.Date(2026, 11, 23, 1, 0, 0, 0, time.UTC)
+
+	done := make(chan struct{})
+	go func() {
+		a.kickChangelogs(context.Background(), mon)
+		a.kickChangelogs(context.Background(), mon)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("kickChangelogs blocked on the model")
+	}
+	time.Sleep(200 * time.Millisecond)
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("%d narrative calls while one worker was running", n)
+	}
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for len(mustChangelog(t, a)) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("worker never wrote the entry")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func releaseDeploy() *config.Deploy {
+	return &config.Deploy{Branch: "main", Versions: []config.VersionProbe{{URL: "http://x"}}, Rollback: &config.RollbackSpec{Workflow: "rollback.yml"}}
+}
+
+func mustChangelog(t *testing.T, a *App) []engine.ChangelogEntry {
+	t.Helper()
+	e, err := a.Engine.Changelog(context.Background(), "sandbox")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func TestChangelogNarrativeHasItsOwnDeadline(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	a := setupImprovementApp(t, func(string) string { <-release; return narrative })
+	a.Cfg.Current().Projects["sandbox"].Spec.Deploy = releaseDeploy()
+	old := changelogNarrativeTimeout
+	changelogNarrativeTimeout = 100 * time.Millisecond
+	defer func() { changelogNarrativeTimeout = old }()
+	r := releaseRun(t, a, "red", store.RunFailed, "ci:failed")
+	mark(t, a, r, map[string]any{"error": "boom"})
+
+	start := time.Now()
+	e, err := a.buildChangelogEntry(context.Background(), "sandbox", config.ProjectChangelog{}, 0, time.Now().Add(time.Hour).UnixMilli())
+	if err != nil || time.Since(start) > 5*time.Second || !strings.HasPrefix(e.Markdown, "### Failed runs") {
+		t.Fatalf("%v after %v: %s", err, time.Since(start), e.Markdown)
 	}
 }

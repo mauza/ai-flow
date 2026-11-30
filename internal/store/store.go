@@ -421,6 +421,9 @@ type RunFilter struct {
 	TaskID   string
 	Project  string
 	Limit    int
+	Offset   int
+	// FinishedTo, when set, keeps runs that finished in [FinishedFrom, FinishedTo) (ms).
+	FinishedFrom, FinishedTo int64
 }
 
 func (s *Store) ListRuns(ctx context.Context, f RunFilter) ([]*Run, error) {
@@ -444,6 +447,10 @@ func (s *Store) ListRuns(ctx context.Context, f RunFilter) ([]*Run, error) {
 		where = append(where, "project = ?")
 		args = append(args, f.Project)
 	}
+	if f.FinishedTo > 0 {
+		where = append(where, "finished_at > 0 AND finished_at >= ? AND finished_at < ?")
+		args = append(args, f.FinishedFrom, f.FinishedTo)
+	}
 	q := `SELECT ` + runCols + ` FROM runs`
 	if len(where) > 0 {
 		q += " WHERE " + strings.Join(where, " AND ")
@@ -451,7 +458,7 @@ func (s *Store) ListRuns(ctx context.Context, f RunFilter) ([]*Run, error) {
 	if f.Limit == 0 {
 		f.Limit = 200
 	}
-	q += fmt.Sprintf(" ORDER BY created_at DESC, rowid DESC LIMIT %d", f.Limit)
+	q += fmt.Sprintf(" ORDER BY created_at DESC, rowid DESC LIMIT %d OFFSET %d", f.Limit, f.Offset)
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err

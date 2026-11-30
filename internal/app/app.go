@@ -61,6 +61,8 @@ type App struct {
 	gradeOnce  sync.Once
 	improverMu sync.Mutex // serialize improver passes
 	schedMu    sync.Mutex // serialize schedule triggers and queued-run starts
+	// changelogMu is held by the one running changelog worker.
+	changelogMu sync.Mutex
 }
 
 func (a *App) AddNotifier(n Notifier) { a.notifiers = append(a.notifiers, n) }

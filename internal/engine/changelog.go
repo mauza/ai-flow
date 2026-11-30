@@ -30,18 +30,24 @@ func ChangelogKey(project string, end int64) string {
 	return fmt.Sprintf("%s%013d", changelogPrefix(project), end)
 }
 
-// Changelog returns a project's changelog entries, newest first.
-func (e *Engine) Changelog(ctx context.Context, project string) []ChangelogEntry {
+// Changelog returns a project's changelog entries, newest first. A read or
+// decode failure is returned with the entries that did decode: callers that
+// rewrite history (the publisher) must stop on the error, callers that only
+// show context may carry on.
+func (e *Engine) Changelog(ctx context.Context, project string) ([]ChangelogEntry, error) {
 	raw, err := e.store.ListKV(ctx, changelogPrefix(project))
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("reading changelog: %w", err)
 	}
 	var out []ChangelogEntry
-	for _, v := range raw {
+	var bad []string
+	for k, v := range raw {
 		var c ChangelogEntry
-		if json.Unmarshal([]byte(v), &c) == nil {
-			out = append(out, c)
+		if err := json.Unmarshal([]byte(v), &c); err != nil {
+			bad = append(bad, k)
+			continue
 		}
+		out = append(out, c)
 	}
 	slices.SortFunc(out, func(x, y ChangelogEntry) int {
 		switch {
@@ -52,7 +58,11 @@ func (e *Engine) Changelog(ctx context.Context, project string) []ChangelogEntry
 		}
 		return 0
 	})
-	return out
+	if len(bad) > 0 {
+		slices.Sort(bad)
+		return out, fmt.Errorf("changelog entries unreadable: %s", strings.Join(bad, ", "))
+	}
+	return out, nil
 }
 
 // ChangelogContext is the newest entry as a prompt section, within ~2 KB, so a

@@ -19,13 +19,17 @@ import (
 	"github.com/mauza/ai-flow/internal/llm"
 	"github.com/mauza/ai-flow/internal/store"
 	"github.com/mauza/ai-flow/internal/storymap"
+	"github.com/mauza/ai-flow/internal/workspace"
 )
 
 // changelogFile is engine-owned, like the story maps: it is rewritten whole
 // from the stored entries, so hand edits are lost.
 const changelogFile = "product/CHANGELOG.md"
 
-const changelogMaxCommitTries = 5
+const (
+	changelogMaxCommitTries = 5
+	changelogPage           = 200
+)
 
 const changelogHeader = `# Changelog
 
@@ -63,7 +67,11 @@ func (a *App) writeChangelogs(ctx context.Context, now time.Time) {
 		}
 		every := c.EffectiveEvery()
 		end := changelogEnd(every, now)
-		entries := a.Engine.Changelog(ctx, name)
+		entries, err := a.Engine.Changelog(ctx, name)
+		if err != nil {
+			slog.Warn("changelog: not writing on unreadable history", "project", name, "err", err)
+			continue
+		}
 		start := end - every.Milliseconds()
 		if len(entries) > 0 {
 			if entries[0].End < end {
@@ -73,17 +81,45 @@ func (a *App) writeChangelogs(ctx context.Context, now time.Time) {
 				continue
 			}
 		}
-		e, err := a.buildChangelogEntry(ctx, name, *c, start, end)
-		if err != nil {
-			slog.Warn("changelog", "project", name, "err", err)
-			continue
-		}
-		if err := a.saveChangelogEntry(ctx, name, e); err != nil {
-			slog.Warn("changelog", "project", name, "err", err)
-			continue
-		}
-		a.retryChangelogCommit(ctx, name, e)
+		a.writeChangelog(ctx, name, *c, start, end)
 	}
+}
+
+// writeChangelog is one project's due entry, within its own deadline.
+func (a *App) writeChangelog(ctx context.Context, name string, c config.ProjectChangelog, start, end int64) {
+	ctx, cancel := context.WithTimeout(ctx, changelogProjectTimeout)
+	defer cancel()
+	e, err := a.buildChangelogEntry(ctx, name, c, start, end)
+	if err != nil {
+		slog.Warn("changelog", "project", name, "err", err)
+		return
+	}
+	if err := a.saveChangelogEntry(ctx, name, e); err != nil {
+		slog.Warn("changelog", "project", name, "err", err)
+		return
+	}
+	a.retryChangelogCommit(ctx, name, e)
+}
+
+// The narrative is optional, so it gets a short deadline (this also bounds the
+// LLM client's own retries) and a whole project's entry a longer one.
+var (
+	changelogNarrativeTimeout = 2 * time.Minute
+	changelogProjectTimeout   = 10 * time.Minute
+)
+
+// kickChangelogs starts the changelog worker unless one is still running, and
+// returns at once: model and GitHub calls must never hold up the schedule loop.
+// One worker at a time, and it writes a period's entry only once, so a tick
+// that finds it busy has nothing to do.
+func (a *App) kickChangelogs(ctx context.Context, now time.Time) {
+	if !a.changelogMu.TryLock() {
+		return
+	}
+	go func() {
+		defer a.changelogMu.Unlock()
+		a.writeChangelogs(ctx, now)
+	}()
 }
 
 func (a *App) saveChangelogEntry(ctx context.Context, project string, e *engine.ChangelogEntry) error {
@@ -137,12 +173,22 @@ func (a *App) commitChangelog(ctx context.Context, project, message string) (str
 	if _, err := a.Workspaces.Pull(ctx, project, src); err != nil {
 		slog.Warn("changelog: committing on the last pulled workspace", "project", project, "err", err)
 	}
-	want := renderChangelogFile(a.Engine.Changelog(ctx, project))
-	if cur, err := a.Workspaces.Read(project, changelogFile); err == nil && string(cur) == want {
-		return "", nil
+	all, err := a.Engine.Changelog(ctx, project)
+	if err != nil {
+		return "", err // never regenerate the file from partial history
 	}
+	want := renderChangelogFile(all)
 	if err := a.ApplyChanges(project, []FileChange{{Path: changelogFile, Content: &want}}); err != nil {
 		return "", err
+	}
+	// Dirty means the file differs from the committed base. Comparing with the
+	// working copy instead would take a failed earlier push for success.
+	st, err := a.Workspaces.Status(project)
+	if err != nil {
+		return "", err
+	}
+	if !slices.ContainsFunc(st.Changes, func(c workspace.Change) bool { return c.Path == changelogFile }) {
+		return "", nil
 	}
 	env := a.Cfg.Current().Env
 	author := map[string]string{"name": env.Git.AuthorName, "email": env.Git.AuthorEmail}
@@ -201,17 +247,21 @@ func failureCause(msg string) string {
 // collectChangelog gathers what finished in [start, end) from the runs, the
 // improvement ledger and the schedules.
 func (a *App) collectChangelog(ctx context.Context, project string, start, end int64) (*changelogData, error) {
-	runs, err := a.Store.ListRuns(ctx, store.RunFilter{Project: project, Limit: 1000})
-	if err != nil {
-		return nil, err
+	var runs []*store.Run
+	for page := 0; ; page++ {
+		got, err := a.Store.ListRuns(ctx, store.RunFilter{Project: project, FinishedFrom: start, FinishedTo: end, Limit: changelogPage, Offset: page * changelogPage})
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, got...)
+		if len(got) < changelogPage {
+			break
+		}
 	}
 	cards := a.runCards(ctx, project)
 	d := &changelogData{}
 	causes := map[string][]string{}
 	for _, run := range slices.Backward(runs) { // oldest first
-		if run.FinishedAt < start || run.FinishedAt >= end {
-			continue
-		}
 		result, err := a.runResult(ctx, run)
 		if err != nil {
 			return nil, err
@@ -326,6 +376,8 @@ func (a *App) changelogNarrative(ctx context.Context, project string, c config.P
 			readme = clip(string(b), 8000)
 		}
 	}
+	ctx, cancel := context.WithTimeout(ctx, changelogNarrativeTimeout)
+	defer cancel()
 	reply, _, err := a.LLM.Chat(ctx, model, []llm.Message{
 		{Role: "system", Content: changelogSystem},
 		{Role: "user", Content: fmt.Sprintf("<readme>\n%s\n</readme>\n\n<record>\n%s\n</record>", readme, facts)},

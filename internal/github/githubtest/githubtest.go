@@ -26,12 +26,20 @@ func blobSHA(b []byte) string {
 type Repo struct {
 	Owner, Name, Description string
 
-	mu      sync.Mutex
-	commits map[string]map[string]string // commit sha → path → content
-	trees   map[string]map[string]string // tree sha → files
-	head    string
-	n       int
-	authors []map[string]any
+	mu       sync.Mutex
+	commits  map[string]map[string]string // commit sha → path → content
+	trees    map[string]map[string]string // tree sha → files
+	head     string
+	n        int
+	authors  []map[string]any
+	failPush int
+}
+
+// FailPushes makes the next n commit creations answer 503.
+func (r *Repo) FailPushes(n int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failPush = n
 }
 
 func New(owner, name string, files map[string]string) *Repo {
@@ -157,6 +165,9 @@ func (r *Repo) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		sha := fmt.Sprintf("t%039d", r.n)
 		r.trees[sha] = files
 		json.NewEncoder(w).Encode(map[string]any{"sha": sha})
+	case req.Method == "POST" && p == "/git/commits" && r.failPush > 0:
+		r.failPush--
+		http.Error(w, "unavailable", 503)
 	case req.Method == "POST" && p == "/git/commits":
 		var in struct {
 			Tree    string         `json:"tree"`
