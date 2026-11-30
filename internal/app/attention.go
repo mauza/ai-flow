@@ -267,7 +267,7 @@ func (a *App) Attention(ctx context.Context, project string) (*AttentionReport, 
 						})
 					}
 					if ut.Status != "done" {
-						if w := latestByTask[ut.ID]; w != nil && w.Run != nil && w.Run.Status == store.RunSucceeded {
+						if w := latestByTask[ut.ID]; w != nil && w.shipped() {
 							rep.ShippedUnmarked = append(rep.ShippedUnmarked, AttentionShipped{
 								Project: proj, MapID: l.ID, MapTitle: l.Map.Title,
 								UserTaskID: ut.ID, Title: ut.Title, Release: ut.Release,

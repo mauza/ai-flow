@@ -46,7 +46,7 @@ var Actions = map[string]ActionSpec{
 		Outcomes: []string{"deployed"}, Optional: []string{OutcomeUnreachable}, With: []string{"expect"},
 		Outputs: map[string]any{"version": "string", "failed": []any{"string"}, "log_tail": "string"},
 		Waits:   true, Timeout: 20 * time.Minute,
-		Doc: "waits until every version endpoint of the project's deploy target reports the expected commit (default: the run's latest merge). Outcomes: deployed, timeout (the endpoints answered but never with that commit, or answered unhealthy; also at once when CI on that commit fails: outputs.failed, outputs.log_tail), and optionally unreachable (no endpoint gave any HTTP answer for the whole wait, outputs.log_tail has the last errors): the probes cannot tell an outside outage from a release that stops every instance starting, so never roll back or revert on it alone; keep probing, then report what was observed and that release health is unconfirmed.",
+		Doc: "waits until every version endpoint of the project's deploy target reports the expected commit (previous_release verifies each endpoint against its own pre-merge observation; default: the run's latest merge). Outcomes: deployed, timeout (the endpoints answered but never with that commit, or answered unhealthy; also at once when CI on that commit fails: outputs.failed, outputs.log_tail), and optionally unreachable (no endpoint gave any HTTP answer for the whole wait, outputs.log_tail has the last errors): the probes cannot tell an outside outage from a release that stops every instance starting, so never roll back or revert on it alone; keep probing, then report what was observed and that release health is unconfirmed.",
 	},
 	"run_workflow": {
 		Outcomes: []string{"succeeded", "failed"}, With: []string{"workflow", "note"},
@@ -58,7 +58,7 @@ var Actions = map[string]ActionSpec{
 		Outcomes: []string{"rolled_back", "failed"}, With: []string{"sha"},
 		Outputs: map[string]any{"url": "string", "previous": "string"},
 		Waits:   true, Timeout: 10 * time.Minute,
-		Doc: "fast rollback without a rebuild: dispatches the project's deploy.rollback workflow for the release (default: the run's latest merge) and waits for it. Follow with wait_for_deploy expecting ${{ run.previous_sha }}. Outcomes: rolled_back, failed, timeout.",
+		Doc: "fast rollback without a rebuild: dispatches the project's deploy.rollback workflow for the release (default: the run's latest merge) and waits for it. Follow with wait_for_deploy expecting previous_release. Outcomes: rolled_back, failed, timeout.",
 	},
 	"check_health": {
 		Outcomes: []string{"healthy", "degraded"}, With: []string{"duration", "sustain"},

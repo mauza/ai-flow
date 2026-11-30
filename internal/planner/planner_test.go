@@ -106,7 +106,7 @@ func TestConvergeLastCandidateDiagnostics(t *testing.T) {
 				t.Fatalf("candidate mismatch: %q != %q", res.YAML, body)
 			}
 			if body != "" {
-				want := p.validate(body, req)
+				want := p.validate(body, nil)
 				if !reflect.DeepEqual(res.Issues, want) {
 					t.Fatalf("stale issues: got %+v, want %+v", res.Issues, want)
 				}

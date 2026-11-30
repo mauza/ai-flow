@@ -16,7 +16,6 @@ import (
 // upstream: reported to the control plane, then the step's on_limit policy
 // applies. It reports whether to run the harness again; otherwise it either
 // stops the shim (outcome or fail) or does nothing because err is no limit.
-// There is no second model to fall back to, so fallback fails the step.
 func (r *Runner) directLimit(ctx context.Context, shim *Shim, err error, tries map[string]int, waited *time.Duration) bool {
 	if err == nil {
 		return false
@@ -61,6 +60,12 @@ func (r *Runner) directLimit(ctx context.Context, shim *Shim, err error, tries m
 			if *waited+d <= maxWait {
 				*waited += d
 				return shim.sleep(ctx, d) == nil
+			}
+			action = orFail(ol.Then)
+		case flow.ActFallback:
+			if shim.advanceModel() {
+				clear(tries)
+				return true
 			}
 			action = orFail(ol.Then)
 		case flow.ActOutcome:

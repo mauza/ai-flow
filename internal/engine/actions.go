@@ -187,7 +187,7 @@ func (e *Engine) releaseInFlight(ctx context.Context, r *store.Run) (string, err
 
 // mergePR merges the run's pull request. It is idempotent: a PR that is
 // already merged (say, before a restart) reports its merge commit.
-func (e *Engine) mergePR(ctx context.Context, r *store.Run, res *resolve.Resolved, with map[string]string) (*actionResult, error) {
+func (e *Engine) mergePR(ctx context.Context, r *store.Run, res *resolve.Resolved, v *store.Visit, with map[string]string) (*actionResult, error) {
 	repo, err := e.repoOf(res)
 	if err != nil {
 		return nil, err
@@ -212,6 +212,16 @@ func (e *Engine) mergePR(ctx context.Context, r *store.Run, res *resolve.Resolve
 	if err != nil {
 		return nil, err
 	}
+	var baseline struct {
+		Head     string            `json:"head"`
+		Versions []observedVersion `json:"previous_versions,omitempty"`
+	}
+	// A retry may find the merge already completed after a lost GitHub reply.
+	if len(v.Outputs) > 0 {
+		if err := json.Unmarshal(v.Outputs, &baseline); err != nil {
+			return nil, err
+		}
+	}
 	merged := func(sha string) *actionResult {
 		out := map[string]any{"sha": sha, "number": number, "url": r.PRURL, "repository": repo.Canonical(), "base": pr.Base.Ref}
 		if pr.Base.Ref == "" {
@@ -223,8 +233,10 @@ func (e *Engine) mergePR(ctx context.Context, r *store.Run, res *resolve.Resolve
 		if original := revertOriginal(res, visits, pr.Head.SHA); original != "" {
 			out["reverts_sha"] = original
 		}
-		// The merge's first parent is what the deploy branch held (and ran)
-		// before this release: the target of a rollback.
+		if len(baseline.Versions) > 0 {
+			out["previous_versions"] = baseline.Versions
+		}
+		// The first parent is the previous source revision.
 		if prev, err := e.gh.FirstParent(ctx, repo, sha); err == nil {
 			out["previous_sha"] = prev
 		} else {
@@ -267,6 +279,23 @@ func (e *Engine) mergePR(ctx context.Context, r *store.Run, res *resolve.Resolve
 		return nil, err
 	} else if other != "" {
 		return waiting("Waiting to merge #%d: %s", number, other), nil
+	}
+	if d, err := e.deployOf(r, res); err == nil && d.Branch == r.Base && d.Rollback != nil && baseline.Head != pr.Head.SHA {
+		baseline.Head = pr.Head.SHA
+		baseline.Versions = nil
+		for _, probe := range d.Versions {
+			version, _, err := e.probeVersion(ctx, probe)
+			if err == nil && commitVersion.MatchString(version) {
+				baseline.Versions = append(baseline.Versions, observedVersion{probe, version})
+			}
+		}
+		data, err := json.Marshal(baseline)
+		if err != nil {
+			return nil, err
+		}
+		if err := e.store.UpdateVisit(ctx, r.ID, v.Seq, map[string]any{"outputs": string(data)}); err != nil {
+			return nil, err
+		}
 	}
 	// CI tested the branch against the base as it was. If the base moved
 	// since (often another run's release, merged while this one waited), the
@@ -538,6 +567,14 @@ func (e *Engine) waitForChecks(ctx context.Context, r *store.Run, res *resolve.R
 	return &actionResult{outcome: "passed", summary: fmt.Sprintf("All %d checks passed on %s", len(checks), short(ref)), outputs: outputs}, nil
 }
 
+// Version endpoints identify a release by its abbreviated or full Git object ID.
+var commitVersion = regexp.MustCompile(`^[a-f0-9]{7,64}$`)
+
+type observedVersion struct {
+	config.VersionProbe
+	Version string `json:"version"`
+}
+
 // waitForDeploy waits until every version endpoint reports the expected commit.
 func (e *Engine) waitForDeploy(ctx context.Context, r *store.Run, res *resolve.Resolved, v *store.Visit, with map[string]string) (*actionResult, error) {
 	d, err := e.deployOf(r, res)
@@ -551,6 +588,23 @@ func (e *Engine) waitForDeploy(ctx context.Context, r *store.Run, res *resolve.R
 	if expect == "" {
 		if expect, err = e.lastMerge(ctx, r, res); err != nil {
 			return nil, err
+		}
+	}
+	var baseline map[config.VersionProbe]string
+	if expect == "previous_release" {
+		versions, err := e.rollbackVersions(ctx, r, res)
+		if err != nil {
+			return nil, err
+		}
+		baseline = make(map[config.VersionProbe]string)
+		for _, observation := range versions {
+			baseline[observation.VersionProbe] = observation.Version
+		}
+		for _, probe := range d.Versions {
+			if baseline[probe] == "" {
+				message := fmt.Sprintf("Cannot confirm rollback: no pre-merge version recorded for %s", probe.URL)
+				return &actionResult{outcome: "timeout", summary: message, outputs: map[string]any{"log_tail": message}}, nil
+			}
 		}
 	}
 	var pending, errs []string
@@ -569,23 +623,41 @@ func (e *Engine) waitForDeploy(ctx context.Context, r *store.Run, res *resolve.R
 			continue
 		}
 		version = got
-		if !sameCommit(got, expect) {
-			pending = append(pending, fmt.Sprintf("%s reports %s", p.URL, short(got)))
+		want := expect
+		if baseline != nil {
+			want = baseline[p]
+		}
+		if !sameCommit(got, want) {
+			pending = append(pending, fmt.Sprintf("%s reports %s, expected %s", p.URL, short(got), short(want)))
 		}
 	}
 	if len(pending) > 0 {
 		// A failed build on the merged commit never deploys: say so now, with
 		// the failure, instead of timing out. A web-games release waited 20
 		// minutes for an image whose Docker build had failed in 2.
-		if failed := e.deployPipelineFailure(ctx, res, d, expect); failed != nil {
-			return failed, nil
+		if baseline == nil {
+			if failed := e.deployPipelineFailure(ctx, res, d, expect); failed != nil {
+				return failed, nil
+			}
 		}
 		e.refreshArgo(ctx, d)
-		w := waiting("Waiting for %s to go live; %s", short(expect), strings.Join(pending, "; "))
+		target := short(expect)
+		if baseline != nil {
+			target = "the pre-merge versions"
+		}
+		w := waiting("Waiting for %s to go live; %s", target, strings.Join(pending, "; "))
 		w.outputs = map[string]any{"answered": answered, "log_tail": strings.Join(errs, "; ")}
 		return w, nil
 	}
-	return &actionResult{outcome: "deployed", summary: fmt.Sprintf("%s is live on every version endpoint", short(expect)), outputs: map[string]any{"version": version, "expected_sha": expect}}, nil
+	outputs := map[string]any{"version": version}
+	summary := fmt.Sprintf("%s is live on every version endpoint", short(expect))
+	if baseline != nil {
+		summary = "Every version endpoint reports its pre-merge release"
+		outputs["restored_baseline"] = true
+	} else {
+		outputs["expected_sha"] = expect
+	}
+	return &actionResult{outcome: "deployed", summary: summary, outputs: outputs}, nil
 }
 
 // lastMerge is the merge commit of the run's latest merge_pull_request.
@@ -842,16 +914,22 @@ func (e *Engine) rollbackDeploy(ctx context.Context, r *store.Run, res *resolve.
 			return nil, err
 		}
 	}
-	previous := e.lastPrevious(ctx, r, res)
+	previous, err := e.previousMerge(ctx, r, res, sha)
+	if err != nil {
+		return nil, err
+	}
 	run, pending, err := e.dispatchWorkflow(ctx, r, v, repo, d.Rollback.Workflow, d.Branch, map[string]string{"sha": sha}, "to roll back "+short(sha))
 	if err != nil || pending != nil {
 		return pending, err
 	}
-	outputs := map[string]any{"url": run.HTMLURL, "previous": previous, "sha": sha, "repository": repo.Canonical(), "workflow_run_id": run.ID}
+	outputs := map[string]any{"url": run.HTMLURL, "previous": previous.Parent, "sha": sha, "repository": repo.Canonical(), "workflow_run_id": run.ID}
+	if len(previous.Versions) > 0 {
+		outputs["previous_versions"] = previous.Versions
+	}
 	if run.Conclusion != "success" {
 		return &actionResult{outcome: "failed", summary: fmt.Sprintf("%s ended %s: %s", d.Rollback.Workflow, run.Conclusion, run.HTMLURL), outputs: outputs}, nil
 	}
-	return &actionResult{outcome: "rolled_back", summary: fmt.Sprintf("Rolled back %s; %s should go live again", short(sha), short(previous)), outputs: outputs}, nil
+	return &actionResult{outcome: "rolled_back", summary: fmt.Sprintf("Rollback workflow completed for %s; verify the restored versions", short(sha)), outputs: outputs}, nil
 }
 
 // runWorkflow dispatches one of the project's listed workflows on its base
@@ -958,23 +1036,55 @@ func (e *Engine) dispatchWorkflow(ctx context.Context, r *store.Run, v *store.Vi
 	return run, nil, nil
 }
 
-// lastPrevious is the previous_sha of the run's latest merge ("" if unknown).
-func (e *Engine) lastPrevious(ctx context.Context, r *store.Run, res *resolve.Resolved) string {
+type previousRelease struct {
+	SHA      string            `json:"sha"`
+	Parent   string            `json:"previous_sha"`
+	Versions []observedVersion `json:"previous_versions"`
+}
+
+func (e *Engine) previousMerge(ctx context.Context, r *store.Run, res *resolve.Resolved, sha string) (previousRelease, error) {
+	var out previousRelease
 	visits, err := e.store.Visits(ctx, r.ID)
 	if err != nil {
-		return ""
+		return out, err
 	}
 	for i := len(visits) - 1; i >= 0; i-- {
 		v := visits[i]
 		if n := res.Nodes[v.Node]; n != nil && n.Action == "merge_pull_request" && v.Outcome == "merged" {
-			var out struct {
-				Previous string `json:"previous_sha"`
+			if err := json.Unmarshal(v.Outputs, &out); err != nil {
+				return previousRelease{}, err
 			}
-			json.Unmarshal(v.Outputs, &out)
-			return out.Previous
+			if sameCommit(out.SHA, sha) {
+				return out, nil
+			}
+			out = previousRelease{}
 		}
 	}
-	return ""
+	return out, err
+}
+
+// Read the rollback action's observations, which are bound to the release it dispatched.
+func (e *Engine) rollbackVersions(ctx context.Context, r *store.Run, res *resolve.Resolved) ([]observedVersion, error) {
+	visits, err := e.store.Visits(ctx, r.ID)
+	if err != nil {
+		return nil, err
+	}
+	for i := len(visits) - 1; i >= 0; i-- {
+		v := visits[i]
+		n := res.Nodes[v.Node]
+		if n == nil {
+			continue
+		}
+		if n.Action == "merge_pull_request" && v.Outcome == "merged" {
+			break
+		}
+		if n.Action == "rollback_deploy" && v.Outcome == "rolled_back" {
+			var out previousRelease
+			err := json.Unmarshal(v.Outputs, &out)
+			return out.Versions, err
+		}
+	}
+	return nil, nil
 }
 
 // queryMetrics evaluates Prometheus/VictoriaMetrics instant queries once for

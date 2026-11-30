@@ -49,7 +49,7 @@ func (p *Planner) SetNorthStar(fn func(ctx context.Context, project string) stri
 }
 
 // SetUpstreamUnavailable attaches a check for upstreams whose quota is used up;
-// their models are left off the planner's menu until the reset.
+// their models are omitted from the menu and rejected in generated flows.
 func (p *Planner) SetUpstreamUnavailable(fn func(upstream string) (time.Time, bool)) {
 	p.unavailable = fn
 }
@@ -108,7 +108,7 @@ func (p *Planner) Revise(ctx context.Context, req Request, current string, histo
 	for _, t := range history {
 		msgs = append(msgs, llm.Message{Role: t.Role, Content: t.Content})
 	}
-	issues := p.validate(current, req)
+	issues := p.validate(current, nil)
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "## Task: %s\n\n%s\n\n", req.Title, strings.TrimSpace(req.Body))
 	fmt.Fprintf(&sb, "## Current flow\n\n```yaml\n%s\n```\n\n", strings.TrimSpace(current))
@@ -175,7 +175,7 @@ func (p *Planner) converge(ctx context.Context, msgs []llm.Message, req Request)
 			continue
 		}
 		res.YAML, res.Explanation = fixed, explanation
-		res.Issues = p.validate(fixed, req)
+		res.Issues = p.validate(fixed, p.unavailable)
 		if !resolve.HasErrors(res.Issues) {
 			res.Valid = true
 			return res, nil
@@ -196,12 +196,44 @@ func (p *Planner) converge(ctx context.Context, msgs []llm.Message, req Request)
 	return res, nil
 }
 
-func (p *Planner) validate(src string, req Request) []resolve.Issue {
+func (p *Planner) validate(src string, unavailable func(string) (time.Time, bool)) []resolve.Issue {
 	f, err := flow.Parse([]byte(src))
 	if err != nil {
 		return []resolve.Issue{{Severity: resolve.Error, Message: err.Error()}}
 	}
-	return resolve.Validate(resolve.Resolve(f, p.cfg.Current()), p.cfg.Current())
+	cfg := p.cfg.Current()
+	resolved := resolve.Resolve(f, cfg)
+	issues := resolve.Validate(resolved, cfg)
+	if unavailable == nil {
+		return issues
+	}
+	for _, id := range resolved.Order {
+		n := resolved.Nodes[id]
+		if n.Type != flow.TypeAgent && n.Type != flow.TypeLLM {
+			continue
+		}
+		for i, name := range append([]string{n.LLM.Model}, n.LLM.Fallbacks...) {
+			model := cfg.Catalog.Models[name]
+			if model == nil {
+				continue
+			}
+			until, held := unavailable(model.Upstream)
+			if !held {
+				continue
+			}
+			field := "model"
+			hint := "override it with an available project model or choose a different preset or template"
+			if i > 0 {
+				field = "llm.fallbacks"
+				hint = "replace the fallback with an available project model or choose a different preset or template"
+			}
+			issues = append(issues, resolve.Issue{
+				Severity: resolve.Error, Node: id, Field: field,
+				Message: fmt.Sprintf("resolved model %q uses upstream %q, held until %s; %s", name, model.Upstream, until.UTC().Format(time.RFC3339), hint),
+			})
+		}
+	}
+	return issues
 }
 
 // normalize parses the model's YAML, pins identity fields, and re-renders it

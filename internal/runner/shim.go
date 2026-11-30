@@ -147,9 +147,24 @@ func (s *Shim) Usage() (in, out int64, calls int) {
 
 // CurrentModel is the model the shim is currently sending.
 func (s *Shim) CurrentModel() string {
+	return s.currentModelInfo().Name
+}
+
+func (s *Shim) currentModelInfo() protocol.ModelInfo {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.models[s.current].Name
+	return s.models[s.current]
+}
+
+func (s *Shim) advanceModel() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.current+1 >= len(s.models) {
+		return false
+	}
+	s.current++
+	slog.Info("llm fallback", "to", s.models[s.current].Name)
+	return true
 }
 
 func (s *Shim) signal(st LimitStop) {
@@ -385,14 +400,7 @@ outer:
 				action = orFail(ol.Then)
 				continue
 			case flow.ActFallback:
-				s.mu.Lock()
-				ok := s.current+1 < len(s.models)
-				if ok {
-					s.current++
-					slog.Info("llm fallback", "to", s.models[s.current].Name)
-				}
-				s.mu.Unlock()
-				if ok {
+				if s.advanceModel() {
 					attempts = map[string]int{}
 					continue outer
 				}

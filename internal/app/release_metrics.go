@@ -59,6 +59,7 @@ type releaseOutput struct {
 	RevertsSHA                                    string `json:"reverts_sha"`
 	WorkflowID                                    int64  `json:"workflow_run_id"`
 	ExpectedSHA                                   string `json:"expected_sha"`
+	RestoredBaseline                              bool   `json:"restored_baseline"`
 	Polls                                         int
 }
 
@@ -227,6 +228,14 @@ func (a *App) collectReleaseEvidence(ctx context.Context, cfg *config.Config) (r
 					if target.branch == "" || target.repo == "" {
 						continue
 					}
+					if v.Outcome == "deployed" && out.RestoredBaseline {
+						// Probes may restore different versions; the last probe's
+						// version is not evidence of a single live artifact.
+						obs.kind, obs.rollback = "restored", rollback
+						e.observations = append(e.observations, obs)
+						version = ""
+						continue
+					}
 					if v.Outcome != "deployed" || out.Version == "" || (out.ExpectedSHA != "" && !sameReleaseSHA(out.ExpectedSHA, out.Version)) {
 						obs.kind, obs.sha = "unknown", original.sha
 						if out.ExpectedSHA != "" {
@@ -324,8 +333,10 @@ func (e releaseEvidence) aggregate(cfg *config.Config, now int64) map[string]Rel
 			if sameReleaseSHA(st.sha, obs.sha) {
 				st.healthy = false
 			}
-		case "live":
-			if !sameReleaseSHA(st.sha, obs.sha) {
+		case "live", "restored":
+			if obs.kind == "restored" {
+				st = state{}
+			} else if !sameReleaseSHA(st.sha, obs.sha) {
 				st = state{sha: obs.sha, ambiguous: st.at == obs.at && st.runID != obs.runID}
 			}
 			if workflows[obs.rollback] && !restored[obs.rollback] {

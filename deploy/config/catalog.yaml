@@ -799,13 +799,13 @@ presets:
   wait-for-rollback:
     category: operations
     when_to_use: Right after rollback-release rolled_back; confirms production runs the previous release again. If it is unreachable too, route to deploy-triage (infrastructure), not a revert.
-    requires: [Project deploy.versions endpoints, The release merged in this run (run.previous_sha)]
+    requires: [Project deploy.versions endpoints, Version observations captured before the merge]
     type: action
     max_visits: 1
     on_exhausted: $fail
     description: Wait until production reports the commit that was live before this release. unreachable means no endpoint answered at all; with the new release already rolled back, that the previous release is unreachable too is the evidence that points at infrastructure.
     action: wait_for_deploy
-    with: { expect: "${{ run.previous_sha }}" }
+    with: { expect: previous_release }
     outputs: { version: string, log_tail: string }
     outcomes: [deployed, timeout, unreachable]
     optional_outcomes: [unreachable]
