@@ -2,6 +2,7 @@ package engine_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -77,17 +78,23 @@ func TestNotifiesOnGateAndFailure(t *testing.T) {
 	if err := h.e.Decide(h.ctx, id, v.Seq, "reject", "t", ""); err != nil {
 		t.Fatal(err)
 	}
+	// Best-effort sends run independently and can arrive in either order.
 	got := f.titles(t, 2)
-	if strings.Join(got, " | ") != "f: approve needs a decision | f: failed" {
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"f: approve needs a decision", "f: failed"}) {
 		t.Fatalf("sent %q", got)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if m := f.sent[0]; m.Body != "Ship it?" || m.Click != "http://ai-flow:8080/runs/"+id || m.Priority != 4 {
-		t.Errorf("gate message %+v", m)
+	gate, failure := f.sent[0], f.sent[1]
+	if gate.Title == "f: failed" {
+		gate, failure = failure, gate
 	}
-	if m := f.sent[1]; !strings.Contains(m.Body, "approve → reject") {
-		t.Errorf("failure message %+v", m)
+	if gate.Body != "Ship it?" || gate.Click != "http://ai-flow:8080/runs/"+id || gate.Priority != 4 {
+		t.Errorf("gate message %+v", gate)
+	}
+	if !strings.Contains(failure.Body, "approve → reject") {
+		t.Errorf("failure message %+v", failure)
 	}
 }
 
