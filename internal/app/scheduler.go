@@ -240,20 +240,114 @@ func (a *App) ListSchedules(ctx context.Context, project string) []ScheduleView 
 // the backlog guards and the schedule's pause. A trigger the guards skip (or
 // that fails) is tried again soon instead of losing its whole interval.
 func (a *App) TriggerSchedule(ctx context.Context, project, name string, force bool) (*ScheduleState, error) {
+	return a.triggerSchedule(ctx, project, name, force, false)
+}
+
+func (a *App) triggerSchedule(ctx context.Context, project, name string, force, tick bool) (*ScheduleState, error) {
 	a.schedMu.Lock()
-	defer a.schedMu.Unlock()
-	if a.Cfg.Current().Projects[project] == nil {
+	cfg := a.Cfg.Current()
+	if cfg.Projects[project] == nil {
+		a.schedMu.Unlock()
 		return nil, fmt.Errorf("unknown project %q", project)
 	}
 	sc := a.findSchedule(project, name)
 	if sc == nil {
+		a.schedMu.Unlock()
 		return nil, fmt.Errorf("project %q has no schedule %q", project, name)
 	}
 	if !force && !a.scheduleLive(ctx, project, sc) {
+		a.schedMu.Unlock()
 		return nil, fmt.Errorf("schedule %q is paused or disabled", name)
 	}
 	prev := a.loadScheduleState(ctx, project, name)
-	st, err := a.runSchedule(ctx, project, *sc, force)
+	if sc.Task != nil && sc.Task.Evidence == "fleet" {
+		if err := ctx.Err(); err != nil {
+			a.schedMu.Unlock()
+			return nil, err
+		}
+		owned := a.fleetMu.TryLock()
+		a.schedMu.Unlock()
+		if !owned {
+			if tick {
+				return nil, nil // leave it due; there is no queue behind the worker
+			}
+			return nil, errors.New("a fleet schedule trigger is already in progress")
+		}
+		if tick {
+			go func() {
+				res, err := a.runFleetSchedule(ctx, cfg, project, *sc, prev, force, tick)
+				logScheduledTrigger(project, name, res, err)
+			}()
+			return nil, nil
+		}
+		return a.runFleetSchedule(ctx, cfg, project, *sc, prev, force, tick)
+	}
+	defer a.schedMu.Unlock()
+	st, err := a.runSchedule(ctx, project, *sc, force, nil)
+	return a.finishSchedule(ctx, project, *sc, prev, st, err)
+}
+
+// runFleetSchedule owns the worker slot until the attempt commits or is abandoned.
+// Ticks acquire the slot before starting a goroutine, so they never queue workers.
+func (a *App) runFleetSchedule(ctx context.Context, cfg *config.Config, project string, sc config.ProjectSchedule, prev ScheduleState, force, tick bool) (*ScheduleState, error) {
+	defer a.fleetMu.Unlock()
+	work, cancel := context.WithTimeout(ctx, fleetTimeout)
+	defer cancel()
+	ev, err := a.fleetEvidence(work, sc.Task.EffectiveWindow(), time.Now())
+	if err != nil {
+		err = fmt.Errorf("fleet evidence: %w", err)
+	}
+	var brief fleetBrief
+	if err == nil && work.Err() == nil {
+		brief.body = strings.TrimSpace(sc.Task.Body) + "\n\n" + ev
+		if !force {
+			// Refresh the remote guard after collecting evidence, without the mutex.
+			brief.prs, brief.prErr = a.openPRs(work, project)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	a.schedMu.Lock()
+	defer a.schedMu.Unlock()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	// The brief and remote guard were based on this config and attempt.
+	if a.Cfg.Current() != cfg || a.loadScheduleState(ctx, project, sc.Name) != prev {
+		return nil, fmt.Errorf("schedule %q changed while collecting fleet evidence", sc.Name)
+	}
+	if !force && !a.scheduleLive(ctx, project, &sc) {
+		return nil, fmt.Errorf("schedule %q is paused or disabled", sc.Name)
+	}
+	if tick {
+		every, _, _ := a.schedulePacing(ctx, project, sc)
+		if store.Now() < prev.nextDue(every) {
+			return nil, nil
+		}
+	}
+	if err == nil {
+		err = work.Err()
+	}
+	var st ScheduleState
+	if err == nil {
+		st, err = a.runSchedule(work, project, sc, force, &brief)
+	}
+	if ctx.Err() != nil && st.LastRunAt == 0 {
+		return nil, ctx.Err()
+	}
+	return a.finishSchedule(ctx, project, sc, prev, st, err)
+}
+
+type fleetBrief struct {
+	body  string
+	prs   int
+	prErr error
+}
+
+// finishSchedule records the outcome while schedMu is still held.
+func (a *App) finishSchedule(ctx context.Context, project string, sc config.ProjectSchedule, prev, st ScheduleState, err error) (*ScheduleState, error) {
 	if err != nil {
 		st = ScheduleState{LastStatus: "error", LastReason: err.Error()}
 	}
@@ -264,7 +358,7 @@ func (a *App) TriggerSchedule(ctx context.Context, project, name string, force b
 	if st.LastRunID == "" && st.LastTaskID == "" {
 		st.LastRunID, st.LastTaskID = prev.LastRunID, prev.LastTaskID
 	}
-	a.saveScheduleState(ctx, project, name, st)
+	a.saveScheduleState(ctx, project, sc.Name, st)
 	if a.Hub != nil {
 		a.Hub.Publish(hub.Event{Type: "schedule", ID: project})
 	}
@@ -273,7 +367,7 @@ func (a *App) TriggerSchedule(ctx context.Context, project, name string, force b
 
 // runSchedule does one trigger's work. LastRunAt is set when the interval was
 // used: work was queued, or there was none to queue.
-func (a *App) runSchedule(ctx context.Context, project string, sc config.ProjectSchedule, force bool) (ScheduleState, error) {
+func (a *App) runSchedule(ctx context.Context, project string, sc config.ProjectSchedule, force bool, brief *fleetBrief) (ScheduleState, error) {
 	if sc.HoneMaps != nil {
 		if !force {
 			if _, _, dec := a.schedulePacing(ctx, project, sc); dec.Hold {
@@ -287,7 +381,7 @@ func (a *App) runSchedule(ctx context.Context, project string, sc config.Project
 	}
 	slots := math.MaxInt
 	if !force {
-		reason, kind, free, err := a.scheduleBlockedReason(ctx, project, sc)
+		reason, kind, free, err := a.scheduleBlockedReason(ctx, project, sc, brief)
 		if err != nil {
 			return ScheduleState{}, err
 		}
@@ -335,12 +429,11 @@ func (a *App) runSchedule(ctx context.Context, project string, sc config.Project
 		return a.runStoryMapSchedule(ctx, project, sc, rec, slots)
 	case sc.Task != nil && strings.TrimSpace(sc.Task.Title) != "":
 		body := sc.Task.Body
-		if sc.Task.Evidence == "fleet" {
-			ev, err := a.FleetEvidence(ctx, sc.Task.EffectiveWindow())
-			if err != nil {
-				return ScheduleState{}, fmt.Errorf("fleet evidence: %w", err)
+		if brief != nil {
+			if err := ctx.Err(); err != nil {
+				return ScheduleState{}, err
 			}
-			body = strings.TrimSpace(body) + "\n\n" + ev
+			body = brief.body
 		}
 		t := &store.Task{
 			ID:         ids.New("t"),
@@ -733,7 +826,7 @@ func (a *App) openPRs(ctx context.Context, project string) (int, error) {
 // runs it may queue. Tasks that will start their own run count as active, so
 // two schedules due together cannot both take the last slot; tasks that wait
 // for a human to start them do not count at all.
-func (a *App) scheduleBlockedReason(ctx context.Context, project string, sc config.ProjectSchedule) (string, limitReason, int, error) {
+func (a *App) scheduleBlockedReason(ctx context.Context, project string, sc config.ProjectSchedule, brief *fleetBrief) (string, limitReason, int, error) {
 	_, effectiveMaxActive, dec := a.schedulePacing(ctx, project, sc)
 	if dec.Hold {
 		return "quota hold: " + dec.Reason, holdQuota, 0, nil
@@ -775,7 +868,12 @@ func (a *App) scheduleBlockedReason(ctx context.Context, project string, sc conf
 	if max := sc.EffectiveMaxOpenTasks(); open >= max {
 		return fmt.Sprintf("%d open task(s) already in project %s (max %d)", open, project, max), holdTasks, 0, nil
 	}
-	prs, err := a.openPRs(ctx, project)
+	var prs int
+	if brief == nil {
+		prs, err = a.openPRs(ctx, project)
+	} else {
+		prs, err = brief.prs, brief.prErr
+	}
 	if err != nil {
 		return "", "", 0, err
 	}
@@ -898,13 +996,17 @@ func (a *App) tickSchedules(ctx context.Context) {
 		// The schedule that has waited longest gets the free slot.
 		slices.SortStableFunc(due, func(x, y config.ProjectSchedule) int { return cmp.Compare(last[x.Name], last[y.Name]) })
 		for _, sc := range due {
-			res, err := a.TriggerSchedule(ctx, pname, sc.Name, false)
-			if err != nil {
-				slog.Warn("scheduled trigger failed", "project", pname, "schedule", sc.Name, "err", err)
-			} else if res.LastStatus == "started" {
-				slog.Info("scheduled trigger started", "project", pname, "schedule", sc.Name, "run", res.LastRunID, "task", res.LastTaskID)
-			}
+			res, err := a.triggerSchedule(ctx, pname, sc.Name, false, true)
+			logScheduledTrigger(pname, sc.Name, res, err)
 		}
+	}
+}
+
+func logScheduledTrigger(project, name string, res *ScheduleState, err error) {
+	if err != nil {
+		slog.Warn("scheduled trigger failed", "project", project, "schedule", name, "err", err)
+	} else if res != nil && res.LastStatus == "started" {
+		slog.Info("scheduled trigger started", "project", project, "schedule", name, "run", res.LastRunID, "task", res.LastTaskID)
 	}
 }
 
