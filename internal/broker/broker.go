@@ -63,14 +63,20 @@ type Broker struct {
 	graceMu sync.Mutex
 	grace   map[string]int // run/seq → calls left after the run's own budget ran out
 
-	onLimit func(upstream string, retryAfter time.Duration)
-	onQuota func(upstream string, resetIn time.Duration)
+	onLimit      func(upstream string, retryAfter time.Duration)
+	onQuota      func(upstream string, resetIn time.Duration)
+	onVisitQuota func(upstream string, visit *store.Visit, receivedAt time.Time, resetIn time.Duration)
 }
 
 // SetQuotaHook registers a callback fired when an upstream reports its
 // subscription quota is used up (resetIn is zero when it gave no reset time).
 func (b *Broker) SetQuotaHook(fn func(upstream string, resetIn time.Duration)) {
 	b.onQuota = fn
+}
+
+// SetVisitQuotaHook registers the handler for unconfirmed direct-upstream reports.
+func (b *Broker) SetVisitQuotaHook(fn func(upstream string, visit *store.Visit, receivedAt time.Time, resetIn time.Duration)) {
+	b.onVisitQuota = fn
 }
 
 // SetLimitHook registers a callback fired when an upstream returns 429 or
@@ -91,7 +97,12 @@ func (b *Broker) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/result", b.withDeliveryGrant(b.result))
 	mux.HandleFunc("POST /v1/progress", b.withGrant(b.progress))
 	mux.HandleFunc("POST /v1/usage", b.withDeliveryGrant(b.usage))
-	mux.HandleFunc("POST /v1/limit", b.withGrant(b.limit))
+	mux.HandleFunc("POST /v1/limit", func(w http.ResponseWriter, r *http.Request) {
+		receivedAt := time.Now()
+		b.withGrant(func(w http.ResponseWriter, r *http.Request, c *grant.Claims) {
+			b.limit(w, r, c, receivedAt)
+		})(w, r)
+	})
 	mux.HandleFunc("POST /v1/transcript", b.withDeliveryGrant(b.transcript))
 	mux.HandleFunc("POST /v1/mcp/call", b.withGrant(b.mcpCall))
 	mux.HandleFunc("GET /llm/v1/models", b.withGrant(b.llmModels))
@@ -539,7 +550,7 @@ func (b *Broker) usage(w http.ResponseWriter, r *http.Request, c *grant.Claims) 
 
 // limit records a quota or rate limit that a direct-upstream harness (such as
 // antigravity) hit, since its calls do not pass through /llm/v1.
-func (b *Broker) limit(w http.ResponseWriter, r *http.Request, c *grant.Claims) {
+func (b *Broker) limit(w http.ResponseWriter, r *http.Request, c *grant.Claims, receivedAt time.Time) {
 	var lr protocol.LimitReport
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&lr); err != nil {
 		httpErr(w, 400, err.Error())
@@ -565,7 +576,13 @@ func (b *Broker) limit(w http.ResponseWriter, r *http.Request, c *grant.Claims) 
 	}
 	// Clamp before the Duration conversion: seconds*1e9 overflows int64.
 	secs := min(max(lr.ResetAfterSeconds, 0), int64(quota.MaxExhaustedFor/time.Second))
-	b.reportLimit(m.Upstream, lr.Kind, time.Duration(secs)*time.Second)
+	if lr.Kind == flow.LimitQuotaExhausted {
+		if b.onVisitQuota != nil {
+			b.onVisitQuota(m.Upstream, v, receivedAt, time.Duration(secs)*time.Second)
+		}
+	} else {
+		b.reportLimit(m.Upstream, lr.Kind, 0)
+	}
 	w.WriteHeader(204)
 }
 

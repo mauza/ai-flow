@@ -18,6 +18,15 @@ func (m memKV) GetKV(_ context.Context, k string) (string, error) {
 	return "", store.ErrNotFound
 }
 func (m memKV) SetKV(_ context.Context, k, v string) error { m[k] = v; return nil }
+func (m memKV) WriteKV(_ context.Context, set map[string]string, del []string) error {
+	for k, v := range set {
+		m[k] = v
+	}
+	for _, k := range del {
+		delete(m, k)
+	}
+	return nil
+}
 func (m memKV) ListKV(_ context.Context, prefix string) (map[string]string, error) {
 	out := map[string]string{}
 	for k, v := range m {
@@ -88,13 +97,16 @@ func TestQuotaExhaustedPersists(t *testing.T) {
 	kv := memKV{}
 	tr := New(testConfig(""), fakeUsage{})
 	tr.now = func() time.Time { return now }
-	tr.SetStateStore(kv)
+	if err := tr.SetStateStore(t.Context(), kv); err != nil {
+		t.Fatal(err)
+	}
 	tr.RecordQuotaExhausted("antigravity", 10*time.Hour)
 
 	tr2 := New(testConfig(""), fakeUsage{})
 	tr2.now = func() time.Time { return now.Add(time.Hour) }
-	tr2.SetStateStore(kv)
-	tr2.loadState(context.Background())
+	if err := tr2.SetStateStore(t.Context(), kv); err != nil {
+		t.Fatal(err)
+	}
 	if u := upstreamStatus(t, tr2, "antigravity"); u.Mode != ModeHold {
 		t.Fatalf("restart lost the exhaustion: %+v", u)
 	}

@@ -157,6 +157,14 @@ attempt accounting only if this cause is `quota_exhausted`. Legacy failures
 without a recorded cause count normally, even if their visits or error text
 mention quota. The metrics still group specific limit kinds under `limit`.
 
+A direct-upstream pod's quota report holds its pinned upstream until the earlier
+of the reported reset and one hour after the control plane receives it. A
+second report from a distinct visit on that upstream can confirm the hold only
+while both reports are still live. Confirmation uses the earlier bounded reset.
+A visit cannot renew its report or corroborate another one by replaying it, even
+after a restart. Provider-owned quota signals and each run's own limit policy
+are unchanged.
+
 The scheduler persists the first observation of a quota hold or configured
 active-run, open-task or open-PR limit. Retrying an unchanged hold preserves
 its start time; an observed clearance, a different blocker, pause, disable or

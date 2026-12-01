@@ -243,7 +243,9 @@ func serverCmd(ctx context.Context, args []string) error {
 	}
 	llmc.OnLimit = qt.RecordLimitHit
 	llmc.OnQuota = qt.RecordQuotaExhausted
-	qt.SetStateStore(st)
+	if err := qt.SetStateStore(ctx, st); err != nil {
+		return fmt.Errorf("load quota state: %w", err)
+	}
 	pl := planner.New(cfg, llmc, gh)
 	pl.SetQuotaSummary(qt.PlannerSummary)
 	pl.SetUpstreamUnavailable(qt.Unavailable)
@@ -259,6 +261,7 @@ func serverCmd(ctx context.Context, args []string) error {
 	br := broker.New(cfg, st, eng, signer, obj, h, pods, mcpx.NewPool(env.MCP.Servers))
 	br.SetLimitHook(qt.RecordLimitHit)
 	br.SetQuotaHook(qt.RecordQuotaExhausted)
+	br.SetVisitQuotaHook(qt.RecordVisitQuotaReport)
 
 	ui, err := server.New(a, obj, web.FS())
 	if err != nil {

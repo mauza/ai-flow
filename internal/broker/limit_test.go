@@ -49,7 +49,7 @@ func limitBroker(t *testing.T) (*Broker, string, *limitCalls) {
 	b := New(cfg, st, nil, signer, &runtimeObjects{}, hub.New(), nil, nil)
 	token := addLimitVisit(t, b, "lim")
 	calls := &limitCalls{}
-	b.SetQuotaHook(func(up string, in time.Duration) {
+	b.SetVisitQuotaHook(func(up string, _ *store.Visit, _ time.Time, in time.Duration) {
 		calls.quotaUp, calls.quotaIn, calls.quotaHits = up, in, calls.quotaHits+1
 	})
 	b.SetLimitHook(func(up string, _ time.Duration) { calls.rateUp = up })
@@ -170,8 +170,10 @@ func TestBrokerSharedQuotaHoldCorroboration(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				b, first, _ := limitBroker(t)
 				tracker := quota.New(b.cfg, b.store)
-				tracker.SetStateStore(b.store)
-				b.SetQuotaHook(tracker.RecordQuotaExhausted)
+				if err := tracker.SetStateStore(t.Context(), b.store); err != nil {
+					t.Fatal(err)
+				}
+				b.SetVisitQuotaHook(tracker.RecordVisitQuotaReport)
 				post := func(token string) {
 					t.Helper()
 					w := runtimeRequest(b.Handler(), "POST", "/v1/limit", token, strings.NewReader(`{"kind":"quota_exhausted","reset_after_seconds":14400}`))
@@ -202,7 +204,22 @@ func TestBrokerSharedQuotaHoldCorroboration(t *testing.T) {
 				case "same_visit_repeat":
 					time.Sleep(10 * time.Minute)
 					post(first)
+					// A newly exchanged grant does not make this a distinct visit.
+					claims, err := b.signer.Verify(first, "grant")
+					if err != nil {
+						t.Fatal(err)
+					}
+					reminted, err := b.signer.Mint(*claims, time.Hour)
+					if err != nil {
+						t.Fatal(err)
+					}
+					post(reminted)
 					checkCap(start, "repeat from the same visit")
+					time.Sleep(50 * time.Minute)
+					post(reminted)
+					if until, held := tracker.Unavailable("antigravity"); held {
+						t.Errorf("replay re-armed the hold until %s", until)
+					}
 				case "independent_visit":
 					checkCap(start, "before independent corroboration")
 					time.Sleep(10 * time.Minute)
