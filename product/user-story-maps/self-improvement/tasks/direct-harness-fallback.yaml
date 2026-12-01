@@ -11,6 +11,7 @@ acceptance:
   - Regression test with a fake harness that returns the quota error.
 metrics:
   - self-r1-done
-status: todo
+status: done
 value: medium
 confidence: high
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/73
