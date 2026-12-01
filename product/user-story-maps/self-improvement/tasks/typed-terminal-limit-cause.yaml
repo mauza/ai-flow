@@ -10,6 +10,7 @@ acceptance:
   - Card attempt counting uses only the terminal cause (tests for an llm quota failure and for a recovered quota error followed by a real failure).
 metrics:
   - self-r1-done
-status: todo
+status: done
 value: medium
 confidence: high
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/75
