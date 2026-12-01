@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"github.com/mauza/ai-flow/internal/engine"
 	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/github"
+	"github.com/mauza/ai-flow/internal/quota"
 	"github.com/mauza/ai-flow/internal/store"
 )
 
@@ -145,6 +147,83 @@ func TestFleetEvidenceTrimsLowestImpactToBudget(t *testing.T) {
 	}
 	if !strings.Contains(got, " from Failed runs by cause") {
 		t.Errorf("trim note names no section:\n%s", got[len(got)-200:])
+	}
+}
+
+func TestFleetBudgetPreservesPriorityAndOrder(t *testing.T) {
+	line := func(label string) string { return label + " " + strings.Repeat("x", 128) }
+	secs := []fleetSection{
+		{title: "A", items: []fleetItem{{line("first tie"), 50}, {line("highest"), 100}, {line("later tie"), 50}}},
+		{title: "B", items: []fleetItem{{line("last tie"), 50}, {line("lowest"), 1}}, note: "nothing remains"},
+	}
+	const budget = 500
+	got := renderFleet("7d", secs, budget)
+	if len(got) > budget || !strings.Contains(got, "### A\n\n- "+line("first tie")+"\n- "+line("highest")+"\n") ||
+		!strings.Contains(got, "### B\n\n- nothing remains\n") || !strings.Contains(got, "lowest impact first: 1 from A, 2 from B.") {
+		t.Fatalf("want highest and earliest tie in original order, with three drops counted:\n%s", got)
+	}
+}
+
+func TestFleetBudgetBoundaries(t *testing.T) {
+	sections := func() []fleetSection {
+		return []fleetSection{{title: "Evidence", items: []fleetItem{{strings.Repeat("x", 128) + "\u00e9", 1}}, note: "none"}}
+	}
+	full := renderFleet("7d", sections(), fleetBudget)
+	t.Run("exact_fit", func(t *testing.T) {
+		if got := renderFleet("7d", sections(), len(full)); got != full || strings.Contains(got, "Trimmed") {
+			t.Fatalf("exact byte budget should keep all evidence: %q", got)
+		}
+	})
+	t.Run("one_byte_short", func(t *testing.T) {
+		budget := len(full) - 1
+		if got := renderFleet("7d", sections(), budget); len(got) > budget || !strings.Contains(got, "lowest impact first: 1 from Evidence.") {
+			t.Fatalf("one byte short should drop the item and account for it: %q", got)
+		}
+	})
+	t.Run("report_overhead_exceeds_budget", func(t *testing.T) {
+		const budget = 32
+		if got := renderFleet("7d", sections(), budget); len(got) > budget {
+			t.Fatalf("report is %d bytes for a %d-byte budget, even after all items were dropped", len(got), budget)
+		}
+	})
+}
+
+type cancelFleetUsage struct {
+	quota.UsageReader
+	cancel context.CancelFunc
+}
+
+func (u cancelFleetUsage) ModelUsageSince(context.Context, int64) (map[string]store.ModelUsage, error) {
+	u.cancel()
+	return nil, nil
+}
+
+func TestFleetBudgetHonorsCancellationAtSelection(t *testing.T) {
+	a, _ := reportApp(t, narrative)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	for i := 0; i < 25; i++ {
+		proposal := &store.ImprovementProposal{
+			ID: fmt.Sprintf("p%d", i), TargetKind: TargetPlanner, Target: strings.Repeat("x", 600),
+			Title: "Tighten planner", BeforeHash: "h",
+		}
+		if err := a.Store.CreateProposal(ctx, proposal); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := a.FleetEvidence(ctx, 24*time.Hour); err != nil || !strings.Contains(got, "_Trimmed to fit") {
+		t.Fatalf("fixture must reach budget trimming: rendered %d bytes, err=%v", len(got), err)
+	}
+
+	// Quota usage is read after the oversized attention section is collected.
+	// Cancel there so the selector receives a canceled context without a timer race.
+	a.Quota = quota.New(a.Cfg, cancelFleetUsage{UsageReader: a.Store, cancel: cancel})
+	got, err := a.FleetEvidence(ctx, 24*time.Hour)
+	if ctx.Err() == nil {
+		t.Fatal("quota fake was not called")
+	}
+	if !errors.Is(err, context.Canceled) || got != "" {
+		t.Fatalf("budget selection ignored cancellation: rendered %d bytes, err=%v; want no report and context.Canceled", len(got), err)
 	}
 }
 
