@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mauza/ai-flow/internal/config"
@@ -34,17 +35,6 @@ func limitBroker(t *testing.T) (*Broker, string, *limitCalls) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	ctx := context.Background()
-	if err := st.CreateRun(ctx, &store.Run{ID: "lim", Status: store.RunRunning, CurrentNode: "work"}); err != nil {
-		t.Fatal(err)
-	}
-	v, err := st.AddVisit(ctx, "lim", "work", flow.TypeAgent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.UpdateVisit(ctx, "lim", v.Seq, map[string]any{"status": store.VisitRunning, "model": "gemini-4-neon-high"}); err != nil {
-		t.Fatal(err)
-	}
 	cfg := &config.Config{
 		Env: config.Environment{LLM: config.LLM{Upstreams: map[string]config.Upstream{
 			"antigravity": {Type: config.UpstreamAntigravity},
@@ -56,17 +46,34 @@ func limitBroker(t *testing.T) (*Broker, string, *limitCalls) {
 		}},
 	}
 	signer := grant.New([]byte("test-only-limit-signing-key"))
-	token, err := signer.Mint(grant.Claims{Kind: "grant", Run: "lim", Seq: v.Seq, Node: "work", Models: []string{"gemini-4-neon-high", "gpt-fallback"}}, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
 	b := New(cfg, st, nil, signer, &runtimeObjects{}, hub.New(), nil, nil)
+	token := addLimitVisit(t, b, "lim")
 	calls := &limitCalls{}
 	b.SetQuotaHook(func(up string, in time.Duration) {
 		calls.quotaUp, calls.quotaIn, calls.quotaHits = up, in, calls.quotaHits+1
 	})
 	b.SetLimitHook(func(up string, _ time.Duration) { calls.rateUp = up })
 	return b, token, calls
+}
+
+func addLimitVisit(t *testing.T, b *Broker, runID string) string {
+	t.Helper()
+	ctx := t.Context()
+	if err := b.store.CreateRun(ctx, &store.Run{ID: runID, Status: store.RunRunning, CurrentNode: "work"}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := b.store.AddVisit(ctx, runID, "work", flow.TypeAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.store.UpdateVisit(ctx, runID, v.Seq, map[string]any{"status": store.VisitRunning, "model": "gemini-4-neon-high"}); err != nil {
+		t.Fatal(err)
+	}
+	token, err := b.signer.Mint(grant.Claims{Kind: "grant", Run: runID, Seq: v.Seq, Node: "work", Models: []string{"gemini-4-neon-high", "gpt-fallback"}}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
 }
 
 func postLimit(b *Broker, token, body string) int {
@@ -153,6 +160,68 @@ func TestBrokerLimitReportClampsTheReset(t *testing.T) {
 	}
 	if code := postLimit(b, token, `{"kind":"quota_exhausted","reset_after_seconds":-5}`); code != 204 || calls.quotaIn != 0 {
 		t.Fatalf("negative reset: status %d, reset %v", code, calls.quotaIn)
+	}
+}
+
+func TestBrokerSharedQuotaHoldCorroboration(t *testing.T) {
+	const window = time.Hour
+	for _, scenario := range []string{"single_report", "same_visit_repeat", "independent_visit", "late_report"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b, first, _ := limitBroker(t)
+				tracker := quota.New(b.cfg, b.store)
+				tracker.SetStateStore(b.store)
+				b.SetQuotaHook(tracker.RecordQuotaExhausted)
+				post := func(token string) {
+					t.Helper()
+					w := runtimeRequest(b.Handler(), "POST", "/v1/limit", token, strings.NewReader(`{"kind":"quota_exhausted","reset_after_seconds":14400}`))
+					if w.Code != 204 {
+						t.Fatalf("POST /v1/limit: status %d, want 204; body: %s", w.Code, w.Body.String())
+					}
+				}
+				holdUntil := func() time.Time {
+					t.Helper()
+					until, held := tracker.Unavailable("antigravity")
+					if !held {
+						t.Fatal("accepted quota report did not create a shared hold")
+					}
+					return until
+				}
+				checkCap := func(since time.Time, report string) {
+					t.Helper()
+					if got := holdUntil().Sub(since); got > window {
+						t.Errorf("%s: shared hold is %s, want at most %s", report, got, window)
+					}
+				}
+
+				start := time.Now()
+				post(first)
+				switch scenario {
+				case "single_report":
+					checkCap(start, "one accepted report")
+				case "same_visit_repeat":
+					time.Sleep(10 * time.Minute)
+					post(first)
+					checkCap(start, "repeat from the same visit")
+				case "independent_visit":
+					checkCap(start, "before independent corroboration")
+					time.Sleep(10 * time.Minute)
+					post(addLimitVisit(t, b, "independent"))
+					if got := holdUntil().Sub(time.Now()); got <= window {
+						t.Errorf("independent report within the window: shared hold remaining is %s, want more than %s", got, window)
+					}
+				case "late_report":
+					holdUntil()
+					time.Sleep(window + time.Second)
+					if until, held := tracker.Unavailable("antigravity"); held {
+						t.Errorf("shared hold did not expire after %s; remaining: %s", window, until.Sub(time.Now()))
+					}
+					late := time.Now()
+					post(addLimitVisit(t, b, "late"))
+					checkCap(late, "independent report after expiry")
+				}
+			})
+		})
 	}
 }
 
