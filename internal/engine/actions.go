@@ -130,7 +130,7 @@ func (e *Engine) finishAction(ctx context.Context, r *store.Run, v *store.Visit,
 	if err := e.store.UpdateVisit(ctx, r.ID, v.Seq, map[string]any{"status": store.VisitSucceeded, "outcome": out.outcome, "summary": out.summary, "outputs": string(outputs), "finished_at": store.Now()}); err != nil {
 		return err
 	}
-	v.Status, v.Outcome, v.Outputs = store.VisitSucceeded, out.outcome, outputs
+	v.Status, v.Outcome, v.Summary, v.Outputs = store.VisitSucceeded, out.outcome, out.summary, outputs
 	return e.advance(ctx, r, v)
 }
 

@@ -19,7 +19,14 @@ func failureCause(n *resolve.Node, v *store.Visit) string {
 	}
 	_ = json.Unmarshal(v.Outputs, &out)
 	if v.Type == flow.TypeAgent || v.Type == flow.TypeLLM {
-		if slices.Contains(flow.LimitKinds, out.Limit) || v.Outcome == flow.OutcomeLimit ||
+		// Normal model results can declare an output called "limit"; only
+		// a runner limit stop carries a limit kind as evidence of the cause.
+		limitStop := (v.Status == store.VisitSucceeded && v.Outcome == flow.OutcomeLimit) ||
+			(v.Status == store.VisitError && v.Outcome == "")
+		if limitStop && slices.Contains(flow.LimitKinds, out.Limit) {
+			return out.Limit
+		}
+		if v.Outcome == flow.OutcomeLimit ||
 			strings.HasPrefix(v.Error, "flow token budget of ") || strings.HasPrefix(v.Error, "project cap of ") {
 			return "limit"
 		}

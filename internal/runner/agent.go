@@ -189,12 +189,7 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 	if _, err := os.Stat(resultPath); err == nil && stop() == nil {
 		// The grace turn reported: use its result below.
 	} else if st := stop(); st != nil {
-		if st.Action == flow.ActOutcome {
-			return &protocol.Result{Outcome: flow.OutcomeLimit, Summary: fmt.Sprintf("Stopped by %s: %s", st.Kind, st.Message),
-				Outputs: map[string]any{"limit": st.Kind}}
-		}
-		// outputs.limit is the typed cause the scheduler reads; the text is for people.
-		return &protocol.Result{Error: fmt.Sprintf("%s: %s", st.Kind, st.Message), Outputs: map[string]any{"limit": st.Kind}}
+		return st.result()
 	}
 	res, err := readResult(resultPath)
 	if err != nil {

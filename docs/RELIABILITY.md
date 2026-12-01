@@ -150,6 +150,13 @@ cause may be `other`. Non-failures use `none`. For databases upgraded in place,
 only the last still-terminal generation can be backfilled; historical failures
 without typed attribution are `other`.
 
+Agent and LLM limit stops record their specific kind in the visit's
+`outputs.limit`. The engine records `terminal_cause` with the run's terminal
+state and clears it on resume. A failed run is exempt from story-map card
+attempt accounting only if this cause is `quota_exhausted`. Legacy failures
+without a recorded cause count normally, even if their visits or error text
+mention quota. The metrics still group specific limit kinds under `limit`.
+
 The scheduler persists the first observation of a quota hold or configured
 active-run, open-task or open-PR limit. Retrying an unchanged hold preserves
 its start time; an observed clearance, a different blocker, pause, disable or

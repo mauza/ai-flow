@@ -1,14 +1,11 @@
 package app
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
-	"github.com/mauza/ai-flow/internal/config"
 	"github.com/mauza/ai-flow/internal/engine"
-	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/github"
 	"github.com/mauza/ai-flow/internal/store"
 	"github.com/mauza/ai-flow/internal/storymap"
@@ -45,46 +42,6 @@ func TestCardHistoryQuotaFailuresDoNotBurnAttempts(t *testing.T) {
 		}
 		if failed["c"] == nil {
 			t.Errorf("%s: the newest failure must stay available for the retry note", c.name)
-		}
-	}
-}
-
-func visitFailing(model, errText string, outputs map[string]any) *store.Visit {
-	raw, _ := json.Marshal(outputs)
-	return &store.Visit{Seq: 3, Status: store.VisitError, Model: model, Error: errText, Outputs: raw}
-}
-
-func TestQuotaLimitedFromTheFailingVisit(t *testing.T) {
-	cfg := &config.Config{
-		Env: config.Environment{LLM: config.LLM{Upstreams: map[string]config.Upstream{
-			"antigravity": {Type: config.UpstreamAntigravity},
-			"home":        {BaseURL: "http://litellm/v1"},
-		}}},
-		Catalog: config.Catalog{Models: map[string]*config.Model{
-			"gemini": {Upstream: "antigravity"}, "gpt": {Upstream: "home"},
-		}},
-	}
-	agy := "agent finished without calling flow_finish: agy: exit status 3: error: Individual quota reached. Resets in 95h41m42s.\nAGY_ERROR: {\"status\":\"RESOURCE_EXHAUSTED\",\"error_code\":429}"
-	cases := []struct {
-		name string
-		vs   []*store.Visit
-		want bool
-	}{
-		{"typed limit from the runner", []*store.Visit{visitFailing("gpt", "quota_exhausted: upstream said so", map[string]any{"limit": flow.LimitQuotaExhausted})}, true},
-		{"typed rate limit is not a quota", []*store.Visit{visitFailing("gpt", "rate_limited: x", map[string]any{"limit": flow.LimitRateLimited})}, false},
-		{"database quota on a non-agy step", []*store.Visit{visitFailing("gpt", "psql: database quota exceeded", nil)}, false},
-		{"agy text on an older antigravity visit", []*store.Visit{visitFailing("gemini", agy, nil)}, true},
-		{"agy text on a visit that did not run agy", []*store.Visit{visitFailing("gpt", agy, nil)}, false},
-		{"bare quota text on an antigravity visit", []*store.Visit{visitFailing("gemini", "disk quota exceeded in the repo", nil)}, false},
-		{"the last error decides", []*store.Visit{
-			visitFailing("gpt", "x", map[string]any{"limit": flow.LimitQuotaExhausted}),
-			{Seq: 4, Status: store.VisitError, Model: "gpt", Error: "tests failed"},
-		}, false},
-		{"no error visit", []*store.Visit{{Seq: 1, Status: store.VisitSucceeded}}, false},
-	}
-	for _, c := range cases {
-		if got := quotaLimited(cfg, c.vs); got != c.want {
-			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
 	}
 }

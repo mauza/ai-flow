@@ -562,7 +562,7 @@ func (e *Engine) advance(ctx context.Context, r *store.Run, v *store.Visit) erro
 	if ln == nil && !flow.Terminal(target) && r.PauseRequested {
 		return e.enterPause(ctx, r, v, target)
 	}
-	return e.enterWhy(ctx, r, res, target, 0, "", ln)
+	return e.enterWhy(ctx, r, res, target, 0, "", ln, v)
 }
 
 func (e *Engine) enterPause(ctx context.Context, r *store.Run, prev *store.Visit, nextNode string) error {
@@ -596,7 +596,7 @@ func (e *Engine) enterPause(ctx context.Context, r *store.Run, prev *store.Visit
 }
 
 func (e *Engine) enter(ctx context.Context, r *store.Run, res *resolve.Resolved, target string, depth int) error {
-	return e.enterWhy(ctx, r, res, target, depth, "", nil)
+	return e.enterWhy(ctx, r, res, target, depth, "", nil, nil)
 }
 
 // lane is a parallel branch in progress; nil means the run's main path.
@@ -623,9 +623,9 @@ func (e *Engine) laneOf(ctx context.Context, res *resolve.Resolved, v *store.Vis
 }
 
 // enterWhy moves the run (or one parallel branch, when ln is set) to target;
-// why explains an on_exhausted jump. A branch that reaches its join stops
-// there: stepParallel continues once every branch has arrived.
-func (e *Engine) enterWhy(ctx context.Context, r *store.Run, res *resolve.Resolved, target string, depth int, why string, ln *lane) error {
+// why explains an on_exhausted jump and from is the visit taking the edge.
+// A branch stops at its join until every branch has arrived.
+func (e *Engine) enterWhy(ctx context.Context, r *store.Run, res *resolve.Resolved, target string, depth int, why string, ln *lane, from *store.Visit) error {
 	if depth > 20 {
 		return rejectf("too many chained transitions (on_exhausted cycle?)")
 	}
@@ -640,33 +640,23 @@ func (e *Engine) enterWhy(ctx context.Context, r *store.Run, res *resolve.Resolv
 		}
 		return e.finish(ctx, r, store.RunSucceeded, "")
 	case flow.Fail:
-		var last *store.Visit
-		var err error
-		if ln != nil {
-			last, err = e.store.LaneHead(ctx, r.ID, ln.fork, ln.name)
-		} else {
-			last, err = e.store.LastVisit(ctx, r.ID)
-		}
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			return err
-		}
 		msg := "flow ended in $fail"
-		if last != nil {
-			msg = fmt.Sprintf("%s → %s", last.Node, last.Outcome)
-			if last.Summary != "" {
-				msg += ": " + last.Summary
+		if from != nil {
+			msg = fmt.Sprintf("%s → %s", from.Node, from.Outcome)
+			if from.Summary != "" {
+				msg += ": " + from.Summary
 			}
 		}
 		if why != "" {
 			msg = why + " (last step: " + msg + ")"
-		} else if ln == nil && last != nil && isReportingStep(res.Nodes[last.Node], last) {
-			if root := e.rootFailureReason(ctx, r, last); root != "" {
-				msg = root + " (reported via " + last.Node + ")"
+		} else if ln == nil && from != nil && isReportingStep(res.Nodes[from.Node], from) {
+			if root := e.rootFailureReason(ctx, r, from); root != "" {
+				msg = root + " (reported via " + from.Node + ")"
 			}
 		}
 		cause := "other"
-		if why == "" && last != nil && last.Seq > r.ResumeSeq {
-			cause = failureCause(res.Nodes[last.Node], last)
+		if why == "" && from != nil {
+			cause = failureCause(res.Nodes[from.Node], from)
 		}
 		return e.finishWithCause(ctx, r, store.RunFailed, msg, cause)
 	}
@@ -683,7 +673,7 @@ func (e *Engine) enterWhy(ctx context.Context, r *store.Run, res *resolve.Resolv
 		if count >= limit {
 			why := fmt.Sprintf("%s already ran %d times (max_visits)", target, limit)
 			e.event(ctx, r, target, "exhausted", why+" → "+n.OnExhausted)
-			return e.enterWhy(ctx, r, res, n.OnExhausted, depth+1, why, ln)
+			return e.enterWhy(ctx, r, res, n.OnExhausted, depth+1, why, ln, from)
 		}
 	}
 	var v *store.Visit
@@ -729,7 +719,7 @@ func (e *Engine) stepParallel(ctx context.Context, r *store.Run, fv *store.Visit
 		head, err := e.store.LaneHead(ctx, r.ID, fv.Seq, b)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
-			err = e.enterWhy(ctx, r, res, b, 0, "", ln)
+			err = e.enterWhy(ctx, r, res, b, 0, "", ln, nil)
 		case err != nil:
 		case head.Status == store.VisitPending || head.Status == store.VisitRunning:
 			err = e.stepActive(ctx, r, head)
@@ -762,27 +752,27 @@ func (e *Engine) stepParallel(ctx context.Context, r *store.Run, fv *store.Visit
 		if err := e.cancelSiblingLanes(ctx, r, fv, fastFail.Lane, fmt.Sprintf("canceled by parallel fail_fast (%s → %s)", fastFail.Node, fastFail.Outcome)); err != nil {
 			return err
 		}
+		summary := fmt.Sprintf("Fail-fast triggered by %s → %s; sibling branches canceled", fastFail.Node, fastFail.Outcome)
 		ok, err := e.store.UpdateVisitIf(ctx, r.ID, fv.Seq, []string{store.VisitPending, store.VisitRunning}, map[string]any{
-			"status": store.VisitSucceeded, "outcome": flow.OutcomeJoined, "finished_at": store.Now(),
-			"summary": fmt.Sprintf("Fail-fast triggered by %s → %s; sibling branches canceled", fastFail.Node, fastFail.Outcome),
+			"status": store.VisitSucceeded, "outcome": flow.OutcomeJoined, "finished_at": store.Now(), "summary": summary,
 		})
 		if err != nil || !ok {
 			return err
 		}
-		fv.Status, fv.Outcome = store.VisitSucceeded, flow.OutcomeJoined
+		fv.Status, fv.Outcome, fv.Summary = store.VisitSucceeded, flow.OutcomeJoined, summary
 		return e.advance(ctx, r, fv)
 	}
 	if arrived < len(n.Branches) {
 		return nil
 	}
+	summary := fmt.Sprintf("All %d branches reached %s", len(n.Branches), n.Join)
 	ok, err := e.store.UpdateVisitIf(ctx, r.ID, fv.Seq, []string{store.VisitPending, store.VisitRunning}, map[string]any{
-		"status": store.VisitSucceeded, "outcome": flow.OutcomeJoined, "finished_at": store.Now(),
-		"summary": fmt.Sprintf("All %d branches reached %s", len(n.Branches), n.Join),
+		"status": store.VisitSucceeded, "outcome": flow.OutcomeJoined, "finished_at": store.Now(), "summary": summary,
 	})
 	if err != nil || !ok {
 		return err
 	}
-	fv.Status, fv.Outcome = store.VisitSucceeded, flow.OutcomeJoined
+	fv.Status, fv.Outcome, fv.Summary = store.VisitSucceeded, flow.OutcomeJoined, summary
 	return e.advance(ctx, r, fv)
 }
 
@@ -846,7 +836,7 @@ func (e *Engine) execute(ctx context.Context, r *store.Run, res *resolve.Resolve
 		if err := e.store.UpdateVisit(ctx, r.ID, v.Seq, map[string]any{"status": store.VisitSucceeded, "outcome": outcome, "summary": why, "started_at": store.Now(), "finished_at": store.Now()}); err != nil {
 			return err
 		}
-		v.Status, v.Outcome = store.VisitSucceeded, outcome
+		v.Status, v.Outcome, v.Summary = store.VisitSucceeded, outcome, why
 		return e.advance(ctx, r, v)
 	case flow.TypeAction:
 		if n.Action == "comment_task" && v.Status == store.VisitRunning {
@@ -1021,7 +1011,10 @@ func (e *Engine) finishWithCause(ctx context.Context, r *store.Run, status, msg,
 	if err := e.store.SetRunStateWithCause(ctx, r, status, msg, stamp, cause); err != nil {
 		return err
 	}
-	r.Status, r.Error, r.FinishedAt = status, msg, stamp
+	if status != store.RunFailed {
+		cause = "none"
+	}
+	r.Status, r.Error, r.FinishedAt, r.TerminalCause = status, msg, stamp, cause
 	e.forgetRun(r.ID)
 	switch status {
 	case store.RunSucceeded:
@@ -1152,7 +1145,7 @@ func (e *Engine) decidePause(ctx context.Context, r *store.Run, v *store.Visit, 
 		return err
 	}
 	r.Status = store.RunRunning
-	v.Status, v.Outcome = store.VisitSucceeded, outcome
+	v.Status, v.Outcome, v.Summary = store.VisitSucceeded, outcome, summary
 	e.publishVisit(r.ID, v.Seq)
 	if outcome == flow.OutcomeStop {
 		msg := "stopped at pause gate"
@@ -1166,7 +1159,7 @@ func (e *Engine) decidePause(ctx context.Context, r *store.Run, v *store.Visit, 
 		return err
 	}
 	e.event(ctx, r, flow.NodePause, "outcome", fmt.Sprintf("%s → %s (entering %s)", flow.NodePause, outcome, nextNode))
-	return e.enterWhy(ctx, r, res, nextNode, 0, "", nil)
+	return e.enterWhy(ctx, r, res, nextNode, 0, "", nil, v)
 }
 
 func (e *Engine) decide(ctx context.Context, r *store.Run, v *store.Visit, outcome, who, note string) error {
@@ -1202,7 +1195,7 @@ func (e *Engine) decideOpts(ctx context.Context, r *store.Run, v *store.Visit, o
 		return err
 	}
 	r.Status = store.RunRunning
-	v.Status, v.Outcome = store.VisitSucceeded, outcome
+	v.Status, v.Outcome, v.Summary = store.VisitSucceeded, outcome, summary
 	if extended {
 		e.event(ctx, r, v.Node, "extended", fmt.Sprintf("Human granted +1 loop round (extra_visits=%d)", r.ExtraVisits))
 	}
