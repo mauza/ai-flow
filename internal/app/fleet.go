@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,7 +21,10 @@ import (
 )
 
 // fleetBudget bounds the rendered evidence, so it fits a task brief.
-const fleetBudget = 12 << 10
+const (
+	fleetBudget  = 12 << 10
+	fleetTimeout = 90 * time.Second
+)
 
 // fleetItem is one line of evidence. Impact orders trimming: the lowest goes
 // first when the section is over budget.
@@ -67,18 +71,24 @@ func ageLabel(ms, now int64) string {
 // FleetEvidence is the markdown a self-improvement task starts from: what went
 // wrong across all projects in the window, worst first, within fleetBudget.
 func (a *App) FleetEvidence(ctx context.Context, window time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, fleetTimeout)
+	defer cancel()
 	return a.fleetEvidence(ctx, window, time.Now())
 }
 
 func (a *App) fleetEvidence(ctx context.Context, window time.Duration, now time.Time) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	nowMs := now.UnixMilli()
 	runs, err := a.finishedRuns(ctx, "", nowMs-window.Milliseconds(), nowMs+1)
 	if err != nil {
 		return "", err
 	}
 	prs, prNote := a.fleetPulls(ctx)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	openByURL := map[string]fleetPull{}
 	for _, p := range prs {
 		openByURL[p.url] = p
@@ -94,6 +104,9 @@ func (a *App) fleetEvidence(ctx context.Context, window time.Duration, now time.
 	var unshipped, rolledBack []fleetItem
 	seenPR := map[string]bool{}
 	for _, run := range runs { // newest first
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		result, err := a.runResult(ctx, run)
 		if err != nil {
 			return "", err
@@ -161,58 +174,125 @@ func (a *App) fleetEvidence(ctx context.Context, window time.Duration, now time.
 		{title: "Quota", items: a.fleetQuota(ctx, nowMs), note: "not tracked"},
 		{title: "Latest changelog entry per project", items: a.fleetChangelogs(ctx), note: "none"},
 	}
-	return renderFleet(windowLabel(window), secs, fleetBudget), nil
+	return renderFleet(ctx, windowLabel(window), secs, fleetBudget)
 }
 
 // renderFleet drops the lowest-impact items (the latest of equals) until the
 // markdown fits budget, and says what it dropped.
-func renderFleet(window string, secs []fleetSection, budget int) string {
-	render := func(trimmed map[string]int) string {
-		var b strings.Builder
-		fmt.Fprintf(&b, "## Fleet evidence (%s)\n\nFacts from the control plane's own records across all projects, worst first.\n", window)
-		for _, s := range secs {
-			fmt.Fprintf(&b, "\n### %s\n\n", s.title)
-			if len(s.items) == 0 {
-				b.WriteString("- " + s.note + "\n")
-			}
-			for _, it := range s.items {
-				b.WriteString("- " + it.text + "\n")
-			}
-		}
-		if len(trimmed) > 0 {
-			var parts []string
-			for _, k := range slices.Sorted(maps.Keys(trimmed)) {
-				parts = append(parts, fmt.Sprintf("%d from %s", trimmed[k], k))
-			}
-			fmt.Fprintf(&b, "\n_Trimmed to fit %d KB, lowest impact first: %s._\n", budget>>10, strings.Join(parts, ", "))
-		}
-		return b.String()
+func renderFleet(ctx context.Context, window string, secs []fleetSection, budget int) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
+	const lineOverhead = len("- \n")
+	header := fmt.Sprintf("## Fleet evidence (%s)\n\nFacts from the control plane's own records across all projects, worst first.\n", window)
+	trimPrefix := fmt.Sprintf("\n_Trimmed to fit %d KB, lowest impact first: ", budget>>10)
+	const trimSuffix = "._\n"
+	size := len(header)
+	for _, s := range secs {
+		size += len("\n### \n\n") + len(s.title)
+		if len(s.items) == 0 {
+			size += lineOverhead + len(s.note)
+		}
+		for _, it := range s.items {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			size += lineOverhead + len(it.text)
+		}
+	}
+
 	trimmed := map[string]int{}
-	out := render(trimmed)
-	for len(out) > budget {
-		si, ii, low := -1, -1, 0
+	dropped := make([][]bool, len(secs))
+	if size > budget {
+		type candidate struct{ section, item, impact int }
+		var order []candidate
+		remaining := make([]int, len(secs))
 		for i, s := range secs {
+			remaining[i] = len(s.items)
+			dropped[i] = make([]bool, len(s.items))
 			for j, it := range s.items {
-				if si < 0 || it.impact < low || (it.impact == low && (i > si || (i == si && j > ii))) {
-					si, ii, low = i, j, it.impact
+				if err := ctx.Err(); err != nil {
+					return "", err
 				}
+				order = append(order, candidate{i, j, it.impact})
 			}
 		}
-		if si < 0 {
-			return clip(out, budget)
+		slices.SortFunc(order, func(x, y candidate) int {
+			return cmp.Or(cmp.Compare(x.impact, y.impact), cmp.Compare(y.section, x.section), cmp.Compare(y.item, x.item))
+		})
+		// Walk the original drop order once. A drop can add an empty-section
+		// note or grow the trim footer, so account for both before stopping.
+		for _, c := range order {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			s := secs[c.section]
+			dropped[c.section][c.item] = true
+			size -= lineOverhead + len(s.items[c.item].text)
+			remaining[c.section]--
+			if remaining[c.section] == 0 {
+				size += lineOverhead + len(s.note)
+			}
+			count := trimmed[s.title]
+			if count == 0 {
+				if len(trimmed) == 0 {
+					size += len(trimPrefix) + len(trimSuffix)
+				} else {
+					size += len(", ")
+				}
+				size += len("1 from ") + len(s.title)
+			} else {
+				size += len(strconv.Itoa(count+1)) - len(strconv.Itoa(count))
+			}
+			trimmed[s.title]++
+			if size <= budget {
+				break
+			}
 		}
-		secs[si].items = slices.Delete(secs[si].items, ii, ii+1)
-		trimmed[secs[si].title]++
-		out = render(trimmed)
 	}
-	return out
+
+	var b strings.Builder
+	b.WriteString(header)
+	for i, s := range secs {
+		fmt.Fprintf(&b, "\n### %s\n\n", s.title)
+		kept := false
+		for j, it := range s.items {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			if dropped[i] == nil || !dropped[i][j] {
+				fmt.Fprintf(&b, "- %s\n", it.text)
+				kept = true
+			}
+		}
+		if !kept {
+			fmt.Fprintf(&b, "- %s\n", s.note)
+		}
+	}
+	if len(trimmed) > 0 {
+		b.WriteString(trimPrefix)
+		for i, k := range slices.Sorted(maps.Keys(trimmed)) {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			fmt.Fprintf(&b, "%d from %s", trimmed[k], k)
+		}
+		b.WriteString(trimSuffix)
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	out := b.String()
+	return out[:min(len(out), max(0, budget))], nil
 }
 
 // fleetReverted lists ledger entries marked reverted in the window.
 func (a *App) fleetReverted(ctx context.Context, start, end int64) []fleetItem {
 	var out []fleetItem
 	for _, name := range slices.Sorted(maps.Keys(a.Cfg.Current().Projects)) {
+		if ctx.Err() != nil {
+			break
+		}
 		for _, it := range a.Engine.Ledger(ctx, name) {
 			if it.Status == engine.LedgerReverted && it.UpdatedAt >= start && it.UpdatedAt < end {
 				out = append(out, fleetItem{fmt.Sprintf("%s reverted: %s: %s", name, oneLineClip(it.Title, 100), oneLineClip(cmpOr(it.Summary, it.Evidence), 160)), 900})
@@ -264,6 +344,9 @@ func (a *App) fleetPulls(ctx context.Context) ([]fleetPull, string) {
 	var out []fleetPull
 	note := ""
 	for _, name := range slices.Sorted(maps.Keys(a.Cfg.Current().Projects)) {
+		if ctx.Err() != nil {
+			break
+		}
 		src, err := a.ProductSource(name)
 		if err != nil {
 			continue
@@ -275,6 +358,9 @@ func (a *App) fleetPulls(ctx context.Context) ([]fleetPull, string) {
 			continue
 		}
 		for _, p := range list {
+			if ctx.Err() != nil {
+				break
+			}
 			if !strings.HasPrefix(p.Head.Ref, "ai-flow/") {
 				continue
 			}
@@ -302,6 +388,9 @@ func (a *App) pullState(ctx context.Context, repo github.Repo, p github.OpenPull
 		case st.Mergeable != nil:
 			mergeable = "not mergeable (" + st.MergeableState + ")"
 		}
+	}
+	if ctx.Err() != nil {
+		return mergeable, checks
 	}
 	if cs, err := a.GitHub.Checks(ctx, repo, p.Head.SHA); err == nil {
 		bad := 0
@@ -381,6 +470,9 @@ func (a *App) fleetQuota(ctx context.Context, nowMs int64) []fleetItem {
 func (a *App) fleetChangelogs(ctx context.Context) []fleetItem {
 	var out []fleetItem
 	for _, name := range slices.Sorted(maps.Keys(a.Cfg.Current().Projects)) {
+		if ctx.Err() != nil {
+			break
+		}
 		entries, err := a.Engine.Changelog(ctx, name)
 		if err != nil || len(entries) == 0 {
 			continue

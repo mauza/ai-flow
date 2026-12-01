@@ -61,6 +61,7 @@ type App struct {
 	gradeOnce  sync.Once
 	improverMu sync.Mutex // serialize improver passes
 	schedMu    sync.Mutex // serialize schedule triggers and queued-run starts
+	fleetMu    sync.Mutex // one fleet schedule worker, acquired only with TryLock
 	// changelogMu is held by the one running changelog worker.
 	changelogMu sync.Mutex
 }

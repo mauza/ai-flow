@@ -2,17 +2,21 @@ package app_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mauza/ai-flow/internal/app"
 	"github.com/mauza/ai-flow/internal/config"
 	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/github"
+	"github.com/mauza/ai-flow/internal/store"
 )
 
 func TestFleetEvidenceScheduleAppendsToTaskBody(t *testing.T) {
@@ -133,5 +137,157 @@ func TestFleetEvidenceDoesNotBlockUnrelatedSchedule(t *testing.T) {
 		t.Fatal("fleet trigger finished while the GitHub fake was blocked")
 	case <-time.After(wait):
 		t.Error("unrelated schedule did not enqueue while fleet GitHub evidence was blocked")
+	}
+}
+
+func TestFleetScheduleWorker(t *testing.T) {
+	for _, action := range []string{"tick", "pause", "cancel", "backlog", "open PRs"} {
+		t.Run(action, func(t *testing.T) {
+			fleet := config.ProjectSchedule{Name: "audit", Every: flow.Duration{Duration: time.Hour},
+				Task: &config.ScheduleTask{Title: "Audit", Evidence: "fleet"}}
+			e := newSched(t, fleet)
+			e.cfg.Catalog.Grants[e.cfg.Projects["sandbox"].Spec.Repo].URL = "https://github.com/o/sandbox.git"
+			entered, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/repos/o/sandbox/pulls" {
+					n := calls.Add(1)
+					if n == 1 {
+						close(entered)
+						select {
+						case <-release:
+						case <-r.Context().Done():
+							return
+						}
+					}
+					if action == "open PRs" && n > 1 {
+						fmt.Fprint(w, `[{"head":{"ref":"ai-flow/one"}},{"head":{"ref":"ai-flow/two"}}]`)
+					} else {
+						fmt.Fprint(w, `[]`)
+					}
+					return
+				}
+				http.NotFound(w, r)
+			}))
+			e.a.GitHub = github.New(srv.URL, "t")
+			t.Cleanup(srv.Close)
+			var workers sync.WaitGroup
+			t.Cleanup(workers.Wait)
+			ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+			defer stop()
+			defer unblock()
+			attempt, cancel := context.WithCancel(ctx)
+			defer cancel()
+			type result struct {
+				st  *app.ScheduleState
+				err error
+			}
+			trigger := func(ctx context.Context, force bool) <-chan result {
+				ch := make(chan result, 1)
+				workers.Go(func() {
+					st, err := e.a.TriggerSchedule(ctx, "sandbox", fleet.Name, force)
+					ch <- result{st, err}
+				})
+				return ch
+			}
+			await := func(ch <-chan result) result {
+				t.Helper()
+				select {
+				case got := <-ch:
+					return got
+				case <-ctx.Done():
+					t.Fatal("trigger did not return")
+					return result{}
+				}
+			}
+			ticks := func() <-chan struct{} {
+				done := make(chan struct{})
+				workers.Go(func() {
+					defer close(done)
+					for range 3 {
+						e.a.TickSchedules(ctx)
+					}
+				})
+				return done
+			}
+			var first <-chan result
+			if action == "tick" {
+				done := ticks()
+				select {
+				case <-done:
+				case <-ctx.Done():
+					t.Fatal("ticks waited for fleet evidence")
+				}
+			} else {
+				first = trigger(attempt, false)
+			}
+			select {
+			case <-entered:
+			case <-ctx.Done():
+				t.Fatal("worker did not reach GitHub")
+			}
+			if got := await(trigger(ctx, true)); got.err == nil || !strings.Contains(got.err.Error(), "already in progress") {
+				t.Fatalf("overlap should be rejected without waiting: %+v", got)
+			}
+			if got := calls.Load(); got != 1 {
+				t.Fatalf("overlapping triggers issued %d GitHub calls, want 1", got)
+			}
+
+			var taskID string
+			switch action {
+			case "tick":
+				unblock()
+				for taskID == "" {
+					views := e.a.ListSchedules(ctx, "sandbox")
+					taskID = views[0].State.LastTaskID
+					if ctx.Err() != nil {
+						t.Fatal("tick did not enqueue after collection")
+					}
+					time.Sleep(time.Millisecond)
+				}
+			case "pause":
+				if err := e.a.PauseSchedule(ctx, "sandbox", fleet.Name, true); err != nil {
+					t.Fatal(err)
+				}
+				unblock()
+				if got := await(first); got.err == nil || !strings.Contains(got.err.Error(), "paused") {
+					t.Fatalf("pause guard was not rechecked: %+v", got)
+				}
+			case "cancel":
+				cancel()
+				if got := await(first); !errors.Is(got.err, context.Canceled) {
+					t.Fatalf("cancellation was not propagated: %+v", got)
+				}
+			case "backlog":
+				if err := e.st.CreateRun(ctx, &store.Run{ID: "active", Project: "sandbox", Status: store.RunRunning}); err != nil {
+					t.Fatal(err)
+				}
+				unblock()
+				if got := await(first); got.err != nil || got.st == nil || got.st.LastStatus != "skipped" || !strings.Contains(got.st.LastReason, "1 run(s) active") {
+					t.Fatalf("backlog guard was not rechecked: %+v", got)
+				}
+			case "open PRs":
+				unblock()
+				if got := await(first); got.err != nil || got.st == nil || got.st.LastStatus != "skipped" || !strings.Contains(got.st.LastReason, "2 ai-flow pull request(s)") {
+					t.Fatalf("open PR guard was not refreshed: %+v", got)
+				}
+			}
+			if action != "tick" {
+				tasks, err := e.st.ListTasks(ctx)
+				if err != nil || len(tasks) != 0 {
+					t.Fatalf("abandoned attempt enqueued work: tasks=%v, err=%v", tasks, err)
+				}
+				// Force bypasses the guard but must still acquire the worker slot.
+				got := await(trigger(ctx, true))
+				if got.err != nil || got.st == nil || got.st.LastStatus != "started" {
+					t.Fatalf("worker slot not released: %+v", got)
+				}
+				taskID = got.st.LastTaskID
+			}
+			for e.a.Planning(taskID) && ctx.Err() == nil {
+				time.Sleep(time.Millisecond)
+			}
+		})
 	}
 }

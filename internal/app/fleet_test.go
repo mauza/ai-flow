@@ -126,6 +126,15 @@ func TestFleetEvidenceWindowExcludesOlderRuns(t *testing.T) {
 	}
 }
 
+func renderFleetForTest(t *testing.T, secs []fleetSection, budget int) string {
+	t.Helper()
+	got, err := renderFleet(t.Context(), "7d", secs, budget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
 func TestFleetEvidenceTrimsLowestImpactToBudget(t *testing.T) {
 	var items []fleetItem
 	for i := 0; i < 400; i++ {
@@ -133,7 +142,7 @@ func TestFleetEvidenceTrimsLowestImpactToBudget(t *testing.T) {
 	}
 	items = append(items, fleetItem{"THE WORST", 5000}, fleetItem{"low impact tail", 1})
 	secs := []fleetSection{{title: "Failed runs by cause", items: items}, {title: "Quota", items: []fleetItem{{"a: mode hold", 700}}}}
-	got := renderFleet("7d", secs, 4<<10)
+	got := renderFleetForTest(t, secs, 4<<10)
 	if len(got) > 4<<10 {
 		t.Fatalf("%d bytes over budget", len(got))
 	}
@@ -157,7 +166,7 @@ func TestFleetBudgetPreservesPriorityAndOrder(t *testing.T) {
 		{title: "B", items: []fleetItem{{line("last tie"), 50}, {line("lowest"), 1}}, note: "nothing remains"},
 	}
 	const budget = 500
-	got := renderFleet("7d", secs, budget)
+	got := renderFleetForTest(t, secs, budget)
 	if len(got) > budget || !strings.Contains(got, "### A\n\n- "+line("first tie")+"\n- "+line("highest")+"\n") ||
 		!strings.Contains(got, "### B\n\n- nothing remains\n") || !strings.Contains(got, "lowest impact first: 1 from A, 2 from B.") {
 		t.Fatalf("want highest and earliest tie in original order, with three drops counted:\n%s", got)
@@ -168,21 +177,21 @@ func TestFleetBudgetBoundaries(t *testing.T) {
 	sections := func() []fleetSection {
 		return []fleetSection{{title: "Evidence", items: []fleetItem{{strings.Repeat("x", 128) + "\u00e9", 1}}, note: "none"}}
 	}
-	full := renderFleet("7d", sections(), fleetBudget)
+	full := renderFleetForTest(t, sections(), fleetBudget)
 	t.Run("exact_fit", func(t *testing.T) {
-		if got := renderFleet("7d", sections(), len(full)); got != full || strings.Contains(got, "Trimmed") {
+		if got := renderFleetForTest(t, sections(), len(full)); got != full || strings.Contains(got, "Trimmed") {
 			t.Fatalf("exact byte budget should keep all evidence: %q", got)
 		}
 	})
 	t.Run("one_byte_short", func(t *testing.T) {
 		budget := len(full) - 1
-		if got := renderFleet("7d", sections(), budget); len(got) > budget || !strings.Contains(got, "lowest impact first: 1 from Evidence.") {
+		if got := renderFleetForTest(t, sections(), budget); len(got) > budget || !strings.Contains(got, "lowest impact first: 1 from Evidence.") {
 			t.Fatalf("one byte short should drop the item and account for it: %q", got)
 		}
 	})
 	t.Run("report_overhead_exceeds_budget", func(t *testing.T) {
 		const budget = 32
-		if got := renderFleet("7d", sections(), budget); len(got) > budget {
+		if got := renderFleetForTest(t, sections(), budget); len(got) > budget {
 			t.Fatalf("report is %d bytes for a %d-byte budget, even after all items were dropped", len(got), budget)
 		}
 	})
