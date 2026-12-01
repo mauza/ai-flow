@@ -51,7 +51,7 @@ func (t *Tracker) RecordVisitQuotaReport(upstream string, visit *store.Visit, re
 		if prev := t.pending[upstream]; prev.Until.After(now) {
 			confirmed = minTime(prev.Reset, next.Reset)
 			set[exhaustedKeyPrefix+upstream] = quotaTime(confirmed)
-			del = append(del, pendingKey)
+			del = append(del, pendingKey, legacyExhaustedKeyPrefix+upstream)
 		} else {
 			encoded, _ := json.Marshal(next) // both times are derived from the server clock
 			set[pendingKey] = string(encoded)

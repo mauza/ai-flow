@@ -256,12 +256,25 @@ func TestBrokerLLMAntigravityQuotaExhausted(t *testing.T) {
 	b.cfg.Env.LLM.Upstreams["antigravity"] = config.Upstream{Type: config.UpstreamAntigravity, AuthEnv: "TEST_BROKER_AGY_TOKEN", Binary: fakeAgy}
 	b.cfg.Catalog.Models["gemini-4-neon-high"] = &config.Model{Upstream: "antigravity", Model: "gemini-4-neon-high", ContextTokens: 400000}
 	c.Models = append(c.Models, "gemini-4-neon-high")
+	tracker := quota.New(b.cfg, b.store)
+	now := time.Now()
+	tracker.RecordVisitQuotaReport("home", &store.Visit{RunID: "other", Seq: 1}, now, 6*time.Hour)
+	var quotaUp string
 	var quotaIn time.Duration
-	b.SetQuotaHook(func(_ string, resetIn time.Duration) { quotaIn = resetIn })
+	b.SetQuotaHook(func(upstream string, resetIn time.Duration) {
+		quotaUp, quotaIn = upstream, resetIn
+		tracker.RecordQuotaExhausted(upstream, resetIn)
+	})
 
 	w := httptest.NewRecorder()
 	b.llmChat(w, httptest.NewRequest("POST", "/llm/v1/chat/completions", strings.NewReader(`{"model":"gemini-4-neon-high","messages":[{"role":"user","content":"go"}]}`)), c)
-	if w.Code != 429 || !strings.Contains(w.Body.String(), flow.LimitQuotaExhausted) || quotaIn != 4*time.Hour {
-		t.Fatalf("status %d body %s quotaIn %v", w.Code, w.Body.String(), quotaIn)
+	if w.Code != 429 || !strings.Contains(w.Body.String(), flow.LimitQuotaExhausted) || quotaUp != "antigravity" || quotaIn != 4*time.Hour {
+		t.Fatalf("status %d body %s quota upstream %q reset %v", w.Code, w.Body.String(), quotaUp, quotaIn)
+	}
+	if until, held := tracker.Unavailable("antigravity"); !held || until.Before(now.Add(4*time.Hour)) {
+		t.Fatalf("provider hold = %v (%t), want at least four hours from request start", until, held)
+	}
+	if until, held := tracker.Unavailable("home"); !held || !until.Equal(now.Add(time.Hour)) {
+		t.Fatalf("unrelated hold = %v (%t), want unchanged provisional hold", until, held)
 	}
 }

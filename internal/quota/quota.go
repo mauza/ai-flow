@@ -167,7 +167,8 @@ type StateStore interface {
 }
 
 const (
-	exhaustedKeyPrefix = "quota/exhausted/"
+	exhaustedKeyPrefix       = "quota/confirmed/"
+	legacyExhaustedKeyPrefix = "quota/exhausted/"
 	// defaultExhaustedFor applies when the upstream gives no reset time.
 	defaultExhaustedFor = 5 * time.Hour
 	// MaxExhaustedFor bounds any reported hold: a week is the longest quota
@@ -199,18 +200,32 @@ func (t *Tracker) SetStateStore(ctx context.Context, kv StateStore) error {
 	t.kv = kv
 	now := t.now()
 	for k, v := range rows {
-		if upstream, ok := strings.CutPrefix(k, exhaustedKeyPrefix); ok {
-			if until, err := time.Parse(time.RFC3339Nano, v); err == nil && until.After(now) {
-				bounded := minTime(until, now.Add(MaxExhaustedFor))
-				t.exhausted[upstream] = bounded
-				// Store the bound, or every restart would grant a fresh week.
-				if !bounded.Equal(until) {
-					if err := kv.SetKV(ctx, k, quotaTime(bounded)); err != nil {
-						slog.Warn("persist clamped quota exhaustion", "upstream", upstream, "err", err)
-					}
-				}
+		maxHold := MaxExhaustedFor
+		upstream, ok := strings.CutPrefix(k, exhaustedKeyPrefix)
+		if !ok {
+			upstream, ok = strings.CutPrefix(k, legacyExhaustedKeyPrefix)
+			if !ok {
+				continue
+			}
+			if _, replaced := rows[exhaustedKeyPrefix+upstream]; replaced {
+				continue
+			}
+			// Old rows did not distinguish provider errors from pod reports.
+			// Honor a short hold without turning it into corroborating evidence.
+			maxHold = unconfirmedFor
+		}
+		until, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil || !until.After(now) {
+			continue
+		}
+		bounded := minTime(until, now.Add(maxHold))
+		// Persist the bound before using it so restarts cannot renew the hold.
+		if !bounded.Equal(until) {
+			if err := kv.SetKV(ctx, k, quotaTime(bounded)); err != nil {
+				return fmt.Errorf("persist quota hold bound for %q: %w", upstream, err)
 			}
 		}
+		t.exhausted[upstream] = bounded
 	}
 	return t.loadVisitQuotaState(rows)
 }
@@ -228,7 +243,7 @@ func (t *Tracker) RecordQuotaExhausted(upstream string, resetIn time.Duration) {
 	delete(t.pending, upstream)
 	if t.kv != nil {
 		set := map[string]string{exhaustedKeyPrefix + upstream: quotaTime(until)}
-		if err := t.kv.WriteKV(context.Background(), set, []string{pendingKeyPrefix + upstream}); err != nil {
+		if err := t.kv.WriteKV(context.Background(), set, []string{pendingKeyPrefix + upstream, legacyExhaustedKeyPrefix + upstream}); err != nil {
 			slog.Warn("persist quota exhaustion", "upstream", upstream, "err", err)
 		}
 	}

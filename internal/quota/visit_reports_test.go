@@ -1,6 +1,9 @@
 package quota
 
 import (
+	"context"
+	"errors"
+	"maps"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -134,6 +137,126 @@ func TestVisitQuotaReportConcurrentAndPersisted(t *testing.T) {
 			tr.RecordVisitQuotaReport(scope, second, now, 4*time.Hour)
 			checkVisitHold(t, tr, scope, time.Time{})
 		})
+	}
+}
+
+func TestVisitQuotaReportUsesEarlierAbsoluteReset(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		first, second time.Duration
+		want          time.Duration
+	}{
+		{"longer duration arrives first", 4 * time.Hour, 3*time.Hour + 50*time.Minute, 4 * time.Hour},
+		{"second absolute reset is earlier", 5 * time.Hour, 3 * time.Hour, 3*time.Hour + 20*time.Minute},
+		{"shorter duration arrives first", 3*time.Hour + 50*time.Minute, 4 * time.Hour, 3*time.Hour + 50*time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const scope = "antigravity"
+			start := time.Unix(2_000_000, 0)
+			now := start
+			tr := New(testConfig(""), fakeUsage{})
+			tr.now = func() time.Time { return now }
+			tr.RecordVisitQuotaReport(scope, &store.Visit{RunID: "a", Seq: 1}, now, tc.first)
+			now = start.Add(20 * time.Minute)
+			tr.RecordVisitQuotaReport(scope, &store.Visit{RunID: "b", Seq: 1}, now, tc.second)
+			checkVisitHold(t, tr, scope, start.Add(tc.want))
+		})
+	}
+}
+
+type failingVisitQuotaKV struct {
+	memKV
+	fail bool
+}
+
+func (kv *failingVisitQuotaKV) WriteKV(ctx context.Context, set map[string]string, del []string) error {
+	if kv.fail {
+		return errors.New("injected quota write failure")
+	}
+	return kv.memKV.WriteKV(ctx, set, del)
+}
+
+func TestVisitQuotaReportWriteFailure(t *testing.T) {
+	for _, phase := range []string{"initial", "promotion"} {
+		t.Run(phase, func(t *testing.T) {
+			const scope = "antigravity"
+			now := time.Unix(2_000_000, 0)
+			kv := &failingVisitQuotaKV{memKV: memKV{}}
+			load := func() *Tracker {
+				t.Helper()
+				tr := New(testConfig(""), fakeUsage{})
+				tr.now = func() time.Time { return now }
+				if err := tr.SetStateStore(t.Context(), kv); err != nil {
+					t.Fatal(err)
+				}
+				return tr
+			}
+			tr := load()
+			var before time.Time
+			after := now.Add(time.Hour)
+			if phase == "promotion" {
+				tr.RecordVisitQuotaReport(scope, &store.Visit{RunID: "first", Seq: 1}, now, 3*time.Hour)
+				before, after = now.Add(time.Hour), now.Add(3*time.Hour)
+			}
+			report := &store.Visit{RunID: "retry", Seq: 1}
+			stored := maps.Clone(kv.memKV)
+			kv.fail = true
+			tr.RecordVisitQuotaReport(scope, report, now, 4*time.Hour)
+			if !maps.Equal(kv.memKV, stored) {
+				t.Fatalf("failed write changed stored state: got %v, want %v", kv.memKV, stored)
+			}
+			checkVisitHold(t, tr, scope, before)
+			reloaded := load()
+			checkVisitHold(t, reloaded, scope, before)
+
+			kv.fail = false
+			// Both the live and restored trackers must accept the failed visit's retry.
+			tr.RecordVisitQuotaReport(scope, report, now, 4*time.Hour)
+			checkVisitHold(t, tr, scope, after)
+			reloaded.RecordVisitQuotaReport(scope, report, now, 4*time.Hour)
+			checkVisitHold(t, reloaded, scope, after)
+			checkVisitHold(t, load(), scope, after)
+		})
+	}
+}
+
+func TestVisitQuotaReceiptPruning(t *testing.T) {
+	const scope = "antigravity"
+	now := time.Unix(2_000_000, 0)
+	deadline := now.Add(2 * time.Hour)
+	v := &store.Visit{RunID: "run", Seq: 1, Deadline: deadline.UnixMilli()}
+	kv := memKV{}
+	load := func() *Tracker {
+		t.Helper()
+		tr := New(testConfig(""), fakeUsage{})
+		tr.now = func() time.Time { return now }
+		if err := tr.SetStateStore(t.Context(), kv); err != nil {
+			t.Fatal(err)
+		}
+		return tr
+	}
+	tr := load()
+	tr.RecordVisitQuotaReport(scope, v, now, 4*time.Hour)
+	now = deadline.Add(-time.Nanosecond)
+	tr.pruneVisitReceipts(t.Context())
+	key := receiptKeyPrefix + "run/1"
+	if _, ok := kv[key]; !ok {
+		t.Fatal("receipt removed before visit deadline")
+	}
+	tr.RecordVisitQuotaReport(scope, v, now, 4*time.Hour)
+	checkVisitHold(t, tr, scope, time.Time{})
+
+	now = deadline
+	tr.pruneVisitReceipts(t.Context())
+	if _, ok := kv[key]; ok || len(tr.seen) != 0 {
+		t.Fatal("receipt retained at visit deadline")
+	}
+	for _, tracker := range []*Tracker{tr, load()} {
+		tracker.RecordVisitQuotaReport(scope, v, now, 4*time.Hour)
+		checkVisitHold(t, tracker, scope, time.Time{})
+	}
+	if _, ok := kv[key]; ok {
+		t.Fatal("expired replay recreated receipt")
 	}
 }
 
