@@ -20,12 +20,17 @@ import (
 	"github.com/mauza/ai-flow/internal/store"
 )
 
+const quotaFailFlow = quotaFlow + `      llm:
+        on_limit:
+          quota_exhausted: {action: fail}
+`
+
 func TestTerminalLLMQuotaCostsNoCardAttempt(t *testing.T) {
-	a, run, execute := startCardAttempt(t, quotaFlow, http.StatusTooManyRequests,
+	a, run, execute := startCardAttempt(t, quotaFailFlow, http.StatusTooManyRequests,
 		`{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}`)
 	v := execute("ask")
 	assertQuotaVisit(t, v)
-	assertCardAttempts(t, a, run.ID, "ask: "+flow.LimitQuotaExhausted+":", 0)
+	assertCardAttempts(t, a, run.ID, "ask: "+flow.LimitQuotaExhausted+":", flow.LimitQuotaExhausted, 0)
 }
 
 func TestRecoveredQuotaThenNonQuotaFailureCostsOneCardAttempt(t *testing.T) {
@@ -38,7 +43,7 @@ exit 3
 	}
 	t.Setenv("AI_FLOW_AGY", agy)
 	t.Setenv("ANTIGRAVITY_OAUTH_TOKEN", `{"token":"dummy"}`)
-	src := strings.Replace(quotaFlow, "start: ask\n  nodes:", `start: agent
+	src := strings.Replace(quotaFailFlow, "start: ask\n  nodes:", `start: agent
   nodes:
     agent:
       type: agent
@@ -58,12 +63,10 @@ exit 3
 			"data: [DONE]\n\n")
 	first := execute("agent")
 	assertQuotaVisit(t, first)
-	if failed, err := a.Store.GetRun(t.Context(), run.ID); err != nil || failed.Status != store.RunFailed {
-		t.Fatalf("quota visit did not fail the run: %+v, %v", failed, err)
-	}
+	assertCardAttempts(t, a, run.ID, "agent: "+flow.LimitQuotaExhausted+":", flow.LimitQuotaExhausted, 0)
 
 	resumed, err := a.Engine.Resume(t.Context(), run.ID, "ask", "Quota failure recovered", "test")
-	if err != nil || resumed.Status != store.RunRunning || resumed.Resumes != 1 {
+	if err != nil || resumed.Status != store.RunRunning || resumed.Resumes != 1 || resumed.TerminalCause != "" {
 		t.Fatalf("want same run resumed at ask: %+v, %v", resumed, err)
 	}
 	last := execute("ask")
@@ -72,7 +75,74 @@ exit 3
 	if last.Seq <= first.Seq || last.Status != store.VisitSucceeded || last.Outcome != "rejected" || last.Error != "" {
 		t.Fatalf("want completed non-quota visit routing to $fail: %+v", last)
 	}
-	assertCardAttempts(t, a, run.ID, "ask \u2192 rejected: Acceptance check rejected the change", 1)
+	assertCardAttempts(t, a, run.ID, "ask \u2192 rejected: Acceptance check rejected the change", "other", 1)
+}
+
+func TestLLMQuotaOutcomeUsesTerminalEdge(t *testing.T) {
+	for _, tc := range []struct {
+		target, cause string
+		attempts      int
+	}{
+		{"$fail", flow.LimitQuotaExhausted, 0},
+		{"reject", "other", 1},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			src := strings.Replace(quotaFlow, "next: {ok: $success}", "next: {ok: $success, limit: "+tc.target+"}", 1) + `      llm:
+        on_limit:
+          quota_exhausted: {action: outcome}
+`
+			if tc.target == "reject" {
+				src += `    reject:
+      type: gate
+      outcomes: [stop]
+      next: {stop: $fail}
+`
+			}
+			a, run, execute := startCardAttempt(t, src, http.StatusTooManyRequests,
+				`{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}`)
+			v := execute("ask")
+			if v.Status != store.VisitSucceeded || v.Outcome != flow.OutcomeLimit {
+				t.Fatalf("want a routed limit outcome: %+v", v)
+			}
+			prefix := "ask \u2192 limit:"
+			if tc.target == "reject" {
+				gate, err := a.Store.LastVisit(t.Context(), run.ID)
+				if err != nil || gate.Node != "reject" || gate.Status != store.VisitWaiting {
+					t.Fatalf("want quota outcome to reach the gate: %+v, %v", gate, err)
+				}
+				if err := a.Engine.Decide(t.Context(), run.ID, gate.Seq, "stop", "test", ""); err != nil {
+					t.Fatal(err)
+				}
+				prefix = "reject \u2192 stop:"
+			}
+			assertCardAttempts(t, a, run.ID, prefix, tc.cause, tc.attempts)
+		})
+	}
+}
+
+func TestLegacyQuotaLookingFailureCostsOneCardAttempt(t *testing.T) {
+	a, run, execute := startCardAttempt(t, quotaFailFlow, http.StatusTooManyRequests,
+		`{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}`)
+	assertQuotaVisit(t, execute("ask"))
+	// Simulate a terminal row written before terminal causes were recorded.
+	if err := a.Store.UpdateRun(t.Context(), run.ID, map[string]any{"terminal_cause": ""}); err != nil {
+		t.Fatal(err)
+	}
+	assertCardAttempts(t, a, run.ID, "ask: "+flow.LimitQuotaExhausted+":", "", 1)
+}
+
+func TestTerminalLLMRateLimitCostsOneCardAttempt(t *testing.T) {
+	src := quotaFlow + `      llm:
+        on_limit:
+          rate_limited: {action: fail}
+`
+	a, run, execute := startCardAttempt(t, src, http.StatusTooManyRequests,
+		`{"error":{"code":"rate_limit_exceeded","message":"Too many requests"}}`)
+	v := execute("ask")
+	if v.Status != store.VisitError {
+		t.Fatalf("want a rate limit error, got %+v", v)
+	}
+	assertCardAttempts(t, a, run.ID, "ask: "+flow.LimitRateLimited+":", flow.LimitRateLimited, 1)
 }
 
 func startCardAttempt(t *testing.T, src string, status int, body string) (*App, *store.Run, func(string) *store.Visit) {
@@ -108,10 +178,7 @@ func startCardAttempt(t *testing.T, src string, status int, body string) (*App, 
 	a.Cfg.Env.Server.PodURL = pod.URL
 	t.Setenv(runner.EnvPodURL, pod.URL)
 
-	fv := saveQuotaFlow(t, a, src+`      llm:
-        on_limit:
-          quota_exhausted: {action: fail}
-`)
+	fv := saveQuotaFlow(t, a, src)
 	task := &store.Task{ID: "card-task", Source: "schedule", Project: "sandbox", Title: "Review card", FlowName: fv.Name, Status: store.TaskFlowReady}
 	if err := a.Store.CreateTask(ctx, task); err != nil {
 		t.Fatal(err)
@@ -159,7 +226,7 @@ func assertQuotaVisit(t *testing.T, v *store.Visit) {
 	}
 }
 
-func assertCardAttempts(t *testing.T, a *App, runID, errorPrefix string, want int) {
+func assertCardAttempts(t *testing.T, a *App, runID, errorPrefix, cause string, want int) {
 	t.Helper()
 	works, err := a.MapWorks(t.Context(), "sandbox", "attempts")
 	if err != nil || len(works) != 1 {
@@ -168,6 +235,9 @@ func assertCardAttempts(t *testing.T, a *App, runID, errorPrefix string, want in
 	w := works[0]
 	if w.Run == nil || w.Run.ID != runID || w.Run.Status != store.RunFailed || w.Task.Status != store.TaskFailed || !strings.HasPrefix(w.Run.Error, errorPrefix) {
 		t.Fatalf("want terminal failure %q, got run=%+v task=%+v", errorPrefix, w.Run, w.Task)
+	}
+	if w.Run.TerminalCause != cause {
+		t.Errorf("terminal cause = %q, want %q", w.Run.TerminalCause, cause)
 	}
 	// Make this failure old enough to retry without sleeping or updating timestamps.
 	for _, cap := range []int{1, 2} {

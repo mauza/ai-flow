@@ -407,15 +407,16 @@ type Run struct {
 	SteerNote      string          `json:"steer_note,omitempty"`      // latest mid-flight human steering note
 	SteerSeq       int             `json:"steer_seq,omitempty"`       // last visit seq when steer_note was recorded
 	ExtraVisits    int             `json:"extra_visits,omitempty"`    // extra loop rounds granted by a human at a gate
+	TerminalCause  string          `json:"terminal_cause,omitempty"`  // empty until finished, or on legacy rows
 }
 
-const runCols = `id, flow_name, flow_version, task_id, project, status, current_node, branch, base, pr_url, error, diff, cost_usd, tokens, created_at, started_at, finished_at, snapshot, resume_seq, resumes, resume_note, pause_requested, steer_note, steer_seq, extra_visits`
+const runCols = `id, flow_name, flow_version, task_id, project, status, current_node, branch, base, pr_url, error, diff, cost_usd, tokens, created_at, started_at, finished_at, snapshot, resume_seq, resumes, resume_note, pause_requested, steer_note, steer_seq, extra_visits, terminal_cause`
 
 func scanRun(row interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
 	var diff, snapshot string
 	var pauseInt int
-	err := row.Scan(&r.ID, &r.FlowName, &r.FlowVersion, &r.TaskID, &r.Project, &r.Status, &r.CurrentNode, &r.Branch, &r.Base, &r.PRURL, &r.Error, &diff, &r.CostUSD, &r.Tokens, &r.CreatedAt, &r.StartedAt, &r.FinishedAt, &snapshot, &r.ResumeSeq, &r.Resumes, &r.ResumeNote, &pauseInt, &r.SteerNote, &r.SteerSeq, &r.ExtraVisits)
+	err := row.Scan(&r.ID, &r.FlowName, &r.FlowVersion, &r.TaskID, &r.Project, &r.Status, &r.CurrentNode, &r.Branch, &r.Base, &r.PRURL, &r.Error, &diff, &r.CostUSD, &r.Tokens, &r.CreatedAt, &r.StartedAt, &r.FinishedAt, &snapshot, &r.ResumeSeq, &r.Resumes, &r.ResumeNote, &pauseInt, &r.SteerNote, &r.SteerSeq, &r.ExtraVisits, &r.TerminalCause)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -434,8 +435,8 @@ func (s *Store) CreateRun(ctx context.Context, r *Run) error {
 	if r.PauseRequested {
 		pauseInt = 1
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO runs (`+runCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		r.ID, r.FlowName, r.FlowVersion, r.TaskID, r.Project, r.Status, r.CurrentNode, r.Branch, r.Base, r.PRURL, r.Error, string(r.Diff), r.CostUSD, r.Tokens, r.CreatedAt, r.StartedAt, r.FinishedAt, string(r.Snapshot), r.ResumeSeq, r.Resumes, r.ResumeNote, pauseInt, r.SteerNote, r.SteerSeq, r.ExtraVisits)
+	_, err := s.db.ExecContext(ctx, `INSERT INTO runs (`+runCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		r.ID, r.FlowName, r.FlowVersion, r.TaskID, r.Project, r.Status, r.CurrentNode, r.Branch, r.Base, r.PRURL, r.Error, string(r.Diff), r.CostUSD, r.Tokens, r.CreatedAt, r.StartedAt, r.FinishedAt, string(r.Snapshot), r.ResumeSeq, r.Resumes, r.ResumeNote, pauseInt, r.SteerNote, r.SteerSeq, r.ExtraVisits, r.TerminalCause)
 	return err
 }
 

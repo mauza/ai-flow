@@ -79,10 +79,7 @@ Reply with a single JSON object and nothing else. It must match this JSON Schema
 		}
 		resp, err := shim.Complete(ctx, body)
 		if st := shim.StopInfo(); st != nil {
-			if st.Action == flow.ActOutcome {
-				return &protocol.Result{Outcome: flow.OutcomeLimit, Summary: fmt.Sprintf("Stopped by %s: %s", st.Kind, st.Message), Outputs: map[string]any{"limit": st.Kind}}
-			}
-			return &protocol.Result{Error: fmt.Sprintf("%s: %s", st.Kind, st.Message)}
+			return st.result()
 		}
 		if errors.Is(err, llm.ErrStreamInterrupted) && interrupted < 3 {
 			// A control-plane restart cuts streams through the LLM proxy; the

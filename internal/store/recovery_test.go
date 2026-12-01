@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/mauza/ai-flow/internal/flow"
 )
 
 func testStore(t *testing.T) *Store {
@@ -43,7 +45,7 @@ func TestMigrateOriginalDatabaseAndReopen(t *testing.T) {
 		check(t, err)
 		r, err := s.GetRun(ctx, "old")
 		check(t, err)
-		if r.CostUSD != 2.5 || len(r.Snapshot) != 0 {
+		if r.CostUSD != 2.5 || len(r.Snapshot) != 0 || r.TerminalCause != "" {
 			t.Fatalf("old row changed: %+v", r)
 		}
 		v, err := s.LastVisit(ctx, "old")
@@ -53,7 +55,7 @@ func TestMigrateOriginalDatabaseAndReopen(t *testing.T) {
 		}
 		var version int
 		check(t, s.db.QueryRow(`PRAGMA user_version`).Scan(&version))
-		if version != 8 {
+		if version != 9 {
 			t.Fatalf("version %d", version)
 		}
 		check(t, s.Ping(ctx))
@@ -134,13 +136,13 @@ func TestLifecycleAndVisitPointerTransactions(t *testing.T) {
 	check(t, s.CreateTask(ctx, &Task{ID: r.TaskID, Source: "test", Title: "task"}))
 	_, err = s.db.Exec(`CREATE TRIGGER fail_task BEFORE UPDATE ON tasks BEGIN SELECT RAISE(ABORT, 'injected task failure'); END`)
 	check(t, err)
-	if err := s.SetRunState(ctx, r, RunSucceeded, "", Now()); err == nil {
+	if err := s.SetRunStateWithCause(ctx, r, RunFailed, "provider unavailable", Now(), flow.LimitQuotaExhausted); err == nil {
 		t.Fatal("actual task write error was ignored")
 	}
 	fresh, err := s.GetRun(ctx, r.ID)
 	check(t, err)
-	if fresh.Status != RunRunning {
-		t.Fatal("partial lifecycle commit")
+	if fresh.Status != RunRunning || fresh.TerminalCause != "" {
+		t.Fatalf("partial lifecycle commit: %+v", fresh)
 	}
 	_, err = s.db.Exec(`DROP TRIGGER fail_task`)
 	check(t, err)

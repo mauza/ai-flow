@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+
+	"github.com/mauza/ai-flow/internal/flow"
 )
 
 // Version 0 is the original schema. Migrations and their version are committed
@@ -21,7 +24,7 @@ func migrate(db *sql.DB) error {
 	if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
-	if version > 8 {
+	if version > 9 {
 		return fmt.Errorf("unsupported database version %d", version)
 	}
 	if version == 0 {
@@ -198,6 +201,12 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if version < 9 {
+		if _, err := tx.Exec(`ALTER TABLE runs ADD COLUMN terminal_cause TEXT NOT NULL DEFAULT '';
+		PRAGMA user_version = 9;`); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 
@@ -262,8 +271,14 @@ func (s *Store) setRunState(ctx context.Context, r *Run, status, message string,
 		if status != RunFailed {
 			cause = "none"
 		}
+		fields["terminal_cause"] = cause
+		// Keep the existing metric categories while recording specific limit kinds.
+		metricCause := cause
+		if slices.Contains(flow.LimitKinds, cause) {
+			metricCause = "limit"
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO run_finishes(run_id,generation,project,outcome,cause)
-    SELECT id,resumes,project,?,? FROM runs WHERE id = ?`, status, cause, r.ID); err != nil {
+    SELECT id,resumes,project,?,? FROM runs WHERE id = ?`, status, metricCause, r.ID); err != nil {
 			return err
 		}
 		fields["finished_at"] = stamp
@@ -329,7 +344,7 @@ func (s *Store) ResumeRun(ctx context.Context, runID, node, typ, note string, re
 	if queued {
 		status = RunQueued
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, error = '', finished_at = 0, current_node = ?, resume_seq = ?, resumes = resumes + 1, resume_note = ?
+	res, err := tx.ExecContext(ctx, `UPDATE runs SET status = ?, error = '', terminal_cause = '', finished_at = 0, current_node = ?, resume_seq = ?, resumes = resumes + 1, resume_note = ?
 		WHERE id = ? AND status IN (?, ?)`, status, node, seq, note, runID, RunFailed, RunCanceled)
 	if err != nil {
 		return nil, err

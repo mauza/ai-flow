@@ -57,6 +57,17 @@ type LimitStop struct {
 	Message string
 }
 
+func (st *LimitStop) result() *protocol.Result {
+	res := &protocol.Result{Outputs: map[string]any{"limit": st.Kind}}
+	if st.Action == flow.ActOutcome {
+		res.Outcome = flow.OutcomeLimit
+		res.Summary = fmt.Sprintf("Stopped by %s: %s", st.Kind, st.Message)
+	} else {
+		res.Error = fmt.Sprintf("%s: %s", st.Kind, st.Message)
+	}
+	return res
+}
+
 func NewShim(access *protocol.LLMAccess, grant string) *Shim {
 	return &Shim{
 		upstream: strings.TrimSuffix(access.BaseURL, "/"),

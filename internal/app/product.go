@@ -176,11 +176,8 @@ func (a *App) MapWorks(ctx context.Context, project, mapID string) ([]*MapWork, 
 					w.PullRequestStatus = a.mapPullRequestStatus(ctx, w.Run, w.PullRequestStatus)
 				}
 			}
-			if w.Run.Status == store.RunFailed {
-				if vs, err := a.Store.Visits(ctx, w.Run.ID); err == nil {
-					w.QuotaLimited = quotaLimited(a.Cfg.Current(), vs)
-				}
-			}
+			// Legacy failures without a recorded cause spend an attempt too.
+			w.QuotaLimited = w.Run.Status == store.RunFailed && w.Run.TerminalCause == flow.LimitQuotaExhausted
 		}
 		out = append(out, &w)
 	}
