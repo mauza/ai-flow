@@ -153,18 +153,22 @@ type Tracker struct {
 	mu        sync.RWMutex
 	probes    map[string]*probeState
 	cooldowns map[string]time.Time
-	exhausted map[string]time.Time // reported quota exhaustion, until the upstream's reset
+	exhausted map[string]time.Time // confirmed quota exhaustion, until the upstream's reset
+	pending   map[string]quotaEvidence
+	seen      map[string]time.Time // visit receipt key -> visit deadline
 	kv        StateStore
 }
 
-// StateStore persists exhausted-until times across control-plane restarts.
+// StateStore persists holds and visit receipts across control-plane restarts.
 type StateStore interface {
 	SetKV(ctx context.Context, key, value string) error
 	ListKV(ctx context.Context, prefix string) (map[string]string, error)
+	WriteKV(ctx context.Context, set map[string]string, del []string) error
 }
 
 const (
-	exhaustedKeyPrefix = "quota/exhausted/"
+	exhaustedKeyPrefix       = "quota/confirmed/"
+	legacyExhaustedKeyPrefix = "quota/exhausted/"
 	// defaultExhaustedFor applies when the upstream gives no reset time.
 	defaultExhaustedFor = 5 * time.Hour
 	// MaxExhaustedFor bounds any reported hold: a week is the longest quota
@@ -182,61 +186,74 @@ func New(cfg *config.Config, st UsageReader) *Tracker {
 		probes:    map[string]*probeState{},
 		cooldowns: map[string]time.Time{},
 		exhausted: map[string]time.Time{},
+		pending:   map[string]quotaEvidence{},
+		seen:      map[string]time.Time{},
 	}
 }
 
-// SetStateStore makes quota exhaustion survive a restart; Run loads it.
-func (t *Tracker) SetStateStore(kv StateStore) { t.kv = kv }
-
-func (t *Tracker) loadState(ctx context.Context) {
-	if t.kv == nil {
-		return
-	}
-	rows, err := t.kv.ListKV(ctx, exhaustedKeyPrefix)
+// SetStateStore restores and enables durable quota state. Call before serving.
+func (t *Tracker) SetStateStore(ctx context.Context, kv StateStore) error {
+	rows, err := kv.ListKV(ctx, "quota/")
 	if err != nil {
-		slog.Warn("load quota exhaustion", "err", err)
-		return
+		return err
 	}
-	clamped := map[string]time.Time{}
-	t.mu.Lock()
+	t.kv = kv
+	now := t.now()
 	for k, v := range rows {
-		if until, err := time.Parse(time.RFC3339, v); err == nil && until.After(t.now()) {
-			upstream := strings.TrimPrefix(k, exhaustedKeyPrefix)
-			bounded := minTime(until, t.now().Add(MaxExhaustedFor))
-			t.exhausted[upstream] = bounded
-			if !bounded.Equal(until) {
-				clamped[upstream] = bounded
+		maxHold := MaxExhaustedFor
+		upstream, ok := strings.CutPrefix(k, exhaustedKeyPrefix)
+		if !ok {
+			upstream, ok = strings.CutPrefix(k, legacyExhaustedKeyPrefix)
+			if !ok {
+				continue
+			}
+			if _, replaced := rows[exhaustedKeyPrefix+upstream]; replaced {
+				continue
+			}
+			// Old rows did not distinguish provider errors from pod reports.
+			// Honor a short hold without turning it into corroborating evidence.
+			maxHold = unconfirmedFor
+		}
+		until, err := time.Parse(time.RFC3339Nano, v)
+		if err != nil || !until.After(now) {
+			continue
+		}
+		bounded := minTime(until, now.Add(maxHold))
+		// Persist the bound before using it so restarts cannot renew the hold.
+		if !bounded.Equal(until) {
+			if err := kv.SetKV(ctx, k, quotaTime(bounded)); err != nil {
+				return fmt.Errorf("persist quota hold bound for %q: %w", upstream, err)
 			}
 		}
+		t.exhausted[upstream] = bounded
 	}
-	t.mu.Unlock()
-	// Store the bound, or every restart would grant a fresh week.
-	for upstream, until := range clamped {
-		if err := t.kv.SetKV(ctx, exhaustedKeyPrefix+upstream, until.UTC().Format(time.RFC3339)); err != nil {
-			slog.Warn("persist clamped quota exhaustion", "upstream", upstream, "err", err)
-		}
-	}
+	return t.loadVisitQuotaState(rows)
 }
 
-// RecordQuotaExhausted marks an upstream unavailable until its quota resets
-// (resetIn from the error message; defaultExhaustedFor when unknown). Unlike a
-// rate-limit cooldown it is not clamped: a weekly quota can be days out.
+// RecordQuotaExhausted marks an upstream unavailable based on a provider error
+// (defaultExhaustedFor when the reset is unknown), capped at MaxExhaustedFor.
 func (t *Tracker) RecordQuotaExhausted(upstream string, resetIn time.Duration) {
 	if upstream == "" {
 		return
 	}
-	if resetIn <= 0 {
-		resetIn = defaultExhaustedFor
-	}
-	until := t.now().Add(min(resetIn, MaxExhaustedFor))
+	until := t.now().Add(quotaReset(resetIn))
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.exhausted[upstream] = until
-	t.mu.Unlock()
+	delete(t.pending, upstream)
 	if t.kv != nil {
-		if err := t.kv.SetKV(context.Background(), exhaustedKeyPrefix+upstream, until.UTC().Format(time.RFC3339)); err != nil {
+		set := map[string]string{exhaustedKeyPrefix + upstream: quotaTime(until)}
+		if err := t.kv.WriteKV(context.Background(), set, []string{pendingKeyPrefix + upstream, legacyExhaustedKeyPrefix + upstream}); err != nil {
 			slog.Warn("persist quota exhaustion", "upstream", upstream, "err", err)
 		}
 	}
+}
+
+func quotaReset(resetIn time.Duration) time.Duration {
+	if resetIn <= 0 {
+		return defaultExhaustedFor
+	}
+	return min(resetIn, MaxExhaustedFor)
 }
 
 func minTime(a, b time.Time) time.Time {
@@ -250,14 +267,13 @@ func minTime(a, b time.Time) time.Time {
 // until when.
 func (t *Tracker) Unavailable(upstream string) (time.Time, bool) {
 	t.mu.RLock()
-	until := t.exhausted[upstream]
+	until := t.holdUntil(upstream)
 	t.mu.RUnlock()
 	return until, until.After(t.now())
 }
 
 // Run polls upstream quota endpoints periodically and prunes old usage rows.
 func (t *Tracker) Run(ctx context.Context) {
-	t.loadState(ctx)
 	t.Refresh(ctx)
 	interval := t.cfg.Current().Env.LLM.Pacing.EffectivePollInterval()
 	if interval < 15*time.Second {
@@ -274,6 +290,7 @@ func (t *Tracker) Run(ctx context.Context) {
 		case <-poll.C:
 			t.Refresh(ctx)
 		case <-prune.C:
+			t.pruneVisitReceipts(ctx)
 			if t.st != nil {
 				cutoff := t.now().Add(-retentionWindow).UnixMilli()
 				if err := t.st.PruneLLMUsage(ctx, cutoff); err != nil {
@@ -673,7 +690,7 @@ func (t *Tracker) evalUpstream(cfg *config.Config, name string, up config.Upstre
 
 	t.mu.RLock()
 	ps := t.probes[name]
-	cd, ex := t.cooldowns[name], t.exhausted[name]
+	cd, ex := t.cooldowns[name], t.holdUntil(name)
 	t.mu.RUnlock()
 
 	if cd.After(now) {

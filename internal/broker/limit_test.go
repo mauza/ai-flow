@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mauza/ai-flow/internal/config"
@@ -34,17 +35,6 @@ func limitBroker(t *testing.T) (*Broker, string, *limitCalls) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	ctx := context.Background()
-	if err := st.CreateRun(ctx, &store.Run{ID: "lim", Status: store.RunRunning, CurrentNode: "work"}); err != nil {
-		t.Fatal(err)
-	}
-	v, err := st.AddVisit(ctx, "lim", "work", flow.TypeAgent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.UpdateVisit(ctx, "lim", v.Seq, map[string]any{"status": store.VisitRunning, "model": "gemini-4-neon-high"}); err != nil {
-		t.Fatal(err)
-	}
 	cfg := &config.Config{
 		Env: config.Environment{LLM: config.LLM{Upstreams: map[string]config.Upstream{
 			"antigravity": {Type: config.UpstreamAntigravity},
@@ -56,17 +46,34 @@ func limitBroker(t *testing.T) (*Broker, string, *limitCalls) {
 		}},
 	}
 	signer := grant.New([]byte("test-only-limit-signing-key"))
-	token, err := signer.Mint(grant.Claims{Kind: "grant", Run: "lim", Seq: v.Seq, Node: "work", Models: []string{"gemini-4-neon-high", "gpt-fallback"}}, time.Hour)
-	if err != nil {
-		t.Fatal(err)
-	}
 	b := New(cfg, st, nil, signer, &runtimeObjects{}, hub.New(), nil, nil)
+	token := addLimitVisit(t, b, "lim")
 	calls := &limitCalls{}
-	b.SetQuotaHook(func(up string, in time.Duration) {
+	b.SetVisitQuotaHook(func(up string, _ *store.Visit, _ time.Time, in time.Duration) {
 		calls.quotaUp, calls.quotaIn, calls.quotaHits = up, in, calls.quotaHits+1
 	})
 	b.SetLimitHook(func(up string, _ time.Duration) { calls.rateUp = up })
 	return b, token, calls
+}
+
+func addLimitVisit(t *testing.T, b *Broker, runID string) string {
+	t.Helper()
+	ctx := t.Context()
+	if err := b.store.CreateRun(ctx, &store.Run{ID: runID, Status: store.RunRunning, CurrentNode: "work"}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := b.store.AddVisit(ctx, runID, "work", flow.TypeAgent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.store.UpdateVisit(ctx, runID, v.Seq, map[string]any{"status": store.VisitRunning, "model": "gemini-4-neon-high"}); err != nil {
+		t.Fatal(err)
+	}
+	token, err := b.signer.Mint(grant.Claims{Kind: "grant", Run: runID, Seq: v.Seq, Node: "work", Models: []string{"gemini-4-neon-high", "gpt-fallback"}}, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
 }
 
 func postLimit(b *Broker, token, body string) int {
@@ -156,6 +163,85 @@ func TestBrokerLimitReportClampsTheReset(t *testing.T) {
 	}
 }
 
+func TestBrokerSharedQuotaHoldCorroboration(t *testing.T) {
+	const window = time.Hour
+	for _, scenario := range []string{"single_report", "same_visit_repeat", "independent_visit", "late_report"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b, first, _ := limitBroker(t)
+				tracker := quota.New(b.cfg, b.store)
+				if err := tracker.SetStateStore(t.Context(), b.store); err != nil {
+					t.Fatal(err)
+				}
+				b.SetVisitQuotaHook(tracker.RecordVisitQuotaReport)
+				post := func(token string) {
+					t.Helper()
+					w := runtimeRequest(b.Handler(), "POST", "/v1/limit", token, strings.NewReader(`{"kind":"quota_exhausted","reset_after_seconds":14400}`))
+					if w.Code != 204 {
+						t.Fatalf("POST /v1/limit: status %d, want 204; body: %s", w.Code, w.Body.String())
+					}
+				}
+				holdUntil := func() time.Time {
+					t.Helper()
+					until, held := tracker.Unavailable("antigravity")
+					if !held {
+						t.Fatal("accepted quota report did not create a shared hold")
+					}
+					return until
+				}
+				checkCap := func(since time.Time, report string) {
+					t.Helper()
+					if got := holdUntil().Sub(since); got > window {
+						t.Errorf("%s: shared hold is %s, want at most %s", report, got, window)
+					}
+				}
+
+				start := time.Now()
+				post(first)
+				switch scenario {
+				case "single_report":
+					checkCap(start, "one accepted report")
+				case "same_visit_repeat":
+					time.Sleep(10 * time.Minute)
+					post(first)
+					// A newly exchanged grant does not make this a distinct visit.
+					claims, err := b.signer.Verify(first, "grant")
+					if err != nil {
+						t.Fatal(err)
+					}
+					reminted, err := b.signer.Mint(*claims, time.Hour)
+					if err != nil {
+						t.Fatal(err)
+					}
+					post(reminted)
+					checkCap(start, "repeat from the same visit")
+					time.Sleep(50 * time.Minute)
+					post(reminted)
+					if until, held := tracker.Unavailable("antigravity"); held {
+						t.Errorf("replay re-armed the hold until %s", until)
+					}
+				case "independent_visit":
+					checkCap(start, "before independent corroboration")
+					time.Sleep(10 * time.Minute)
+					post(addLimitVisit(t, b, "independent"))
+					if got := holdUntil().Sub(time.Now()); got <= window {
+						t.Errorf("independent report within the window: shared hold remaining is %s, want more than %s", got, window)
+					}
+				case "late_report":
+					holdUntil()
+					time.Sleep(window + time.Second)
+					if until, held := tracker.Unavailable("antigravity"); held {
+						t.Errorf("shared hold did not expire after %s; remaining: %s", window, until.Sub(time.Now()))
+					}
+					late := time.Now()
+					post(addLimitVisit(t, b, "late"))
+					checkCap(late, "independent report after expiry")
+				}
+			})
+		})
+	}
+}
+
 // The llm-node path: a quota error from agy reports quota_exhausted with the
 // parsed reset, not a generic rate limit.
 func TestBrokerLLMAntigravityQuotaExhausted(t *testing.T) {
@@ -170,12 +256,25 @@ func TestBrokerLLMAntigravityQuotaExhausted(t *testing.T) {
 	b.cfg.Env.LLM.Upstreams["antigravity"] = config.Upstream{Type: config.UpstreamAntigravity, AuthEnv: "TEST_BROKER_AGY_TOKEN", Binary: fakeAgy}
 	b.cfg.Catalog.Models["gemini-4-neon-high"] = &config.Model{Upstream: "antigravity", Model: "gemini-4-neon-high", ContextTokens: 400000}
 	c.Models = append(c.Models, "gemini-4-neon-high")
+	tracker := quota.New(b.cfg, b.store)
+	now := time.Now()
+	tracker.RecordVisitQuotaReport("home", &store.Visit{RunID: "other", Seq: 1}, now, 6*time.Hour)
+	var quotaUp string
 	var quotaIn time.Duration
-	b.SetQuotaHook(func(_ string, resetIn time.Duration) { quotaIn = resetIn })
+	b.SetQuotaHook(func(upstream string, resetIn time.Duration) {
+		quotaUp, quotaIn = upstream, resetIn
+		tracker.RecordQuotaExhausted(upstream, resetIn)
+	})
 
 	w := httptest.NewRecorder()
 	b.llmChat(w, httptest.NewRequest("POST", "/llm/v1/chat/completions", strings.NewReader(`{"model":"gemini-4-neon-high","messages":[{"role":"user","content":"go"}]}`)), c)
-	if w.Code != 429 || !strings.Contains(w.Body.String(), flow.LimitQuotaExhausted) || quotaIn != 4*time.Hour {
-		t.Fatalf("status %d body %s quotaIn %v", w.Code, w.Body.String(), quotaIn)
+	if w.Code != 429 || !strings.Contains(w.Body.String(), flow.LimitQuotaExhausted) || quotaUp != "antigravity" || quotaIn != 4*time.Hour {
+		t.Fatalf("status %d body %s quota upstream %q reset %v", w.Code, w.Body.String(), quotaUp, quotaIn)
+	}
+	if until, held := tracker.Unavailable("antigravity"); !held || until.Before(now.Add(4*time.Hour)) {
+		t.Fatalf("provider hold = %v (%t), want at least four hours from request start", until, held)
+	}
+	if until, held := tracker.Unavailable("home"); !held || !until.Equal(now.Add(time.Hour)) {
+		t.Fatalf("unrelated hold = %v (%t), want unchanged provisional hold", until, held)
 	}
 }
