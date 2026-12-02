@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -233,6 +234,61 @@ func TestFleetBudgetHonorsCancellationAtSelection(t *testing.T) {
 	}
 	if !errors.Is(err, context.Canceled) || got != "" {
 		t.Fatalf("budget selection ignored cancellation: rendered %d bytes, err=%v; want no report and context.Canceled", len(got), err)
+	}
+}
+
+func TestFleetEvidenceCancellationDuringSelection(t *testing.T) {
+	const wait = 5 * time.Second
+	const budget = 1 << 10
+	line := strings.Repeat("x", budget)
+	// Even one of these lines exceeds the budget once report overhead is added,
+	// so dropping the first item cannot finish selection.
+	secs := []fleetSection{{title: "Evidence", items: []fleetItem{{line, 1}, {line, 2}}, note: "none"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	entered, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(func() {
+		cancel()
+		unblock()
+		select {
+		case <-done:
+		case <-time.After(wait):
+			t.Error("selector did not exit after cleanup released the drop hook")
+		}
+	})
+
+	var started int
+	var got string
+	var err error
+	go func() {
+		defer close(done)
+		got, err = renderFleetWithDropHook(ctx, "7d", secs, budget, func() {
+			started++
+			if started == 1 {
+				close(entered)
+				<-release
+			}
+		})
+	}()
+	select {
+	case <-entered:
+	case <-done:
+		t.Fatal("selector returned before starting the first drop")
+	case <-time.After(wait):
+		t.Fatal("selector did not reach the first drop")
+	}
+	cancel()
+	unblock()
+	select {
+	case <-done:
+	case <-time.After(wait):
+		t.Fatal("selector did not return after cancellation")
+	}
+	if started != 1 {
+		t.Errorf("selector started %d additional drop(s) after cancellation; want none", started-1)
+	}
+	if !errors.Is(err, context.Canceled) || got != "" {
+		t.Errorf("selection returned %d report bytes, err=%v; want no report and context.Canceled", len(got), err)
 	}
 }
 
