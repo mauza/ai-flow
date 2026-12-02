@@ -23,8 +23,12 @@ func (a *App) NorthStar(ctx context.Context, project string) string {
 	if a.Workspaces == nil || project == "" {
 		return ""
 	}
+	readFile := a.northStarReadFile
+	if readFile == nil {
+		readFile = os.ReadFile
+	}
 	local := func() string {
-		data, err := os.ReadFile(filepath.Join(a.Workspaces.WorkDir(project), "product", "README.md"))
+		data, err := readFile(filepath.Join(a.Workspaces.WorkDir(project), "product", "README.md"))
 		if err != nil {
 			return ""
 		}
