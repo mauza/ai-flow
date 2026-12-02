@@ -1,0 +1,21 @@
+title: Verify cancellation during fleet evidence selection
+activity: limits-and-models
+release: r1-measure-and-stop-waste
+order: 14
+persona: ai-flow
+story: As ai-flow I want fleet evidence selection to stop promptly when its context is cancelled so that bounded schedule work does not continue after it is no longer useful.
+description: The fleet-evidence run grade found its cancellation regression test cancels before selection begins, so it does not prove cancellation is honored during selection as required.
+acceptance:
+  - A regression test cancels the context while evidence selection is in progress and verifies selection returns promptly without completing further work.
+  - The test fails if the cancellation check inside selection is removed or ignored.
+metrics:
+  - self-r1-done
+status: todo
+depends_on:
+  - fleet-evidence-off-schedule-lock
+hypothesis: A deterministic cancellation-during-selection test will protect the shipped cancellation behavior from regressions without repeating the production fix.
+open_questions: []
+value: medium
+confidence: high
+outcome: inconclusive
+outcome_note: ''

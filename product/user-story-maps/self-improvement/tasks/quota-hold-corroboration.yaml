@@ -10,6 +10,7 @@ acceptance:
   - Tests for one report, two reports, and expiry.
 metrics:
   - self-r1-done
-status: todo
+status: done
 value: medium
 confidence: medium
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/76
