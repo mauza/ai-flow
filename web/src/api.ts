@@ -573,6 +573,7 @@ export interface AttentionReport {
     plan_issues: number;
     shipped_unmarked: number;
     open_questions: number;
+    aged_drafts?: number;
   };
   gates: AttentionGate[];
   failed_runs: AttentionFailedRun[];
@@ -580,6 +581,7 @@ export interface AttentionReport {
   plan_issues: AttentionPlanIssue[];
   shipped_unmarked: AttentionShipped[];
   open_questions: AttentionQuestion[];
+  aged_drafts?: { project: string; number: number; title: string; pr_url: string; created_at: number }[];
 }
 
 export interface NamedMetric {

@@ -50,6 +50,9 @@ func HasErrors(issues []Issue) bool {
 	return false
 }
 
+// DraftDeliveryGuidance is shared by planner prompts and validation repairs.
+const DraftDeliveryGuidance = `Proceed with a merge-ready PR only if required checks pass and review approves the final change. List optional verification gaps under "Not verified" in the PR body. If any required check or review fails or cannot run, fix and re-verify or report the failure and end at $fail; do not park the work in a draft.`
+
 var (
 	nameRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 	nodeIDRe  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,40}$`)
@@ -75,8 +78,8 @@ func Validate(r *Resolved, cfg *config.Config) []Issue {
 	return validate(r, cfg, false)
 }
 
-// ValidatePlanned checks a generated candidate. Planner policies do not
-// change validation of saved flows or active snapshots.
+// ValidatePlanned checks a generated candidate, including planner-only policies
+// that do not apply to saved flows or active snapshots.
 func ValidatePlanned(r *Resolved, cfg *config.Config) []Issue {
 	return validate(r, cfg, true)
 }
@@ -605,6 +608,12 @@ func (v *validator) checkWithValues(id string, n *Node) {
 		}
 	}
 	switch n.Action {
+	case "open_pull_request":
+		if v.r.Project != nil && v.r.Project.Spec.Review.ForbidsDrafts() {
+			if draft, set := n.With["draft"]; set && draft != false && draft != "false" {
+				v.errf(id, "with.draft", "review.drafts is false: omit draft or set it to literal false (no templates). %s", DraftDeliveryGuidance)
+			}
+		}
 	case "query_metrics":
 		if s, ok := literal("queries"); ok && strings.TrimSpace(s) != "" {
 			if _, err := config.ParseHealthQueries(s); err != nil {
@@ -982,9 +991,9 @@ func (v *validator) checkPRDelivery() {
 		}
 		seen[s] = true
 		opens := isAction(n, "open_pull_request")
-		if opens && !reported[s.id] {
+		if opens && !reported[s.id] && !v.r.Project.Spec.Review.ForbidsDrafts() {
 			if draft, set := n.With["draft"]; set && draft != false && draft != "false" {
-				v.errf(s.id, "with.draft", "this project requires merge-ready PRs: omit draft or set it to false")
+				v.errf(s.id, "with.draft", "this project requires merge-ready PRs: omit draft or set it to literal false. %s", DraftDeliveryGuidance)
 			}
 			reported[s.id] = true
 		}

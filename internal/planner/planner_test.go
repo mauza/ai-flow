@@ -142,6 +142,51 @@ func TestSplitReply(t *testing.T) {
 	}
 }
 
+func TestPlannerRepairsDraftPullRequest(t *testing.T) {
+	const src = `spec:
+  start: publish
+  nodes:
+    publish: {type: action, action: open_pull_request, with: {draft: true}, next: {done: $success}}
+`
+	cfg, err := config.Load("../../deploy/config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var drafts bool
+	cfg.Projects["sandbox"].Spec.Review = &config.Review{Drafts: &drafts}
+	cfg.Catalog.Planner.Stream = false
+	cfg.Catalog.Planner.MaxAttempts = 2
+	cfg.Catalog.Planner.Model = "test"
+	cfg.Catalog.Models["test"] = &config.Model{Upstream: "test", Model: "test"}
+	calls := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct{ Messages []llm.Message }
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		calls++
+		reply := src
+		if calls == 2 {
+			last := request.Messages[len(request.Messages)-1].Content
+			for _, want := range []string{"publish.with.draft", "literal false", "required checks pass", "review approves", "Not verified", "$fail"} {
+				if !strings.Contains(last, want) {
+					t.Errorf("repair missing %q: %s", want, last)
+				}
+			}
+			reply = strings.Replace(src, "draft: true", "draft: false", 1)
+		}
+		json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": "```yaml\n" + reply + "```"}}}})
+	}))
+	defer upstream.Close()
+	cfg.Env.LLM.Upstreams["test"] = config.Upstream{BaseURL: upstream.URL}
+	res, err := New(cfg, llm.New(cfg), nil).Plan(t.Context(), Request{FlowName: "test", Project: "sandbox"})
+	if err != nil || !res.Valid || res.Attempts != 2 || len(res.Repairs) != 1 {
+		t.Fatalf("expected repaired plan: %+v (%v)", res, err)
+	}
+}
+
 func TestPlannerRepairsParkedPullRequest(t *testing.T) {
 	const parked = `spec:
   start: pr

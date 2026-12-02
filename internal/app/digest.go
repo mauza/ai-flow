@@ -342,6 +342,9 @@ func RenderDigestMarkdown(s *ProjectSummary) string {
 		for _, f := range s.Attention.FailedRuns {
 			fmt.Fprintf(&b, "- **[Failed run]** `%s` (%s): %s\n", f.FlowName, f.RunID, oneLineClip(f.Error, 180))
 		}
+		for _, pr := range s.Attention.AgedDrafts {
+			fmt.Fprintf(&b, "- **[Aged draft]** [#%d](%s): %s\n", pr.Number, pr.PRURL, oneLineClip(pr.Title, 180))
+		}
 		for _, sh := range s.Attention.ShippedUnmarked {
 			pr := ""
 			if sh.PRURL != "" {
@@ -507,6 +510,9 @@ a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}ul{
 		}
 		for _, f := range s.Attention.FailedRuns {
 			fmt.Fprintf(&b, "<li><strong class=\"bad\">Failed</strong> <code>%s</code> (%s): %s</li>", esc(f.FlowName), esc(f.RunID), esc(oneLineClip(f.Error, 200)))
+		}
+		for _, pr := range s.Attention.AgedDrafts {
+			fmt.Fprintf(&b, "<li><strong class=\"warn\">Aged draft #%d</strong>: %s (%s)</li>", pr.Number, esc(oneLineClip(pr.Title, 200)), esc(pr.PRURL))
 		}
 		for _, sh := range s.Attention.ShippedUnmarked {
 			fmt.Fprintf(&b, "<li><strong class=\"good\">Verify shipment</strong> %s (%s)</li>", esc(sh.Title), esc(sh.MapTitle))

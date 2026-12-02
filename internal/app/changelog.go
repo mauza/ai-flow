@@ -303,8 +303,15 @@ func (a *App) collectChangelog(ctx context.Context, project string, start, end i
 	for _, cause := range slices.Sorted(maps.Keys(causes)) {
 		d.failed = append(d.failed, fmt.Sprintf("%s (%d run(s): %s)", cause, len(causes[cause]), strings.Join(causes[cause][:min(len(causes[cause]), 3)], ", ")))
 	}
-	if n, err := a.openPRs(ctx, project); err == nil && n > 0 {
+	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	n, drafts, err := a.draftStatus(pctx, project, time.Now())
+	cancel()
+	if err == nil && n > 0 {
 		d.waiting = append(d.waiting, fmt.Sprintf("%d open ai-flow pull request(s) on the repository", n))
+		for _, pr := range drafts {
+			d.waiting = append(d.waiting, fmt.Sprintf("Aged draft [#%d](%s): %s (opened %s)", pr.Number, pr.PRURL,
+				oneLineClip(pr.Title, 110), time.UnixMilli(pr.CreatedAt).UTC().Format(time.DateOnly)))
+		}
 	}
 	for _, sv := range a.ListSchedules(ctx, project) {
 		if sv.State.LastStatus == "skipped" || sv.State.LastStatus == "error" {

@@ -3,12 +3,13 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/mauza/ai-flow/internal/config"
-	"github.com/mauza/ai-flow/internal/flow"
 	"log/slog"
 	"strings"
 
+	"github.com/mauza/ai-flow/internal/config"
+	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/github"
 	"github.com/mauza/ai-flow/internal/northstar"
 	"github.com/mauza/ai-flow/internal/resolve"
@@ -602,10 +603,19 @@ func (e *Engine) runAction(ctx context.Context, r *store.Run, res *resolve.Resol
 }
 
 func (e *Engine) openPR(ctx context.Context, r *store.Run, res *resolve.Resolved, t *store.Task, with map[string]string) (*actionResult, error) {
+	cfg := e.cfg.Current()
+	forbidsDrafts := res.Project != nil && res.Project.Spec.Review.ForbidsDrafts()
+	if p := cfg.Projects[r.Project]; p != nil && p.Spec.Review.ForbidsDrafts() {
+		forbidsDrafts = true
+	}
+	draft, set := with["draft"]
+	if forbidsDrafts && set && draft != "false" {
+		return nil, rejectf("review.drafts is false: open_pull_request requires draft to be omitted or false")
+	}
 	if e.gh == nil {
 		return nil, rejectf("github is not configured")
 	}
-	g := e.cfg.Current().Catalog.Grants[res.Repo]
+	g := cfg.Catalog.Grants[res.Repo]
 	if g == nil {
 		return nil, rejectf("flow has no repo")
 	}
@@ -637,7 +647,10 @@ func (e *Engine) openPR(ctx context.Context, r *store.Run, res *resolve.Resolved
 		return nil, err
 	}
 	body += "\n\n" + footer
-	pr, err := e.gh.OpenPR(ctx, repo, r.Branch, r.Base, title, strings.TrimSpace(body), with["draft"] == "true")
+	pr, err := e.gh.OpenPRWithDraftPolicy(ctx, repo, r.Branch, r.Base, title, strings.TrimSpace(body), draft == "true", !forbidsDrafts)
+	if errors.Is(err, github.ErrDraftPRForbidden) {
+		return nil, rejection{err}
+	}
 	if err != nil {
 		return nil, err
 	}

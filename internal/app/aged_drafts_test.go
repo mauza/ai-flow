@@ -23,8 +23,7 @@ func testAgedDraftReports(t *testing.T, report func(t *testing.T, a *App, now ti
 	a, _ := reportApp(t, "")
 	cfg := a.Cfg.Current()
 	p := cfg.Projects["sandbox"]
-	// Decode non-strictly so missing behavior is detected by the report.
-	if err := yaml.Unmarshal([]byte("review: {draft_max_age: 53h}"), &p.Spec); err != nil {
+	if err := yaml.UnmarshalStrict([]byte("review: {draft_max_age: 53h}"), &p.Spec); err != nil {
 		t.Fatal(err)
 	}
 	cfg.Catalog.Grants[p.Spec.Repo].URL = "https://github.com/o/demo.git"
@@ -45,7 +44,11 @@ func testAgedDraftReports(t *testing.T, report func(t *testing.T, a *App, now ti
 				pull(72, true, "ai-flow/fresh", time.Hour),
 				pull(73, false, "ai-flow/ready", 96*time.Hour),
 				pull(74, true, "feature/foreign", 96*time.Hour),
+				pull(75, true, "ai-flow/closed", 96*time.Hour),
+				pull(76, true, "ai-flow/unknown-age", 96*time.Hour),
 			}
+			pulls[4].State = "closed"
+			pulls[5].CreatedAt = "unknown"
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method != http.MethodGet || r.URL.Path != "/repos/o/demo/pulls" || r.URL.Query().Get("state") != "open" {
 					t.Errorf("unexpected GitHub request: %s %s", r.Method, r.URL)
@@ -68,9 +71,9 @@ func assertAgedDraftReport(t *testing.T, text string, aged bool) {
 	if got := strings.Contains(text, draftPRBase+"71"); got != aged {
 		t.Errorf("aged draft PR #71 reported = %t, want %t; report: %s", got, aged, text)
 	}
-	for _, id := range []string{"72", "73", "74"} {
+	for _, id := range []string{"72", "73", "74", "75", "76"} {
 		if strings.Contains(text, draftPRBase+id) {
-			t.Errorf("fresh draft, ready PR or foreign draft #%s should not be reported: %s", id, text)
+			t.Errorf("ineligible PR #%s should not be reported: %s", id, text)
 		}
 	}
 }
@@ -86,6 +89,9 @@ func TestAttentionReportsAgedOpenDrafts(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertAgedDraftReport(t, string(data), aged)
+		summary := &ProjectSummary{Attention: rep}
+		assertAgedDraftReport(t, RenderDigestMarkdown(summary), aged)
+		assertAgedDraftReport(t, RenderDigestHTML(summary), aged)
 		want := 0
 		if aged {
 			want = 1

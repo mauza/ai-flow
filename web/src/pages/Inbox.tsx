@@ -48,7 +48,7 @@ export default function Inbox() {
     <div className="page">
       <div className="page-head">
         <h1>Inbox</h1>
-        <span className="sub">Decisions, stalled runs, unverified shipments, and open product questions.</span>
+        <span className="sub">Decisions, stalled runs, aged drafts, unverified shipments, and open product questions.</span>
         <span className="spacer" />
         {projects.length > 1 && (
           <select className="input" style={{ width: "auto", minWidth: 160 }} aria-label="Filter by project" value={project} onChange={(e) => setProject(e.target.value)}>
@@ -94,6 +94,23 @@ export default function Inbox() {
             </section>
           )}
 
+          {d.aged_drafts && d.aged_drafts.length > 0 && (
+            <section aria-label="Aged draft pull requests" className="inbox-section">
+              <div className="section-head">
+                <AlertTriangle size={16} color="var(--gate)" />
+                <h2>Aged draft pull requests</h2>
+                <span className="badge">{d.aged_drafts.length}</span>
+              </div>
+              <div className="stack" style={{ gap: 12 }}>
+                {d.aged_drafts.map((pr) => (
+                  <div className="card" key={`${pr.project}:${pr.number}`}>
+                    <b>{pr.title}</b> <PRLink url={pr.pr_url} />
+                    <div className="small faint">{pr.project} · opened {timeAgo(pr.created_at, now)}</div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
           {d.failed_runs.length > 0 && (
             <section aria-label="Failed runs" className="inbox-section">
               <div className="section-head">

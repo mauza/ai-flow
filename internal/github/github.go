@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -99,9 +100,17 @@ type PullRequest struct {
 	Draft   bool   `json:"draft"`
 }
 
-// OpenPR creates a pull request, or returns the open one for head if it exists
-// (updating its title and body).
+// ErrDraftPRForbidden indicates that publishing would create or update a draft.
+var ErrDraftPRForbidden = errors.New("review.drafts is false: cannot create or update a draft pull request")
+
+// OpenPR creates a pull request, or updates the open one for head.
 func (c *Client) OpenPR(ctx context.Context, r Repo, head, base, title, body string, draft bool) (*PullRequest, error) {
+	return c.OpenPRWithDraftPolicy(ctx, r, head, base, title, body, draft, true)
+}
+
+// OpenPRWithDraftPolicy also checks the draft status before updating an
+// existing PR: updating its title and body does not make it ready for review.
+func (c *Client) OpenPRWithDraftPolicy(ctx context.Context, r Repo, head, base, title, body string, draft, allowDrafts bool) (*PullRequest, error) {
 	var existing []PullRequest
 	q := fmt.Sprintf("/repos/%s/%s/pulls?state=open&head=%s:%s", r.Owner, r.Name, url.QueryEscape(r.Owner), url.QueryEscape(head))
 	if err := c.do(ctx, "GET", q, nil, &existing); err != nil {
@@ -109,6 +118,9 @@ func (c *Client) OpenPR(ctx context.Context, r Repo, head, base, title, body str
 	}
 	if len(existing) > 0 {
 		pr := existing[0]
+		if pr.Draft && !allowDrafts {
+			return nil, ErrDraftPRForbidden
+		}
 		err := c.do(ctx, "PATCH", fmt.Sprintf("/repos/%s/%s/pulls/%d", r.Owner, r.Name, pr.Number), map[string]any{"title": title, "body": body}, &pr)
 		return &pr, err
 	}
@@ -121,6 +133,7 @@ func (c *Client) OpenPR(ctx context.Context, r Repo, head, base, title, body str
 
 // OpenPull is an open pull request as the list endpoint reports it.
 type OpenPull struct {
+	State     string `json:"state"`
 	Number    int    `json:"number"`
 	HTMLURL   string `json:"html_url"`
 	Title     string `json:"title"`

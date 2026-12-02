@@ -21,19 +21,20 @@ import (
 
 func TestOpenPRNoDraftPolicy(t *testing.T) {
 	for _, tc := range []struct {
-		name, review string
-		existing     bool
-		reject       bool
+		name, review, draft             string
+		existing, existingDraft, reject bool
 	}{
-		{"refuse-create", "review: {drafts: false}", false, true},
-		{"refuse-update", "review: {drafts: false}", true, true},
-		{"policy-unset", "review: {}", false, false},
+		{"refuse-create", "review: {drafts: false}", "true", false, false, true},
+		{"refuse-update", "review: {drafts: false}", "true", true, false, true},
+		{"refuse-existing-draft", "review: {drafts: false}", "false", true, true, true},
+		{"allow-existing-ready", "review: {drafts: false}", "false", true, false, false},
+		{"allow-ready-create", "review: {drafts: false}", "false", false, false, false},
+		{"policy-unset", "review: {}", "true", false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			p := &config.Project{}
-			// Decode non-strictly until review.drafts is implemented.
-			if err := yaml.Unmarshal([]byte(tc.review), &p.Spec); err != nil {
+			if err := yaml.UnmarshalStrict([]byte(tc.review), &p.Spec); err != nil {
 				t.Fatal(err)
 			}
 			cfg := &config.Config{
@@ -59,15 +60,15 @@ func TestOpenPRNoDraftPolicy(t *testing.T) {
 					fmt.Fprint(w, `{}`)
 				case req.Method == http.MethodGet && req.URL.Path == "/repos/o/demo/pulls":
 					if tc.existing {
-						fmt.Fprint(w, `[`+pr+`]`)
+						fmt.Fprintf(w, `[%s,"draft":%t}]`, strings.TrimSuffix(pr, "}"), tc.existingDraft)
 					} else {
 						fmt.Fprint(w, `[]`)
 					}
 				case req.Method == http.MethodPost && req.URL.Path == "/repos/o/demo/pulls":
 					writes.Add(1)
 					var payload struct{ Draft bool }
-					if err := json.NewDecoder(req.Body).Decode(&payload); err != nil || !payload.Draft {
-						t.Errorf("expected a draft creation request, draft=%t err=%v", payload.Draft, err)
+					if err := json.NewDecoder(req.Body).Decode(&payload); err != nil || payload.Draft != (tc.draft == "true") {
+						t.Errorf("expected a creation request with draft=%s, got %t err=%v", tc.draft, payload.Draft, err)
 					}
 					fmt.Fprint(w, pr)
 				case req.Method == http.MethodPatch && req.URL.Path == "/repos/o/demo/pulls/7":
@@ -82,14 +83,14 @@ func TestOpenPRNoDraftPolicy(t *testing.T) {
 			e := New(cfg, st, nil, nil, github.New(srv.URL, ""))
 			// Exercise the action with rendered inputs, independent of validation.
 			res := &resolve.Resolved{Project: p, Repo: "demo"}
-			got, err := e.openPR(ctx, run, res, nil, map[string]string{"title": "Example", "draft": "true"})
+			got, err := e.openPR(ctx, run, res, nil, map[string]string{"title": "Example", "draft": tc.draft})
 			if tc.reject {
 				var denied rejection
 				if !errors.As(err, &denied) || !strings.Contains(strings.ToLower(err.Error()), "draft") || writes.Load() != 0 || run.PRURL != "" {
 					t.Fatalf("want draft policy rejection before any GitHub write; err=%v writes=%d pr_url=%q", err, writes.Load(), run.PRURL)
 				}
 			} else if err != nil || got == nil || got.outcome != "done" || writes.Load() != 1 || run.PRURL != "https://github.com/o/demo/pull/7" {
-				t.Fatalf("unset policy should open a draft; result=%+v err=%v writes=%d pr_url=%q", got, err, writes.Load(), run.PRURL)
+				t.Fatalf("expected successful PR write; result=%+v err=%v writes=%d pr_url=%q", got, err, writes.Load(), run.PRURL)
 			}
 		})
 	}

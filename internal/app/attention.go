@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/resolve"
@@ -27,6 +31,7 @@ type AttentionReport struct {
 	PlanIssues      []AttentionPlanIssue `json:"plan_issues"`
 	ShippedUnmarked []AttentionShipped   `json:"shipped_unmarked"`
 	OpenQuestions   []AttentionQuestion  `json:"open_questions"`
+	AgedDrafts      []AttentionDraft     `json:"aged_drafts,omitempty"`
 }
 
 type AttentionCounts struct {
@@ -37,6 +42,7 @@ type AttentionCounts struct {
 	PlanIssues      int `json:"plan_issues"`
 	ShippedUnmarked int `json:"shipped_unmarked"`
 	OpenQuestions   int `json:"open_questions"`
+	AgedDrafts      int `json:"aged_drafts,omitempty"`
 }
 
 type AttentionProposal struct {
@@ -295,6 +301,27 @@ func (a *App) Attention(ctx context.Context, project string) (*AttentionReport, 
 		}
 	}
 
+	if a.GitHub != nil {
+		// Remote availability must not prevent the rest of the inbox from loading.
+		pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		now := time.Now()
+		for _, name := range slices.Sorted(maps.Keys(a.Cfg.Current().Projects)) {
+			if pctx.Err() != nil {
+				break
+			}
+			if project != "" && name != project {
+				continue
+			}
+			_, drafts, err := a.draftStatus(pctx, name, now)
+			if err != nil {
+				slog.Warn("attention: listing drafts", "project", name, "err", err)
+				continue
+			}
+			rep.AgedDrafts = append(rep.AgedDrafts, drafts...)
+		}
+	}
+
 	rep.Counts = AttentionCounts{
 		Gates:           len(rep.Gates),
 		FailedRuns:      len(rep.FailedRuns),
@@ -302,8 +329,9 @@ func (a *App) Attention(ctx context.Context, project string) (*AttentionReport, 
 		PlanIssues:      len(rep.PlanIssues),
 		ShippedUnmarked: len(rep.ShippedUnmarked),
 		OpenQuestions:   len(rep.OpenQuestions),
+		AgedDrafts:      len(rep.AgedDrafts),
 	}
-	rep.Counts.Total = rep.Counts.Gates + rep.Counts.FailedRuns + rep.Counts.Proposals + rep.Counts.PlanIssues + rep.Counts.ShippedUnmarked + rep.Counts.OpenQuestions
+	rep.Counts.Total = rep.Counts.Gates + rep.Counts.FailedRuns + rep.Counts.Proposals + rep.Counts.PlanIssues + rep.Counts.ShippedUnmarked + rep.Counts.OpenQuestions + rep.Counts.AgedDrafts
 	return rep, nil
 }
 

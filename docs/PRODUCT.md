@@ -209,6 +209,30 @@ on the project page under **Health & value**. The newest entry (about 2 KB) is
 also given to the story-map honing pass and to agent and LLM steps in the
 project, so the next pass knows what just happened.
 
+## Draft pull requests
+
+Projects may opt out of draft delivery and tune when open drafts are surfaced:
+
+```yaml
+spec:
+  review:
+    drafts: false       # optional; omitted or true allows drafts
+    draft_max_age: 48h  # default when omitted or zero
+```
+
+With drafts forbidden, `open_pull_request` must omit `with.draft` or set it to
+literal `false` (a boolean or the string `"false"`), even when the setting comes
+from a preset or template. The action also refuses to update an existing draft.
+Enabling the policy can reject previously valid draft actions, including on
+saved flows and active runs; it does not rewrite them. The planner is told to
+proceed merge-ready only if required checks pass and review approves, list any
+optional gaps under **Not verified**, and report failure if required verification
+cannot pass. Existing CI and merge rules still apply.
+
+Regardless of the draft policy, the Inbox (attention) and changelog flag open
+GitHub drafts with `ai-flow/` head branches that are older than `draft_max_age`.
+This is reporting only: it does not close drafts or change scheduler limits.
+
 ## Run review
 
 On a run's page, **Review** asks the planner model to read the run's record

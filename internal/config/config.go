@@ -776,7 +776,7 @@ func (t ScheduleTask) EffectiveWindow() time.Duration {
 	return t.Window.Duration
 }
 
-// Review sets how hard a project's flows work to find and fix problems.
+// Review sets verification and pull request policies for a project's flows.
 type Review struct {
 	// Rounds is the least max_visits of every bounded step (fix and review
 	// loops), whatever the plan says: more rounds, more found and fixed.
@@ -788,6 +788,22 @@ type Review struct {
 	// Required keeps ai-flow from merging until a review preset on another model
 	// than the author's approved the code as it last changed.
 	Required bool `json:"required,omitempty"`
+	// Drafts defaults to allowed when omitted.
+	Drafts      *bool         `json:"drafts,omitempty"`
+	DraftMaxAge flow.Duration `json:"draft_max_age,omitzero"`
+}
+
+// ForbidsDrafts reports whether the project opted out of draft pull requests.
+func (r *Review) ForbidsDrafts() bool {
+	return r != nil && r.Drafts != nil && !*r.Drafts
+}
+
+// EffectiveDraftMaxAge is the reporting threshold for still-open drafts.
+func (r *Review) EffectiveDraftMaxAge() time.Duration {
+	if r == nil || r.DraftMaxAge.Duration <= 0 {
+		return 48 * time.Hour
+	}
+	return r.DraftMaxAge.Duration
 }
 
 const (
@@ -1270,6 +1286,9 @@ func (c *Config) check() error {
 	}
 	for name, p := range c.Projects {
 		if r := p.Spec.Review; r != nil {
+			if r.DraftMaxAge.Duration < 0 {
+				errs = append(errs, fmt.Sprintf("project %s: review.draft_max_age must not be negative", name))
+			}
 			if r.Rounds < 0 || r.Rounds > 50 {
 				errs = append(errs, fmt.Sprintf("project %s: review.rounds must be between 0 and 50", name))
 			}
