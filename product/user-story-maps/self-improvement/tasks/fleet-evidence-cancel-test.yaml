@@ -10,12 +10,11 @@ acceptance:
   - The test fails if the cancellation check inside selection is removed or ignored.
 metrics:
   - self-r1-done
-status: todo
+status: done
 depends_on:
   - fleet-evidence-off-schedule-lock
 hypothesis: A deterministic cancellation-during-selection test will protect the shipped cancellation behavior from regressions without repeating the production fix.
-open_questions: []
 value: medium
 confidence: high
 outcome: inconclusive
-outcome_note: ''
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/78

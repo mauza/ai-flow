@@ -9,6 +9,7 @@ acceptance:
   - Cold reads happen in the per-project refresh worker; lookups return the cached value (or none) immediately (test with a blocked reader).
 metrics:
   - self-r1-done
-status: todo
+status: done
 value: low
 confidence: high
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/77
