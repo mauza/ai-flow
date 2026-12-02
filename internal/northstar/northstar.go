@@ -93,10 +93,9 @@ type entry struct {
 	refreshing bool
 }
 
-// Get returns the cached text for project. With nothing cached it returns
-// local(), a cheap read of what is already on disk, and refreshes in the
-// background; a stale value is served as is while refresh() runs. refresh
-// returns the new text and may be slow.
+// Get returns the cached text for project, or "" before a value is published.
+// On a cold miss the background worker publishes local() before calling
+// refresh(). A stale value is served as is while refresh() runs.
 func (c *Cache) Get(project string, local, refresh func() string) string {
 	ttl := c.TTL
 	if ttl == 0 {
@@ -108,13 +107,20 @@ func (c *Cache) Get(project string, local, refresh func() string) string {
 		c.m = map[string]*entry{}
 	}
 	e := c.m[project]
-	if e == nil {
-		e = &entry{text: local()}
+	cold := e == nil
+	if cold {
+		e = &entry{}
 		c.m[project] = e
 	}
-	if !e.refreshing && time.Since(e.at) >= ttl {
+	if !e.refreshing && (cold || time.Since(e.at) >= ttl) {
 		e.refreshing = true
 		go func() {
+			if cold {
+				text := local()
+				c.mu.Lock()
+				e.text = text
+				c.mu.Unlock()
+			}
 			text := refresh()
 			c.mu.Lock()
 			e.text, e.at, e.refreshing = text, time.Now(), false

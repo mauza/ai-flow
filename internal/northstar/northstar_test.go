@@ -2,7 +2,9 @@ package northstar
 
 import (
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -73,14 +75,22 @@ func TestExtractTruncates(t *testing.T) {
 // A slow refresh must not delay callers, and concurrent misses start one.
 func TestCacheNeverBlocksAndRefreshesOnce(t *testing.T) {
 	var c Cache
-	started := make(chan struct{}, 8)
+	allowRead := make(chan struct{})
+	finishRead := sync.OnceFunc(func() { close(allowRead) })
+	defer finishRead()
+	started := make(chan struct{}, 20)
 	release := make(chan struct{})
+	finishRefresh := sync.OnceFunc(func() { close(release) })
+	defer finishRefresh()
 	refresh := func() string {
 		started <- struct{}{}
 		<-release
 		return "fresh"
 	}
-	local := func() string { return "disk" }
+	local := func() string {
+		<-allowRead
+		return "disk"
+	}
 
 	done := make(chan string, 20)
 	for i := 0; i < 20; i++ {
@@ -89,14 +99,19 @@ func TestCacheNeverBlocksAndRefreshesOnce(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		select {
 		case got := <-done:
-			if got != "disk" {
-				t.Errorf("cold get = %q, want the local read", got)
+			if got != "" {
+				t.Errorf("cold get = %q, want none while the read is blocked", got)
 			}
 		case <-time.After(2 * time.Second):
-			t.Fatal("a caller waited on the blocked refresh")
+			t.Fatal("a caller waited on the blocked read")
 		}
 	}
-	<-started
+	finishRead()
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("refresh did not start")
+	}
 	select {
 	case <-started:
 		t.Fatal("a second refresh started while one was running")
@@ -106,7 +121,7 @@ func TestCacheNeverBlocksAndRefreshesOnce(t *testing.T) {
 		t.Errorf("while refreshing = %q, want the last value", got)
 	}
 
-	close(release)
+	finishRefresh()
 	deadline := time.Now().Add(2 * time.Second)
 	for c.Get("p", local, refresh) != "fresh" {
 		if time.Now().After(deadline) {
@@ -122,20 +137,22 @@ func TestCacheNeverBlocksAndRefreshesOnce(t *testing.T) {
 }
 
 func TestCacheRefreshesStaleValue(t *testing.T) {
-	c := Cache{TTL: time.Millisecond}
-	local := func() string { return "old" }
-	n := 0
-	refresh := func() string { n++; return "new" }
-	if got := c.Get("p", local, refresh); got != "old" {
-		t.Fatalf("cold = %q", got)
-	}
-	deadline := time.Now().Add(2 * time.Second)
-	for c.Get("p", local, refresh) != "new" {
-		if time.Now().After(deadline) {
-			t.Fatal("stale value never refreshed")
+	synctest.Test(t, func(t *testing.T) {
+		c := Cache{TTL: time.Millisecond}
+		local := func() string { return "disk" }
+		_ = c.Get("p", local, func() string { return "old" })
+		synctest.Wait()
+
+		time.Sleep(c.TTL)
+		refresh := func() string { return "new" }
+		if got := c.Get("p", local, refresh); got != "old" {
+			t.Fatalf("stale = %q, want old", got)
 		}
-		time.Sleep(2 * time.Millisecond)
-	}
+		synctest.Wait()
+		if got := c.Get("p", local, refresh); got != "new" {
+			t.Fatalf("after refresh = %q, want new", got)
+		}
+	})
 }
 
 func TestSection(t *testing.T) {
