@@ -180,6 +180,11 @@ func (a *App) fleetEvidence(ctx context.Context, window time.Duration, now time.
 // renderFleet drops the lowest-impact items (the latest of equals) until the
 // markdown fits budget, and says what it dropped.
 func renderFleet(ctx context.Context, window string, secs []fleetSection, budget int) (string, error) {
+	return renderFleetWithDropHook(ctx, window, secs, budget, nil)
+}
+
+// beforeDrop, when set, observes the start of each drop after the cancellation check.
+func renderFleetWithDropHook(ctx context.Context, window string, secs []fleetSection, budget int, beforeDrop func()) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -225,6 +230,9 @@ func renderFleet(ctx context.Context, window string, secs []fleetSection, budget
 		for _, c := range order {
 			if err := ctx.Err(); err != nil {
 				return "", err
+			}
+			if beforeDrop != nil {
+				beforeDrop()
 			}
 			s := secs[c.section]
 			dropped[c.section][c.item] = true
