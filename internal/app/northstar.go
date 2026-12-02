@@ -15,16 +15,20 @@ import (
 // the planner, every agent and llm step, and the improvement prompts. It is
 // "" when the project has no product docs.
 //
-// It never waits on workspace I/O: it serves the last extracted value, or on a
-// cold cache whatever is already checked out, and refreshes the checkout in
-// the background (one refresh per project, at most every cache TTL). A project
-// whose checkout does not exist yet gets no section until that refresh ends.
+// It never waits on workspace I/O: it serves the last extracted value, or ""
+// until the background worker publishes one. The worker reads the local
+// checkout on a cold miss, then refreshes it (one refresh per project, at most
+// every cache TTL).
 func (a *App) NorthStar(ctx context.Context, project string) string {
 	if a.Workspaces == nil || project == "" {
 		return ""
 	}
+	readFile := a.northStarReadFile
+	if readFile == nil {
+		readFile = os.ReadFile
+	}
 	local := func() string {
-		data, err := os.ReadFile(filepath.Join(a.Workspaces.WorkDir(project), "product", "README.md"))
+		data, err := readFile(filepath.Join(a.Workspaces.WorkDir(project), "product", "README.md"))
 		if err != nil {
 			return ""
 		}
