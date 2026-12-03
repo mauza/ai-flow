@@ -1,0 +1,21 @@
+title: Reject unavailable models configured on action steps
+activity: limits-and-models
+release: r1-measure-and-stop-waste
+order: 16
+persona: ai-flow
+story: As ai-flow I want configured action-step models validated against the catalog so that a misspelled or removed model cannot fail a run after implementation work is complete.
+description: A run failed at summarize_pr because its configured model name was not recognized by the harness. Ensure action-step model configuration is checked before execution and produces an actionable validation error.
+acceptance:
+  - Flow validation rejects an action-step model that is absent from the configured catalog, with the step and model identified in the error.
+  - A regression test covers an unknown action-step model and a valid configured model.
+  - Existing saved flows using valid model names continue to validate and run unchanged.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: Validating action-step model names before execution will prevent late run failures caused by invalid model selection.
+open_questions: []
+value: medium
+confidence: medium
+outcome: inconclusive
+outcome_note: A recent run failed during summarize_pr because the selected model was unrecognized; verify the validation seam and scope before implementation.

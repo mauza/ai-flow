@@ -11,6 +11,8 @@ acceptance:
   - Tests cover validation and the action.
 metrics:
   - self-r1-done
-status: todo
+status: done
 value: high
 confidence: high
+outcome: validated
+outcome_note: Merged in PR #80. The change enforces the opt-in no-draft policy and surfaces aging ai-flow drafts in attention and the changelog.
