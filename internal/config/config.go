@@ -790,6 +790,15 @@ type Review struct {
 	Required bool `json:"required,omitempty"`
 	// Drafts defaults to allowed. Explicit false forbids draft PR requests.
 	Drafts *bool `json:"drafts,omitempty"`
+	// DraftAttentionAfter is the minimum open age to report a draft (default 168h).
+	DraftAttentionAfter *flow.Duration `json:"draft_attention_after,omitempty"`
+}
+
+func (p *Project) EffectiveDraftAttentionAfter() time.Duration {
+	if r := p.Spec.Review; r != nil && r.DraftAttentionAfter != nil {
+		return r.DraftAttentionAfter.Duration
+	}
+	return 7 * 24 * time.Hour
 }
 
 // ForbidsDrafts reports whether the project opted out of draft PRs.
@@ -1282,6 +1291,9 @@ func (c *Config) check() error {
 			}
 			if r.Mode != "" && r.Mode != ReviewConverge && r.Mode != ReviewThorough {
 				errs = append(errs, fmt.Sprintf("project %s: review.mode must be %s or %s", name, ReviewConverge, ReviewThorough))
+			}
+			if r.DraftAttentionAfter != nil && r.DraftAttentionAfter.Duration <= 0 {
+				errs = append(errs, fmt.Sprintf("project %s: review.draft_attention_after must be positive", name))
 			}
 		}
 	}

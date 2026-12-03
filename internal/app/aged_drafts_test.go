@@ -74,33 +74,14 @@ func TestAgedDraftsInAttentionAndChangelog(t *testing.T) {
 			a.GitHub = github.New(srv.URL, "test")
 
 			ctx := context.Background()
-			att, err := a.Attention(ctx, "sandbox")
+			att, err := a.attentionAt(ctx, "sandbox", now)
 			if err != nil {
 				t.Fatal(err)
 			}
-			body, err := json.Marshal(att)
-			if err != nil {
-				t.Fatal(err)
+			if len(att.AgedDrafts) != tc.want || att.Counts.AgedDrafts != tc.want || att.Counts.Total != tc.want {
+				t.Errorf("want %d aged drafts in attention: %+v", tc.want, att)
 			}
-			var got struct {
-				AgedDrafts []struct {
-					Number  int    `json:"number"`
-					Project string `json:"project"`
-					Title   string `json:"title"`
-					PRURL   string `json:"pr_url"`
-				} `json:"aged_drafts"`
-				Counts struct {
-					AgedDrafts int `json:"aged_drafts"`
-					Total      int `json:"total"`
-				} `json:"counts"`
-			}
-			if err := json.Unmarshal(body, &got); err != nil {
-				t.Fatal(err)
-			}
-			if len(got.AgedDrafts) != tc.want || got.Counts.AgedDrafts != tc.want || got.Counts.Total != tc.want {
-				t.Errorf("want %d aged drafts in attention: %s", tc.want, body)
-			}
-			for i, d := range got.AgedDrafts {
+			for i, d := range att.AgedDrafts {
 				if d.Number != i+1 || d.Project != "sandbox" || d.Title == "" || d.PRURL != fmt.Sprintf("https://github.com/o/sandbox/pull/%d", i+1) {
 					t.Errorf("unexpected attention draft: %+v", d)
 				}

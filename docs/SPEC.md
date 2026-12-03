@@ -287,6 +287,13 @@ The planner can repair draft paths by using normal delivery for approved work
 with passing required checks, listing optional gaps under "Not verified" in
 the PR body, or by reporting the failure and routing to `$fail`.
 
+The Inbox and changelog flag open `ai-flow/` draft PRs once they have been
+open for at least `168h` (7 days) since PR creation. Override this per project
+with a positive duration, for example `spec.review.draft_attention_after: 48h`.
+This reporting is read-only and includes existing drafts even when
+`spec.review.drafts: false`. The changelog uses PR state when the entry is written,
+not at the end of the reporting period.
+
 **Where it lives at runtime.** On its first start the server copies the
 catalog and projects into its database and serves them from there; the UI's
 Settings page edits them, each change checked against the whole config and

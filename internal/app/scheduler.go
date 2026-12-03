@@ -772,26 +772,8 @@ func (a *App) activeRuns(ctx context.Context, project string) (int, error) {
 
 // openPRs counts the project's unmerged ai-flow pull requests.
 func (a *App) openPRs(ctx context.Context, project string) (int, error) {
-	if a.GitHub == nil {
-		return 0, nil
-	}
-	src, err := a.ProductSource(project)
-	if err != nil {
-		return 0, nil // not on GitHub, so ai-flow opens no pull requests there
-	}
-	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	heads, err := a.GitHub.OpenPRHeads(pctx, src.Repo)
-	if err != nil {
-		return 0, fmt.Errorf("listing open pull requests: %w", err)
-	}
-	n := 0
-	for _, h := range heads {
-		if strings.HasPrefix(h, "ai-flow/") {
-			n++
-		}
-	}
-	return n, nil
+	pulls, err := a.openFlowPulls(ctx, project)
+	return len(pulls), err
 }
 
 // scheduleBlockedReason says why sc may not queue more work, or how many more
