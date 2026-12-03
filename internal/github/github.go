@@ -100,11 +100,16 @@ type PullRequest struct {
 }
 
 // OpenPR creates a pull request, or returns the open one for head if it exists
-// (updating its title and body).
-func (c *Client) OpenPR(ctx context.Context, r Repo, head, base, title, body string, draft bool) (*PullRequest, error) {
+// (updating its title and body). Recheck the inspected head just before
+// publishing. The pull request API accepts a branch, not an expected SHA,
+// so a concurrent external push can still race this check.
+func (c *Client) OpenPR(ctx context.Context, r Repo, head, base, title, body string, draft bool, expectedHead string) (*PullRequest, error) {
 	var existing []PullRequest
 	q := fmt.Sprintf("/repos/%s/%s/pulls?state=open&head=%s:%s", r.Owner, r.Name, url.QueryEscape(r.Owner), url.QueryEscape(head))
 	if err := c.do(ctx, "GET", q, nil, &existing); err != nil {
+		return nil, err
+	}
+	if err := c.verifyBranchHead(ctx, r, head, expectedHead); err != nil {
 		return nil, err
 	}
 	if len(existing) > 0 {
@@ -243,7 +248,28 @@ func (c *Client) BranchHead(ctx context.Context, r Repo, branch string) (string,
 		} `json:"commit"`
 	}
 	err := c.do(ctx, "GET", fmt.Sprintf("/repos/%s/%s/branches/%s", r.Owner, r.Name, url.PathEscape(branch)), nil, &b)
+	if err == nil && b.Commit.SHA == "" {
+		err = fmt.Errorf("github: branch %s did not include a commit SHA", branch)
+	}
 	return b.Commit.SHA, err
+}
+
+// CommitSHA resolves a named or abbreviated ref to an immutable commit SHA.
+func (c *Client) CommitSHA(ctx context.Context, r Repo, ref string) (string, error) {
+	var commit struct{ SHA string }
+	err := c.do(ctx, "GET", fmt.Sprintf("/repos/%s/commits/%s", r, url.PathEscape(ref)), nil, &commit)
+	if err == nil && commit.SHA == "" {
+		err = fmt.Errorf("github: commit %s did not include a SHA", ref)
+	}
+	return commit.SHA, err
+}
+
+func (c *Client) verifyBranchHead(ctx context.Context, r Repo, branch, expected string) error {
+	head, err := c.BranchHead(ctx, r, branch)
+	if err == nil && head != expected {
+		return fmt.Errorf("github: branch %s moved from %s to %s", branch, expected, head)
+	}
+	return err
 }
 
 // PRState is the merge-relevant state of a pull request.
@@ -613,7 +639,18 @@ func (c *Client) CommitFiles(ctx context.Context, r Repo, branch, parent, messag
 	if err := c.do(ctx, "POST", fmt.Sprintf("/repos/%s/%s/git/trees", r.Owner, r.Name), map[string]any{"base_tree": parentCommit.Tree.SHA, "tree": entries}, &tree); err != nil {
 		return "", err
 	}
-	in := map[string]any{"message": message, "tree": tree.SHA, "parents": []string{parent}}
+	sha, err := c.createCommit(ctx, r, parent, tree.SHA, message, author)
+	if err != nil {
+		return "", err
+	}
+	if err := c.advanceBranch(ctx, r, branch, sha); err != nil {
+		return "", err
+	}
+	return sha, nil
+}
+
+func (c *Client) createCommit(ctx context.Context, r Repo, parent, tree, message string, author map[string]string) (string, error) {
+	in := map[string]any{"message": message, "tree": tree, "parents": []string{parent}}
 	if author != nil {
 		in["author"] = author
 	}
@@ -623,12 +660,16 @@ func (c *Client) CommitFiles(ctx context.Context, r Repo, branch, parent, messag
 	if err := c.do(ctx, "POST", fmt.Sprintf("/repos/%s/%s/git/commits", r.Owner, r.Name), in, &commit); err != nil {
 		return "", err
 	}
-	err := c.do(ctx, "PATCH", fmt.Sprintf("/repos/%s/%s/git/refs/heads/%s", r.Owner, r.Name, branch), map[string]any{"sha": commit.SHA, "force": false}, nil)
-	if ae, ok := err.(*APIError); ok && ae.Status == 422 && strings.Contains(strings.ToLower(ae.Body), "fast forward") {
-		return "", ErrNotFastForward
-	}
-	if err != nil {
-		return "", err
+	if commit.SHA == "" || commit.SHA == parent {
+		return "", fmt.Errorf("github: commit creation did not return a new SHA")
 	}
 	return commit.SHA, nil
+}
+
+func (c *Client) advanceBranch(ctx context.Context, r Repo, branch, sha string) error {
+	err := c.do(ctx, "PATCH", fmt.Sprintf("/repos/%s/git/refs/heads/%s", r, branch), map[string]any{"sha": sha, "force": false}, nil)
+	if ae, ok := err.(*APIError); ok && ae.Status == 422 && strings.Contains(strings.ToLower(ae.Body), "fast forward") {
+		return ErrNotFastForward
+	}
+	return err
 }

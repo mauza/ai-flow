@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mauza/ai-flow/internal/github"
 	"github.com/mauza/ai-flow/internal/protocol"
 )
 
@@ -87,7 +88,22 @@ func (r *Runner) commitAndPush(ctx context.Context, res *protocol.Result) (strin
 	if err != nil || !ahead {
 		return "", err
 	}
-	if err := r.push(ctx); err != nil {
+	// A push also updates any open PR. Preserve the original commit and
+	// publish a same-tree child if its message would skip CI.
+	message, err := r.git(ctx, r.repo, "show", "-s", "--format=%B", sha)
+	if err != nil {
+		return "", err
+	}
+	if github.CISkipMarker(message) != "" {
+		sha, err = r.git(ctx, r.repo, "commit-tree", sha+"^{tree}", "-p", sha, "-m", github.CITriggerMessage)
+		if err != nil {
+			return "", fmt.Errorf("prepare CI head: %w", err)
+		}
+		if sha == "" {
+			return "", fmt.Errorf("prepare CI head: git returned no commit SHA")
+		}
+	}
+	if err := r.push(ctx, sha); err != nil {
 		return "", err
 	}
 	return sha, nil
@@ -97,13 +113,12 @@ func (r *Runner) commitAndPush(ctx context.Context, res *protocol.Result) (strin
 // plane, which is briefly unreachable while it restarts.
 var pushRetryDelay = func(attempt int) time.Duration { return time.Duration(attempt) * 10 * time.Second }
 
-// push pushes HEAD to the run branch, retrying while the git proxy cannot be
-// reached. A web-games step's finished work was lost when its push landed on
-// a control-plane restart. A rejected push (the branch moved) is not retried.
-func (r *Runner) push(ctx context.Context) error {
+// push publishes the inspected SHA, not the mutable local HEAD, and retries
+// while the git proxy is unreachable. A rejected push is not retried.
+func (r *Runner) push(ctx context.Context, sha string) error {
 	var err error
 	for attempt := 1; attempt <= 6; attempt++ {
-		_, err = r.git(ctx, r.repo, "push", "--quiet", "origin", "HEAD:refs/heads/"+r.b.Repo.Branch)
+		_, err = r.git(ctx, r.repo, "push", "--quiet", "origin", sha+":refs/heads/"+r.b.Repo.Branch)
 		if err == nil || strings.Contains(err.Error(), "rejected") || ctx.Err() != nil {
 			return err
 		}

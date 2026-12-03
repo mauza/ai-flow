@@ -246,6 +246,7 @@ func (e *Engine) mergePR(ctx context.Context, r *store.Run, res *resolve.Resolve
 	}
 	switch {
 	case pr.Merged:
+		// Reconcile an existing merge (e.g. after a lost reply); no new write.
 		return merged(pr.MergeCommitSHA), nil
 	case pr.State != "open":
 		return &actionResult{outcome: "blocked", summary: fmt.Sprintf("#%d is closed without being merged", number)}, nil
@@ -258,17 +259,15 @@ func (e *Engine) mergePR(ctx context.Context, r *store.Run, res *resolve.Resolve
 	}
 	// Merge only the commit CI passed on: a push after the pass (or a check
 	// of some other ref) is untested. Conflict routes back through CI.
-	if passed, err := e.ciPassedRef(ctx, r, res); err != nil {
-		return nil, err
-	} else if _, deployErr := e.deployOf(r, res); passed != pr.Head.SHA && (passed != "" || deployErr == nil) {
-		// Without a deploy config (no CI required by validation) a run
-		// that never ran CI may still merge.
-		what := "no CI pass is recorded in this run"
+	passed, checked := ciPassedRef(res, visits, v.Seq)
+	if _, deployErr := e.deployOf(r, res); (passed == "" || passed != pr.Head.SHA) && (checked || deployErr == nil) {
+		// Without a deploy config a run that never attempted CI may still merge.
+		what := "no authoritative CI pass is recorded for the latest check visit"
 		if passed != "" {
 			what = "CI passed on " + short(passed)
 		}
 		return &actionResult{outcome: "conflict", summary: fmt.Sprintf(
-			"#%d head is %s but %s: run CI on the current head before merging", number, short(pr.Head.SHA), what)}, nil
+			"#%d head is %s but %s: run unfiltered CI on the current head before merging", number, short(pr.Head.SHA), what)}, nil
 	}
 	if why, err := e.mergeRefused(ctx, r, res, repo, number); err != nil {
 		return nil, err
@@ -329,25 +328,25 @@ func (e *Engine) mergePR(ctx context.Context, r *store.Run, res *resolve.Resolve
 	return merged(sha), nil
 }
 
-// ciPassedRef is the commit the run's latest passing wait_for_checks
-// checked, or "" when none passed.
-func (e *Engine) ciPassedRef(ctx context.Context, r *store.Run, res *resolve.Resolved) (string, error) {
-	vs, err := e.store.Visits(ctx, r.ID)
-	if err != nil {
-		return "", err
-	}
+// Only the latest CI visit before the merge can authorize it. A filtered
+// pass is useful for diagnosis, but cannot stand in for checks it omitted.
+func ciPassedRef(res *resolve.Resolved, vs []*store.Visit, before int) (ref string, checked bool) {
 	for i := len(vs) - 1; i >= 0; i-- {
 		v := vs[i]
-		if n := res.Nodes[v.Node]; n == nil || n.Action != "wait_for_checks" || v.Outcome != "passed" {
+		n := res.Nodes[v.Node]
+		if v.Seq >= before || n == nil || n.Action != "wait_for_checks" {
 			continue
 		}
-		var out struct {
-			Ref string `json:"ref"`
+		if v.Status != store.VisitSucceeded || v.Outcome != "passed" || n.With["checks"] != nil {
+			return "", true
 		}
-		json.Unmarshal(v.Outputs, &out)
-		return out.Ref, nil
+		var out struct{ Ref string }
+		if json.Unmarshal(v.Outputs, &out) != nil {
+			return "", true
+		}
+		return out.Ref, true
 	}
-	return "", nil
+	return "", false
 }
 
 // failureLogs collects the failing lines of each failed Actions job's log.
@@ -473,18 +472,38 @@ func (e *Engine) waitForChecks(ctx context.Context, r *store.Run, res *resolve.R
 	if err != nil {
 		return nil, err
 	}
-	ref := strings.TrimSpace(with["ref"])
-	if ref == "" {
-		head, err := e.gh.BranchHead(ctx, repo, r.Branch)
-		var api *github.APIError
-		if errors.As(err, &api) && api.Status == 404 {
-			return nil, rejectf("run branch %s has no commits to check", r.Branch)
+	requested := strings.TrimSpace(with["ref"])
+	var target struct {
+		Ref string `json:"ref"`
+	}
+	if len(v.Outputs) > 0 {
+		if err := json.Unmarshal(v.Outputs, &target); err != nil {
+			return nil, err
+		}
+	}
+	if target.Ref == "" {
+		if requested == "" {
+			target.Ref, err = e.gh.BranchHead(ctx, repo, r.Branch)
+			var api *github.APIError
+			if errors.As(err, &api) && api.Status == 404 {
+				return nil, rejectf("run branch %s has no commits to check", r.Branch)
+			}
+		} else {
+			target.Ref, err = e.gh.CommitSHA(ctx, repo, requested)
 		}
 		if err != nil {
 			return nil, err
 		}
-		ref = head
+		// Keep polling the same SHA even if the branch moves or a poll fails.
+		b, err := json.Marshal(target)
+		if err != nil {
+			return nil, err
+		}
+		if err := e.store.UpdateVisit(ctx, r.ID, v.Seq, map[string]any{"outputs": string(b)}); err != nil {
+			return nil, err
+		}
 	}
+	ref := target.Ref
 	settle := 2 * time.Minute
 	if s := strings.TrimSpace(with["settle"]); s != "" {
 		var d flow.Duration
@@ -513,15 +532,26 @@ func (e *Engine) waitForChecks(ctx context.Context, r *store.Run, res *resolve.R
 		}
 	}
 	outputs := map[string]any{"ref": ref, "failed": []string{}, "checks": []string{}}
-	if len(checks) == 0 && strings.TrimSpace(with["ref"]) == "" {
+	if len(checks) == 0 && requested == "" {
 		// GitHub runs no pull_request workflows on a PR that conflicts with
 		// its base, so this would end in "none" after settle. Say why, on the
 		// failed route, which goes back to a step that can merge the base.
-		if pr, number := e.runPR(ctx, repo, r); pr != nil && pr.State == "open" && pr.Mergeable != nil && !*pr.Mergeable {
+		if pr, number := e.runPR(ctx, repo, r); pr != nil && pr.Head.SHA == ref && pr.State == "open" && pr.Mergeable != nil && !*pr.Mergeable {
 			outputs["failed"] = []string{"merge conflict with " + r.Base}
 			return &actionResult{outcome: "failed", outputs: outputs, summary: fmt.Sprintf(
 				"#%d conflicts with %s, so GitHub runs no CI on it. Merge origin/%s into the branch (it is current in the checkout; no fetch needed), resolve the conflicts keeping both sides' work, re-run the tests and commit.",
 				number, r.Base, r.Base)}, nil
+		}
+	}
+	if len(all) == 0 {
+		marker, err := e.gh.CISkipReason(ctx, repo, ref)
+		if err != nil {
+			return nil, err
+		}
+		if marker != "" {
+			reason := fmt.Sprintf("Commit message contains CI-skip directive %s", marker)
+			outputs["reason"] = reason
+			return &actionResult{outcome: "none", summary: fmt.Sprintf("No CI reported on %s: %s", short(ref), reason), outputs: outputs}, nil
 		}
 	}
 	if len(checks) == 0 || missing > 0 {
@@ -531,6 +561,7 @@ func (e *Engine) waitForChecks(ctx context.Context, r *store.Run, res *resolve.R
 				return &actionResult{outcome: "failed", summary: fmt.Sprintf("Required checks never reported on %s: %s", short(ref), strings.Join(want, ", ")),
 					outputs: map[string]any{"ref": ref, "failed": want, "checks": []string{}}}, nil
 			}
+			outputs["reason"] = "GitHub reported no checks or commit statuses within " + shortDuration(settle)
 			return &actionResult{outcome: "none", summary: fmt.Sprintf("No CI reported on %s within %s", short(ref), shortDuration(settle)), outputs: outputs}, nil
 		}
 		return waiting("Waiting for CI to report on %s", short(ref)), nil
@@ -558,7 +589,7 @@ func (e *Engine) waitForChecks(ctx context.Context, r *store.Run, res *resolve.R
 		if logs := e.failureLogs(ctx, repo, checks); logs != "" {
 			outputs["log_tail"] = logs
 		}
-		if strings.TrimSpace(with["ref"]) == "" && r.PRURL != "" {
+		if requested == "" && r.PRURL != "" {
 			// That failure only existed in the merge with main.
 			summary += fmt.Sprintf(". PR CI runs on the merge of the branch into %s: to reproduce, merge origin/%s into the checkout first (no fetch needed).", r.Base, r.Base)
 		}

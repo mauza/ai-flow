@@ -3,12 +3,13 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/mauza/ai-flow/internal/config"
-	"github.com/mauza/ai-flow/internal/flow"
 	"log/slog"
 	"strings"
 
+	"github.com/mauza/ai-flow/internal/config"
+	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/github"
 	"github.com/mauza/ai-flow/internal/northstar"
 	"github.com/mauza/ai-flow/internal/resolve"
@@ -613,12 +614,13 @@ func (e *Engine) openPR(ctx context.Context, r *store.Run, res *resolve.Resolved
 	if err != nil {
 		return nil, rejection{err}
 	}
-	exists, err := e.gh.BranchExists(ctx, repo, r.Branch)
+	head, err := e.gh.BranchHead(ctx, repo, r.Branch)
+	var api *github.APIError
+	if errors.As(err, &api) && api.Status == 404 {
+		return nil, rejectf("branch %s has no commits to open a pull request from", r.Branch)
+	}
 	if err != nil {
 		return nil, err
-	}
-	if !exists {
-		return nil, rejectf("branch %s has no commits to open a pull request from", r.Branch)
 	}
 	title := with["title"]
 	if title == "" {
@@ -637,7 +639,11 @@ func (e *Engine) openPR(ctx context.Context, r *store.Run, res *resolve.Resolved
 		return nil, err
 	}
 	body += "\n\n" + footer
-	pr, err := e.gh.OpenPR(ctx, repo, r.Branch, r.Base, title, strings.TrimSpace(body), with["draft"] == "true")
+	head, err = e.gh.PrepareCIHead(ctx, repo, r.Branch, head)
+	if err != nil {
+		return nil, err
+	}
+	pr, err := e.gh.OpenPR(ctx, repo, r.Branch, r.Base, title, strings.TrimSpace(body), with["draft"] == "true", head)
 	if err != nil {
 		return nil, err
 	}

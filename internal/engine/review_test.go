@@ -157,7 +157,9 @@ func TestRepeatedPRActionsUpdateExistingPRMetadata(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch {
 		case strings.Contains(req.URL.Path, "/branches/"):
-			fmt.Fprint(w, `{}`)
+			fmt.Fprint(w, `{"commit":{"sha":"headsha"}}`)
+		case strings.HasSuffix(req.URL.Path, "/git/commits/headsha"):
+			fmt.Fprint(w, `{"message":"clean commit"}`)
 		case req.Method == "GET":
 			if posts > 0 {
 				fmt.Fprint(w, `[{"number":42,"html_url":"https://example.test/o/r/pull/42"}]`)

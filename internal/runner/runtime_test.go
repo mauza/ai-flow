@@ -426,6 +426,74 @@ func TestPushUnfinishedSavesWork(t *testing.T) {
 	}
 }
 
+func TestRunnerPushKeepsExistingPRHeadCIEligible(t *testing.T) {
+	for _, mode := range []string{"finished", "unfinished", "cannot create CI commit"} {
+		t.Run(mode, func(t *testing.T) {
+			r := runtimeRunner(t)
+			ctx := context.Background()
+			origin := filepath.Join(t.TempDir(), "origin.git")
+			git := func(dir string, args ...string) string {
+				t.Helper()
+				out, err := r.git(ctx, dir, args...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return out
+			}
+			git(r.work, "init", "--quiet", "--bare", "-b", "main", origin)
+			seed := filepath.Join(t.TempDir(), "seed")
+			git(r.work, "clone", "--quiet", origin, seed)
+			git(seed, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "--quiet", "--no-gpg-sign", "--allow-empty", "-m", "base")
+			git(seed, "push", "--quiet", "origin", "HEAD:main", "HEAD:ai-flow/x")
+			// An open PR tracks this existing branch; no PR action runs after the push.
+			ref := "refs/heads/ai-flow/x"
+			old := git(origin, "rev-parse", ref)
+			r.b.Repo = &protocol.RepoAccess{CloneURL: origin, Base: "main", Branch: "ai-flow/x", Write: true, AuthorName: "a", AuthorEmail: "a@a"}
+			var err error
+			r.repo, err = r.prepareRepo(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(r.repo, "change.txt"), []byte("content\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "unfinished" {
+				result := &protocol.Result{Error: "step failed [no ci]"}
+				r.pushUnfinished(ctx, result) // The runner's summary-derived commit needs the same guard.
+				if !strings.Contains(result.Error, "unfinished work pushed") {
+					t.Fatal(result.Error)
+				}
+			} else {
+				git(r.repo, "add", "change.txt")
+				git(r.repo, "commit", "--quiet", "--no-gpg-sign", "-m", "work", "-m", "details [skip ci]")
+				marked := git(r.repo, "rev-parse", "HEAD")
+				if mode == "cannot create CI commit" {
+					t.Setenv("GIT_COMMITTER_NAME", "")
+				}
+				sha, err := r.commitAndPush(ctx, &protocol.Result{Outcome: "done"})
+				if mode == "cannot create CI commit" {
+					if err == nil || !strings.Contains(err.Error(), "prepare CI head") || sha != "" || git(origin, "rev-parse", ref) != old {
+						t.Fatalf("remediation failed to leave the remote unchanged: sha=%q err=%v", sha, err)
+					}
+					return
+				}
+				if err != nil || sha != git(origin, "rev-parse", ref) || git(origin, "rev-parse", ref+"^") != marked {
+					t.Fatalf("expected to publish and report a child of %s, got %s (%v)", marked, sha, err)
+				}
+			}
+			if message := git(origin, "show", "-s", "--format=%B", ref); message != "Trigger CI for pull request" {
+				t.Errorf("unexpected PR head message: %q", message)
+			}
+			if diff := git(origin, "diff", "--name-only", ref+"^", ref); diff != "" {
+				t.Errorf("CI commit changed the tree: %s", diff)
+			}
+			if content := git(origin, "show", ref+":change.txt"); content != "content" {
+				t.Errorf("published content = %q", content)
+			}
+		})
+	}
+}
+
 // A push that cannot reach the git proxy (a control-plane restart) is retried;
 // the work is not lost.
 func TestPushRetriesWhileTheProxyIsDown(t *testing.T) {
