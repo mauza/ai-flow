@@ -153,27 +153,36 @@ spec:
       next: {done: $success}
 `
 	for _, tc := range []struct {
-		name, model string
-		wantError   bool
+		name, model, field string
+		wantError          bool
 	}{
-		{"unknown", "missing-summary-model", true},
-		{"configured", configured, false},
+		{"unknown", "missing-summary-model", "model", true},
+		{"configured", configured, "model", false},
+		{"omitted", "", "model", false},
+		{"unknown llm.model", "missing-summary-model", "llm.model", true},
+		{"configured llm.model", configured, "llm.model", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, err := flow.Parse([]byte(src))
 			if err != nil {
 				t.Fatal(err)
 			}
-			f.Spec.Nodes["summarize_pr"].Model = tc.model
+			n := f.Spec.Nodes["summarize_pr"]
+			if tc.field == "llm.model" {
+				n.LLM = &flow.LLMConfig{Model: tc.model}
+			} else {
+				n.Model = tc.model
+			}
 			issues := Validate(Resolve(f, cfg), cfg)
 			if !tc.wantError {
 				if HasErrors(issues) {
-					t.Fatalf("configured model %q should pass validation; got %v", tc.model, issues)
+					t.Fatalf("model %q should pass validation; got %v", tc.model, issues)
 				}
 				return
 			}
 			for _, i := range issues {
-				if i.Severity == Error && i.Node == "summarize_pr" && strings.Contains(i.Message, tc.model) {
+				if i.Severity == Error && i.Node == "summarize_pr" && i.Field == tc.field &&
+					strings.Contains(i.Message, tc.model) && strings.Contains(i.Message, "select a configured model") {
 					return
 				}
 			}

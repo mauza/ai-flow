@@ -312,6 +312,13 @@ func (v *validator) checkNode(n *Node, raw *flow.Node) {
 			v.errf(id, "default", "%q is not an outcome", n.Default)
 		}
 	case flow.TypeAction:
+		// Check names after preset resolution without binding a model to the action.
+		if n.Model != "" && cat.Models[n.Model] == nil {
+			v.errf(id, "model", "unknown model %q; select a configured model from the catalog", n.Model)
+		}
+		if n.LLM != nil && n.LLM.Model != "" && cat.Models[n.LLM.Model] == nil {
+			v.errf(id, "llm.model", "unknown model %q; select a configured model from the catalog", n.LLM.Model)
+		}
 		spec, known := flow.Actions[n.Action]
 		if !known {
 			v.errf(id, "action", "unknown action %q (one of %s)", n.Action, strings.Join(cat.Actions, ", "))
