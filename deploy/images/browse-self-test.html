@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>browse self-test</title>
+<link rel="icon" href="data:,">
+<input id="entry" aria-label="Test input" autocomplete="off">
+<button id="tap" style="position:absolute;left:20px;top:80px;width:120px;height:40px">Tap</button>
+<script>
+  const entry = document.querySelector('#entry');
+  let submitted = null;
+  entry.addEventListener('keydown', (event) => {
+    if (event.isTrusted && event.key === 'Enter') submitted = entry.value;
+  });
+  document.querySelector('#tap').addEventListener('touchstart', (event) => {
+    if (event.isTrusted) sessionStorage.setItem('sentinel', crypto.randomUUID());
+  });
+  window.testState = () => ({
+    viewport: [innerWidth, innerHeight],
+    touch: navigator.maxTouchPoints > 0,
+    input: entry.value,
+    focused: document.activeElement === entry,
+    submitted,
+    sentinel: sessionStorage.getItem('sentinel'),
+    navigation: performance.getEntriesByType('navigation')[0].type,
+  });
+</script>
