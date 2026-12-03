@@ -276,6 +276,17 @@ Secrets are env vars named by `*Env` fields, never inlined.
   and `deploy` when merging to a branch ships the project: version endpoints,
   health queries and URL, an optional rollback workflow and Argo CD app.
 
+**Draft pull requests.** Set `spec.review.drafts: false` on a Project to forbid
+draft PR requests. Omission or `true` preserves the existing behavior. In this
+mode, the resolved `open_pull_request` action must omit `with.draft` or set it
+to literal `false` (boolean or string); dynamic values are rejected after preset
+and template expansion. The current policy also applies to saved and resumed
+runs, and the action checks rendered inputs before contacting GitHub. This
+setting does not convert or close existing drafts or change merge requirements.
+The planner can repair draft paths by using normal delivery for approved work
+with passing required checks, listing optional gaps under "Not verified" in
+the PR body, or by reporting the failure and routing to `$fail`.
+
 **Where it lives at runtime.** On its first start the server copies the
 catalog and projects into its database and serves them from there; the UI's
 Settings page edits them, each change checked against the whole config and

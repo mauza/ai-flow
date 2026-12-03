@@ -788,6 +788,13 @@ type Review struct {
 	// Required keeps ai-flow from merging until a review preset on another model
 	// than the author's approved the code as it last changed.
 	Required bool `json:"required,omitempty"`
+	// Drafts defaults to allowed. Explicit false forbids draft PR requests.
+	Drafts *bool `json:"drafts,omitempty"`
+}
+
+// ForbidsDrafts reports whether the project opted out of draft PRs.
+func (p *Project) ForbidsDrafts() bool {
+	return p != nil && p.Spec.Review != nil && p.Spec.Review.Drafts != nil && !*p.Spec.Review.Drafts
 }
 
 const (

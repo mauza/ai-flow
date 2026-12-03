@@ -10,10 +10,9 @@ import (
 	"testing"
 
 	"github.com/mauza/ai-flow/internal/engine"
-	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/github"
 	"github.com/mauza/ai-flow/internal/hub"
-	"github.com/mauza/ai-flow/internal/resolve"
+	"github.com/mauza/ai-flow/internal/store"
 	"sigs.k8s.io/yaml"
 )
 
@@ -23,38 +22,41 @@ func TestProjectNoDraftRuntime(t *testing.T) {
 		if existing {
 			name = "update"
 		}
-		for _, forbid := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s/forbid=%t", name, forbid), func(t *testing.T) {
+		for _, tc := range []struct {
+			name, fields           string
+			forbid, refused, draft bool
+		}{
+			{"default_draft", "      inputs: {draft: 'true'}\n      with: {draft: '${{ inputs.draft }}'}\n", false, false, true},
+			{"rendered_draft", "      inputs: {draft: 'true'}\n      with: {draft: '${{ inputs.draft }}'}\n", true, true, true},
+			{"unresolved_draft", "      with: {draft: '${{ task.identifier }}'}\n", true, true, false},
+			{"omitted_draft", "", true, false, false},
+			{"regular_pr", "      with: {draft: false}\n", true, false, false},
+		} {
+			t.Run(name+"/"+tc.name, func(t *testing.T) {
 				h := newHarness(t)
 				project := h.cfg.Projects["sandbox"]
 				project.Spec.Review = nil
-				// Render draft from an input so the action must check the
-				// effective value, not the raw YAML.
-				const src = `  start: pr
+				r := h.queue(`  start: pr
   nodes:
     pr:
       uses: preset/open-pull-request
-      inputs: {draft: 'true'}
-      with: {draft: '${{ inputs.draft }}'}
       next: {done: $success}
-`
-				r := h.queue(src)
-				if forbid {
-					// Decode permissively so main reaches the behavior assertion
-					// before the project policy field exists.
-					must(t, yaml.Unmarshal([]byte("drafts: false\n"), &project.Spec.Review))
-				}
-				f, err := flow.Parse([]byte(header + src))
+` + tc.fields)
+				// Load the action and project as pinned before the policy changed.
+				res, err := h.e.Resolved(h.ctx, r)
 				must(t, err)
-				res := resolve.Resolve(f, h.cfg)
+				if tc.forbid {
+					must(t, yaml.UnmarshalStrict([]byte("drafts: false\n"), &project.Spec.Review))
+				}
 				v, err := h.st.AddVisit(h.ctx, r.ID, "pr", "action")
 				must(t, err)
 
 				const repo = "/repos/your-org/ai-flow-sandbox"
-				const pr = `{"number":42,"html_url":"https://example.test/o/r/pull/42","draft":true}`
-				var posts, patches atomic.Int32
+				pr := fmt.Sprintf(`{"number":42,"html_url":"https://example.test/o/r/pull/42","draft":%t}`, tc.draft)
+				var requests, posts, patches atomic.Int32
 				world := (&fakeWorld{}).handler(t)
 				api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					requests.Add(1)
 					switch req.Method + " " + req.URL.Path {
 					case "GET " + repo + "/git/commits/headsha":
 						fmt.Fprint(w, `{"message":"clean commit"}`)
@@ -67,8 +69,8 @@ func TestProjectNoDraftRuntime(t *testing.T) {
 					case "POST " + repo + "/pulls":
 						posts.Add(1)
 						var body struct{ Draft bool }
-						if err := json.NewDecoder(req.Body).Decode(&body); err != nil || !body.Draft {
-							t.Errorf("expected a draft create payload, got %+v (decode error: %v)", body, err)
+						if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Draft != tc.draft {
+							t.Errorf("expected draft=%t in create payload, got %+v (decode error: %v)", tc.draft, body, err)
 						}
 						fmt.Fprint(w, pr)
 					case "PATCH " + repo + "/pulls/42":
@@ -83,12 +85,12 @@ func TestProjectNoDraftRuntime(t *testing.T) {
 				// Execute below admission so validation cannot mask a missing
 				// runtime guard.
 				_, err = engine.RunAction(h.e, h.ctx, r, res, res.Nodes["pr"], v)
-				if forbid {
+				if tc.refused {
 					if err == nil || !strings.Contains(strings.ToLower(err.Error()), "draft") {
 						t.Errorf("want draft-policy refusal, got %v", err)
 					}
-					if p, u := posts.Load(), patches.Load(); p != 0 || u != 0 {
-						t.Errorf("draft-policy refusal must precede GitHub PR writes; got POST=%d PATCH=%d", p, u)
+					if got := requests.Load(); got != 0 {
+						t.Errorf("draft-policy refusal made %d GitHub requests", got)
 					}
 					return
 				}
@@ -98,9 +100,26 @@ func TestProjectNoDraftRuntime(t *testing.T) {
 					wantPosts, wantPatches = 0, 1
 				}
 				if p, u := posts.Load(), patches.Load(); p != wantPosts || u != wantPatches {
-					t.Errorf("policy unset: got POST=%d PATCH=%d, want POST=%d PATCH=%d", p, u, wantPosts, wantPatches)
+					t.Errorf("got POST=%d PATCH=%d, want POST=%d PATCH=%d", p, u, wantPosts, wantPatches)
 				}
 			})
 		}
+	}
+}
+
+func TestProjectNoDraftRejectsResume(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.Projects["sandbox"].Spec.Review = nil
+	// Without GitHub configured, opening the draft fails and can be resumed.
+	id := h.flow(header + `  start: pr
+  nodes:
+    pr: {uses: preset/open-pull-request, with: {draft: true}, next: {done: $success}}
+`)
+	if r := h.run(id); r.Status != store.RunFailed {
+		t.Fatalf("expected failed run, got %s: %s", r.Status, r.Error)
+	}
+	must(t, yaml.UnmarshalStrict([]byte("drafts: false\n"), &h.cfg.Projects["sandbox"].Spec.Review))
+	if _, err := h.e.Resume(h.ctx, id, "", "", "tester"); err == nil || !strings.Contains(err.Error(), "review.drafts: false") {
+		t.Fatalf("resume must honor the new project policy, got %v", err)
 	}
 }
