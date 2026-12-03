@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/mauza/ai-flow/internal/store"
 )
@@ -50,5 +51,46 @@ func TestLoopHistoryPreservesRevisitedList(t *testing.T) {
 	}
 	if len(history) > loopHistoryBudget {
 		t.Errorf("rendered loop history is %d bytes; budget is %d", len(history), loopHistoryBudget)
+	}
+}
+
+func TestLoopHistoryProtectedListsOverflow(t *testing.T) {
+	queue := json.RawMessage(`{"open":["` + strings.Repeat("x", 3000) + `"]}`)
+	done := []*store.Visit{
+		{Node: "fix", Visit: 1, Outputs: queue},
+		{Node: "review", Visit: 1},
+		{Node: "fix", Visit: 2, Outputs: queue},
+		{Node: "fix", Visit: 3, Outputs: queue},
+		{Node: "review", Visit: 2},
+	}
+	var sb strings.Builder
+	writeLoopHistory(&sb, done, "fix")
+	history := sb.String()
+	if len(history) > loopHistoryBudget {
+		t.Errorf("rendered loop history is %d bytes; budget is %d", len(history), loopHistoryBudget)
+	}
+	if strings.Contains(history, "- review#") || strings.Contains(history, "- fix#1 ") {
+		t.Error("expected competing reviews and the oldest protected pass to be dropped")
+	}
+	second := strings.Index(history, "- fix#2 ")
+	third := strings.Index(history, "- fix#3 ")
+	if second == -1 || third <= second || strings.Count(history, "\n  outputs: "+string(queue)+"\n") != 2 {
+		t.Error("expected the two newest queues to render whole in visit order")
+	}
+}
+
+func TestLoopHistorySingleOversizedList(t *testing.T) {
+	queue := json.RawMessage(`{"open":["` + strings.Repeat("\u754c", loopHistoryBudget) + `"]}`)
+	var sb strings.Builder
+	writeLoopHistory(&sb, []*store.Visit{{Node: "fix", Visit: 1, Outputs: queue}}, "fix")
+	history := sb.String()
+	if len(history) > loopHistoryBudget {
+		t.Errorf("rendered loop history is %d bytes; budget is %d", len(history), loopHistoryBudget)
+	}
+	if !strings.Contains(history, "- fix#1 ") || !strings.Contains(history, `outputs: {"open":["`) || !strings.HasSuffix(history, "\u2026\n\n") {
+		t.Error("expected the sole protected pass to retain its heading and visibly clipped outputs")
+	}
+	if !utf8.ValidString(history) {
+		t.Error("clipping must not split a UTF-8 character")
 	}
 }
