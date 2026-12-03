@@ -57,7 +57,7 @@ func TestChangelogEntryFromRuns(t *testing.T) {
 	a.saveScheduleState(ctx, "sandbox", "improve", ScheduleState{LastStatus: "skipped", LastReason: "2 ai-flow pull request(s) wait to be merged or closed (max 2)"})
 	a.Cfg.Current().Projects["sandbox"].Spec.Schedules = []config.ProjectSchedule{{Name: "improve", Every: flow.Duration{Duration: time.Hour}, Flow: "x"}}
 
-	e, err := a.buildChangelogEntry(ctx, "sandbox", config.ProjectChangelog{}, 0, time.Now().Add(time.Hour).UnixMilli())
+	e, err := a.buildChangelogEntry(ctx, "sandbox", config.ProjectChangelog{}, 0, time.Now().Add(time.Hour).UnixMilli(), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,11 +83,11 @@ func TestChangelogWithoutModelIsJustFacts(t *testing.T) {
 	ctx := context.Background()
 	r := releaseRun(t, a, "red", store.RunFailed, "ci:failed")
 	mark(t, a, r, map[string]any{"error": "boom"})
-	e, err := a.buildChangelogEntry(ctx, "sandbox", config.ProjectChangelog{}, 0, time.Now().Add(time.Hour).UnixMilli())
+	e, err := a.buildChangelogEntry(ctx, "sandbox", config.ProjectChangelog{}, 0, time.Now().Add(time.Hour).UnixMilli(), time.Now())
 	if err != nil || !strings.HasPrefix(e.Markdown, "### Failed runs, by cause") {
 		t.Fatalf("%v\n%s", err, e.Markdown)
 	}
-	empty, _ := a.buildChangelogEntry(ctx, "sandbox", config.ProjectChangelog{}, 0, 1000)
+	empty, _ := a.buildChangelogEntry(ctx, "sandbox", config.ProjectChangelog{}, 0, 1000, time.Now())
 	if empty.Markdown != "No autonomous work finished in this period." {
 		t.Fatalf("%q", empty.Markdown)
 	}
@@ -249,7 +249,7 @@ func TestChangelogSeesRunsBeyondTheNewestThousand(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	d, err := a.collectChangelog(ctx, "sandbox", 500, 2000)
+	d, err := a.collectChangelog(ctx, "sandbox", 500, 2000, time.Now())
 	if err != nil || len(d.failed) != 1 || !strings.Contains(d.failed[0], "old") {
 		t.Fatalf("%v %+v", err, d)
 	}
@@ -315,7 +315,7 @@ func TestChangelogNarrativeHasItsOwnDeadline(t *testing.T) {
 	mark(t, a, r, map[string]any{"error": "boom"})
 
 	start := time.Now()
-	e, err := a.buildChangelogEntry(context.Background(), "sandbox", config.ProjectChangelog{}, 0, time.Now().Add(time.Hour).UnixMilli())
+	e, err := a.buildChangelogEntry(context.Background(), "sandbox", config.ProjectChangelog{}, 0, time.Now().Add(time.Hour).UnixMilli(), time.Now())
 	if err != nil || time.Since(start) > 5*time.Second || !strings.HasPrefix(e.Markdown, "### Failed runs") {
 		t.Fatalf("%v after %v: %s", err, time.Since(start), e.Markdown)
 	}

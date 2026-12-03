@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/resolve"
@@ -27,6 +28,7 @@ type AttentionReport struct {
 	PlanIssues      []AttentionPlanIssue `json:"plan_issues"`
 	ShippedUnmarked []AttentionShipped   `json:"shipped_unmarked"`
 	OpenQuestions   []AttentionQuestion  `json:"open_questions"`
+	AgedDrafts      []AgedDraft          `json:"aged_drafts"`
 }
 
 type AttentionCounts struct {
@@ -37,6 +39,7 @@ type AttentionCounts struct {
 	PlanIssues      int `json:"plan_issues"`
 	ShippedUnmarked int `json:"shipped_unmarked"`
 	OpenQuestions   int `json:"open_questions"`
+	AgedDrafts      int `json:"aged_drafts"`
 }
 
 type AttentionProposal struct {
@@ -140,6 +143,10 @@ type AttentionQuestion struct {
 // product question currently needing human input. Optionally filtered to one
 // project when project != "".
 func (a *App) Attention(ctx context.Context, project string) (*AttentionReport, error) {
+	return a.attentionAt(ctx, project, time.Now())
+}
+
+func (a *App) attentionAt(ctx context.Context, project string, now time.Time) (*AttentionReport, error) {
 	rep := &AttentionReport{
 		Gates:           []AttentionGate{},
 		FailedRuns:      []AttentionFailedRun{},
@@ -147,6 +154,7 @@ func (a *App) Attention(ctx context.Context, project string) (*AttentionReport, 
 		PlanIssues:      []AttentionPlanIssue{},
 		ShippedUnmarked: []AttentionShipped{},
 		OpenQuestions:   []AttentionQuestion{},
+		AgedDrafts:      []AgedDraft{},
 	}
 
 	tasks, err := a.Store.ListTasks(ctx)
@@ -215,17 +223,17 @@ func (a *App) Attention(ctx context.Context, project string) (*AttentionReport, 
 		}
 	}
 
-	// Story-map items from local workspaces already checked out on disk (no
-	// remote GitHub calls on inbox load).
-	if a.Workspaces != nil {
-		cfg := a.Cfg.Current()
-		projects := make([]string, 0, len(cfg.Projects))
-		for name := range cfg.Projects {
-			if project == "" || name == project {
-				projects = append(projects, name)
-			}
+	cfg := a.Cfg.Current()
+	projects := make([]string, 0, len(cfg.Projects))
+	for name := range cfg.Projects {
+		if project == "" || name == project {
+			projects = append(projects, name)
 		}
-		sort.Strings(projects)
+	}
+	sort.Strings(projects)
+
+	// Story-map items from local workspaces already checked out on disk.
+	if a.Workspaces != nil {
 		for _, proj := range projects {
 			work := a.Workspaces.WorkDir(proj)
 			if _, err := os.Stat(filepath.Join(work, filepath.FromSlash(storymap.Root))); err != nil {
@@ -295,6 +303,18 @@ func (a *App) Attention(ctx context.Context, project string) (*AttentionReport, 
 		}
 	}
 
+	// Best effort: cap the time spent on GitHub across the whole inbox.
+	pctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for _, proj := range projects {
+		if pctx.Err() != nil {
+			break
+		}
+		if pulls, err := a.openFlowPulls(pctx, proj); err == nil {
+			rep.AgedDrafts = append(rep.AgedDrafts, a.agedDrafts(proj, pulls, now)...)
+		}
+	}
+
 	rep.Counts = AttentionCounts{
 		Gates:           len(rep.Gates),
 		FailedRuns:      len(rep.FailedRuns),
@@ -302,8 +322,9 @@ func (a *App) Attention(ctx context.Context, project string) (*AttentionReport, 
 		PlanIssues:      len(rep.PlanIssues),
 		ShippedUnmarked: len(rep.ShippedUnmarked),
 		OpenQuestions:   len(rep.OpenQuestions),
+		AgedDrafts:      len(rep.AgedDrafts),
 	}
-	rep.Counts.Total = rep.Counts.Gates + rep.Counts.FailedRuns + rep.Counts.Proposals + rep.Counts.PlanIssues + rep.Counts.ShippedUnmarked + rep.Counts.OpenQuestions
+	rep.Counts.Total = rep.Counts.Gates + rep.Counts.FailedRuns + rep.Counts.Proposals + rep.Counts.PlanIssues + rep.Counts.ShippedUnmarked + rep.Counts.OpenQuestions + rep.Counts.AgedDrafts
 	return rep, nil
 }
 

@@ -81,15 +81,15 @@ func (a *App) writeChangelogs(ctx context.Context, now time.Time) {
 				continue
 			}
 		}
-		a.writeChangelog(ctx, name, *c, start, end)
+		a.writeChangelog(ctx, name, *c, start, end, now)
 	}
 }
 
 // writeChangelog is one project's due entry, within its own deadline.
-func (a *App) writeChangelog(ctx context.Context, name string, c config.ProjectChangelog, start, end int64) {
+func (a *App) writeChangelog(ctx context.Context, name string, c config.ProjectChangelog, start, end int64, now time.Time) {
 	ctx, cancel := context.WithTimeout(ctx, changelogProjectTimeout)
 	defer cancel()
-	e, err := a.buildChangelogEntry(ctx, name, c, start, end)
+	e, err := a.buildChangelogEntry(ctx, name, c, start, end, now)
 	if err != nil {
 		slog.Warn("changelog", "project", name, "err", err)
 		return
@@ -101,9 +101,9 @@ func (a *App) writeChangelog(ctx context.Context, name string, c config.ProjectC
 	a.retryChangelogCommit(ctx, name, e)
 }
 
-// The narrative is optional, so it gets a short deadline (this also bounds the
-// LLM client's own retries) and a whole project's entry a longer one.
+// Optional lookups have their own deadlines so they leave time to save the entry.
 var (
+	changelogPullsTimeout     = 5 * time.Second
 	changelogNarrativeTimeout = 2 * time.Minute
 	changelogProjectTimeout   = 10 * time.Minute
 )
@@ -201,12 +201,12 @@ func (a *App) commitChangelog(ctx context.Context, project, message string) (str
 
 // changelogData is a period's facts, before any model sees them.
 type changelogData struct {
-	shipped, rolledBack, waiting, stalled, ledger []string
-	failed                                        []string // one line per cause
+	shipped, rolledBack, waiting, stalled, ledger, agedDrafts []string
+	failed                                                    []string // one line per cause
 }
 
 func (d *changelogData) empty() bool {
-	return len(d.shipped)+len(d.rolledBack)+len(d.waiting)+len(d.stalled)+len(d.ledger)+len(d.failed) == 0
+	return len(d.shipped)+len(d.rolledBack)+len(d.waiting)+len(d.stalled)+len(d.ledger)+len(d.failed)+len(d.agedDrafts) == 0
 }
 
 // markdown renders the sections, omitting empty ones.
@@ -217,7 +217,8 @@ func (d *changelogData) markdown() string {
 		lines []string
 	}{
 		{"Shipped", d.shipped}, {"Rolled back or reverted", d.rolledBack}, {"Failed runs, by cause", d.failed},
-		{"Stalled schedules (state when written)", d.stalled}, {"Waiting for a person", d.waiting}, {"Improvement ledger", d.ledger},
+		{"Stalled schedules (state when written)", d.stalled}, {"Waiting for a person", d.waiting},
+		{"Aging draft pull requests", d.agedDrafts}, {"Improvement ledger", d.ledger},
 	} {
 		if len(s.lines) == 0 {
 			continue
@@ -260,9 +261,8 @@ func (a *App) finishedRuns(ctx context.Context, project string, start, end int64
 	}
 }
 
-// collectChangelog gathers what finished in [start, end) from the runs, the
-// improvement ledger and the schedules.
-func (a *App) collectChangelog(ctx context.Context, project string, start, end int64) (*changelogData, error) {
+// collectChangelog gathers period activity and the current schedule and PR state.
+func (a *App) collectChangelog(ctx context.Context, project string, start, end int64, now time.Time) (*changelogData, error) {
 	runs, err := a.finishedRuns(ctx, project, start, end)
 	if err != nil {
 		return nil, err
@@ -303,8 +303,14 @@ func (a *App) collectChangelog(ctx context.Context, project string, start, end i
 	for _, cause := range slices.Sorted(maps.Keys(causes)) {
 		d.failed = append(d.failed, fmt.Sprintf("%s (%d run(s): %s)", cause, len(causes[cause]), strings.Join(causes[cause][:min(len(causes[cause]), 3)], ", ")))
 	}
-	if n, err := a.openPRs(ctx, project); err == nil && n > 0 {
-		d.waiting = append(d.waiting, fmt.Sprintf("%d open ai-flow pull request(s) on the repository", n))
+	pctx, cancel := context.WithTimeout(ctx, changelogPullsTimeout)
+	pulls, pullErr := a.openFlowPulls(pctx, project)
+	cancel()
+	if pullErr == nil && len(pulls) > 0 {
+		d.waiting = append(d.waiting, fmt.Sprintf("%d open ai-flow pull request(s) on the repository", len(pulls)))
+		for _, pr := range a.agedDrafts(project, pulls, now) {
+			d.agedDrafts = append(d.agedDrafts, fmt.Sprintf("[PR #%d](%s): %s (open %s)", pr.Number, pr.PRURL, oneLineClip(pr.Title, 110), ageLabel(pr.CreatedAt, now.UnixMilli())))
+		}
 	}
 	for _, sv := range a.ListSchedules(ctx, project) {
 		if sv.State.LastStatus == "skipped" || sv.State.LastStatus == "error" {
@@ -357,8 +363,8 @@ func (a *App) runCards(ctx context.Context, project string) map[string][]string 
 
 // buildChangelogEntry collects the period and adds the model's narrative when
 // one is available; without it the entry is just the facts.
-func (a *App) buildChangelogEntry(ctx context.Context, project string, c config.ProjectChangelog, start, end int64) (*engine.ChangelogEntry, error) {
-	d, err := a.collectChangelog(ctx, project, start, end)
+func (a *App) buildChangelogEntry(ctx context.Context, project string, c config.ProjectChangelog, start, end int64, now time.Time) (*engine.ChangelogEntry, error) {
+	d, err := a.collectChangelog(ctx, project, start, end, now)
 	if err != nil {
 		return nil, err
 	}

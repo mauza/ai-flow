@@ -369,7 +369,7 @@ func (a *App) fleetPulls(ctx context.Context) ([]fleetPull, string) {
 			if ctx.Err() != nil {
 				break
 			}
-			if !strings.HasPrefix(p.Head.Ref, "ai-flow/") {
+			if !isFlowPull(src.Repo, p) {
 				continue
 			}
 			fp := fleetPull{project: name, url: p.HTMLURL, title: p.Title, number: p.Number, draft: p.Draft}

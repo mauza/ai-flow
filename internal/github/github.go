@@ -132,8 +132,11 @@ type OpenPull struct {
 	Draft     bool   `json:"draft"`
 	CreatedAt string `json:"created_at"` // RFC 3339
 	Head      struct {
-		Ref string `json:"ref"`
-		SHA string `json:"sha"`
+		Ref  string `json:"ref"`
+		SHA  string `json:"sha"`
+		Repo struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"`
 	} `json:"head"`
 }
 

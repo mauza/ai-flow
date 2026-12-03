@@ -42,13 +42,14 @@ export default function Inbox() {
   const view = useResource(() => api.attention(project), [project], (e) => e.type === "run" || e.type === "task" || e.type === "visit" || e.type === "improvement");
   const now = useNow(15000);
   const d = view.data;
+  const agedDrafts = d?.aged_drafts ?? [];
   const projects = overview.data?.projects ?? [];
 
   return (
     <div className="page">
       <div className="page-head">
         <h1>Inbox</h1>
-        <span className="sub">Decisions, stalled runs, unverified shipments, and open product questions.</span>
+        <span className="sub">Decisions, stalled runs, aging draft PRs, unverified shipments, and open product questions.</span>
         <span className="spacer" />
         {projects.length > 1 && (
           <select className="input" style={{ width: "auto", minWidth: 160 }} aria-label="Filter by project" value={project} onChange={(e) => setProject(e.target.value)}>
@@ -104,6 +105,26 @@ export default function Inbox() {
               <div className="stack" style={{ gap: 10 }}>
                 {d.failed_runs.map((f) => (
                   <FailedCard key={f.run_id} item={f} now={now} onResumed={view.reload} />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {agedDrafts.length > 0 && (
+            <section aria-label="Aging draft pull requests" className="inbox-section">
+              <div className="section-head">
+                <AlertTriangle size={16} color="var(--warn)" />
+                <h2>Aging draft pull requests</h2>
+                <span className="badge">{agedDrafts.length}</span>
+              </div>
+              <div className="stack" style={{ gap: 8 }}>
+                {agedDrafts.map((pr) => (
+                  <div key={`${pr.project}-${pr.number}`} className="card card-pad row wrap">
+                    <span className="chip">{pr.project}</span>
+                    <b className="grow">{pr.title}</b>
+                    <span className="small muted">Opened {timeAgo(pr.created_at, now)}</span>
+                    <PRLink url={pr.pr_url} />
+                  </div>
                 ))}
               </div>
             </section>

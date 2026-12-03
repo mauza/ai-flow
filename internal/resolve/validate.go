@@ -75,8 +75,8 @@ func Validate(r *Resolved, cfg *config.Config) []Issue {
 	return validate(r, cfg, false)
 }
 
-// ValidatePlanned checks a generated candidate. Planner policies do not
-// change validation of saved flows or active snapshots.
+// ValidatePlanned checks a generated candidate, including planner-only policies
+// such as require_pr_merge.
 func ValidatePlanned(r *Resolved, cfg *config.Config) []Issue {
 	return validate(r, cfg, true)
 }
@@ -605,6 +605,10 @@ func (v *validator) checkWithValues(id string, n *Node) {
 		}
 	}
 	switch n.Action {
+	case "open_pull_request":
+		if draft, set := n.With["draft"]; v.r.Project.ForbidsDrafts() && set && draft != false && draft != "false" {
+			v.errf(id, "with.draft", `review.drafts: false forbids draft PRs and unresolved draft values. Omit draft or set it to literal false. If review approved and all required checks pass, ship via the normal delivery path and list optional verification gaps under "Not verified" in the PR body. Otherwise report the failure and end at %s`, flow.Fail)
+		}
 	case "query_metrics":
 		if s, ok := literal("queries"); ok && strings.TrimSpace(s) != "" {
 			if _, err := config.ParseHealthQueries(s); err != nil {
@@ -982,7 +986,7 @@ func (v *validator) checkPRDelivery() {
 		}
 		seen[s] = true
 		opens := isAction(n, "open_pull_request")
-		if opens && !reported[s.id] {
+		if opens && !v.r.Project.ForbidsDrafts() && !reported[s.id] {
 			if draft, set := n.With["draft"]; set && draft != false && draft != "false" {
 				v.errf(s.id, "with.draft", "this project requires merge-ready PRs: omit draft or set it to false")
 			}

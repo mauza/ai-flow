@@ -603,10 +603,16 @@ func (e *Engine) runAction(ctx context.Context, r *store.Run, res *resolve.Resol
 }
 
 func (e *Engine) openPR(ctx context.Context, r *store.Run, res *resolve.Resolved, t *store.Task, with map[string]string) (*actionResult, error) {
+	cfg := e.cfg.Current()
+	// This is a live policy, not a pinned execution default.
+	draft, set := with["draft"]
+	if cfg.Projects[res.Flow.Metadata.Project].ForbidsDrafts() && set && draft != "false" {
+		return nil, rejectf("review.drafts: false forbids draft PRs: omit with.draft or set it to false")
+	}
 	if e.gh == nil {
 		return nil, rejectf("github is not configured")
 	}
-	g := e.cfg.Current().Catalog.Grants[res.Repo]
+	g := cfg.Catalog.Grants[res.Repo]
 	if g == nil {
 		return nil, rejectf("flow has no repo")
 	}
@@ -643,7 +649,7 @@ func (e *Engine) openPR(ctx context.Context, r *store.Run, res *resolve.Resolved
 	if err != nil {
 		return nil, err
 	}
-	pr, err := e.gh.OpenPR(ctx, repo, r.Branch, r.Base, title, strings.TrimSpace(body), with["draft"] == "true", head)
+	pr, err := e.gh.OpenPR(ctx, repo, r.Branch, r.Base, title, strings.TrimSpace(body), draft == "true", head)
 	if err != nil {
 		return nil, err
 	}
