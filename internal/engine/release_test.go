@@ -330,6 +330,27 @@ func TestNoCIReportedWithinSettleIsNone(t *testing.T) {
 	}
 }
 
+func TestEmptyCIReportsDistinctNoChecksReason(t *testing.T) {
+	// A clean, mergeable PR has neither check runs nor commit statuses.
+	h, id := releaseHarness(t, &fakeWorld{state: "clean", mergeable: true}, "1h")
+	h.e.Tick(h.ctx)
+	v := h.current(id)
+	if v.Node == "ci" && v.Status == store.VisitRunning {
+		// Expire settle without a wall-clock sleep.
+		must(t, h.st.UpdateVisit(h.ctx, id, v.Seq, map[string]any{"started_at": store.Now() - 2*time.Hour.Milliseconds()}))
+		h.e.Tick(h.ctx)
+		v = h.current(id)
+	}
+	var outputs struct{ Ref, Reason string }
+	must(t, json.Unmarshal(v.Outputs, &outputs))
+	if v.Node != "ci" || v.Status != store.VisitSucceeded || outputs.Ref != "headsha" {
+		t.Fatalf("expected a completed CI poll on headsha: visit=%+v outputs=%s", v, v.Outputs)
+	}
+	if v.Outcome != "no_checks" || strings.TrimSpace(outputs.Reason) == "" {
+		t.Errorf("want a distinct no_checks outcome and reason for the empty CI response; got outcome=%q summary=%q outputs=%s", v.Outcome, v.Summary, v.Outputs)
+	}
+}
+
 // GitHub runs no PR workflows on a conflicting PR: report the conflict on the
 // failed route at once instead of "none" after settle.
 func TestConflictingPRFailsCIWithAReason(t *testing.T) {
