@@ -101,7 +101,8 @@ type PullRequest struct {
 
 // OpenPR creates a pull request, or returns the open one for head if it exists
 // (updating its title and body). Recheck the inspected head just before
-// publishing; the pull request API itself accepts a branch, not a head SHA.
+// publishing. The pull request API accepts a branch, not an expected SHA,
+// so a concurrent external push can still race this check.
 func (c *Client) OpenPR(ctx context.Context, r Repo, head, base, title, body string, draft bool, expectedHead string) (*PullRequest, error) {
 	var existing []PullRequest
 	q := fmt.Sprintf("/repos/%s/%s/pulls?state=open&head=%s:%s", r.Owner, r.Name, url.QueryEscape(r.Owner), url.QueryEscape(head))
@@ -247,7 +248,20 @@ func (c *Client) BranchHead(ctx context.Context, r Repo, branch string) (string,
 		} `json:"commit"`
 	}
 	err := c.do(ctx, "GET", fmt.Sprintf("/repos/%s/%s/branches/%s", r.Owner, r.Name, url.PathEscape(branch)), nil, &b)
+	if err == nil && b.Commit.SHA == "" {
+		err = fmt.Errorf("github: branch %s did not include a commit SHA", branch)
+	}
 	return b.Commit.SHA, err
+}
+
+// CommitSHA resolves a named or abbreviated ref to an immutable commit SHA.
+func (c *Client) CommitSHA(ctx context.Context, r Repo, ref string) (string, error) {
+	var commit struct{ SHA string }
+	err := c.do(ctx, "GET", fmt.Sprintf("/repos/%s/commits/%s", r, url.PathEscape(ref)), nil, &commit)
+	if err == nil && commit.SHA == "" {
+		err = fmt.Errorf("github: commit %s did not include a SHA", ref)
+	}
+	return commit.SHA, err
 }
 
 func (c *Client) verifyBranchHead(ctx context.Context, r Repo, branch, expected string) error {

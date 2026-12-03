@@ -39,7 +39,7 @@ func (c *Client) CISkipReason(ctx context.Context, r Repo, ref string) (string, 
 	if out.Commit.Message == nil {
 		return "", fmt.Errorf("github: commit %s did not include its message", ref)
 	}
-	return ciSkipMarker(*out.Commit.Message), nil
+	return CISkipMarker(*out.Commit.Message), nil
 }
 
 var (
@@ -47,7 +47,8 @@ var (
 	trailerLine   = regexp.MustCompile(`^[A-Za-z0-9-]+[ \t]*:`)
 )
 
-func ciSkipMarker(message string) string {
+// CISkipMarker returns the first recognized CI-skip directive, if any.
+func CISkipMarker(message string) string {
 	if marker := ciSkipBracket.FindString(message); marker != "" {
 		return marker
 	}
@@ -71,6 +72,8 @@ func ciSkipMarker(message string) string {
 	return ""
 }
 
+const CITriggerMessage = "Trigger CI for pull request"
+
 // PrepareCIHead leaves clean commits alone and adds a same-tree child to a
 // marked head. OpenPR verifies the returned SHA before publishing.
 func (c *Client) PrepareCIHead(ctx context.Context, r Repo, branch, head string) (string, error) {
@@ -78,13 +81,13 @@ func (c *Client) PrepareCIHead(ctx context.Context, r Repo, branch, head string)
 	if err != nil {
 		return "", err
 	}
-	if ciSkipMarker(*commit.Message) == "" {
+	if CISkipMarker(*commit.Message) == "" {
 		return head, nil
 	}
 	if commit.Tree.SHA == "" {
 		return "", fmt.Errorf("github: commit %s did not include its tree SHA", head)
 	}
-	next, err := c.createCommit(ctx, r, head, commit.Tree.SHA, "Trigger CI for pull request", nil)
+	next, err := c.createCommit(ctx, r, head, commit.Tree.SHA, CITriggerMessage, nil)
 	if err != nil {
 		return "", fmt.Errorf("create CI commit for %s: %w", branch, err)
 	}
@@ -92,7 +95,7 @@ func (c *Client) PrepareCIHead(ctx context.Context, r Repo, branch, head string)
 	if err != nil {
 		return "", err
 	}
-	if newCommit.Tree.SHA != commit.Tree.SHA || ciSkipMarker(*newCommit.Message) != "" {
+	if newCommit.Tree.SHA != commit.Tree.SHA || CISkipMarker(*newCommit.Message) != "" {
 		return "", fmt.Errorf("github: could not verify the CI commit on %s", branch)
 	}
 	if err := c.verifyBranchHead(ctx, r, branch, head); err != nil {

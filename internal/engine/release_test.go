@@ -31,6 +31,7 @@ type fakeWorld struct {
 	behind        int              // commits on main the PR head does not contain
 	checks        []map[string]any // check runs
 	headMessage   string
+	checkRefs     []string
 	checksError   int
 	secondVersion string
 	version       string
@@ -108,8 +109,14 @@ func (w *fakeWorld) handler(t *testing.T) http.Handler {
 		case strings.HasPrefix(p, "/repos/your-org/ai-flow-sandbox/compare/main..."):
 			reply(map[string]any{"behind_by": w.behind})
 		case p == "/repos/your-org/ai-flow-sandbox/commits/headsha":
-			reply(map[string]any{"commit": map[string]any{"message": w.headMessage}})
+			reply(map[string]any{"sha": "headsha", "commit": map[string]any{"message": w.headMessage}})
+		case p == "/repos/your-org/ai-flow-sandbox/commits/topic/ci":
+			if !strings.HasSuffix(r.URL.EscapedPath(), "/topic%2Fci") {
+				t.Errorf("named ref was not escaped: %s", r.URL.EscapedPath())
+			}
+			reply(map[string]any{"sha": "headsha"})
 		case strings.HasSuffix(p, "/check-runs"):
+			w.checkRefs = append(w.checkRefs, strings.TrimSuffix(strings.TrimPrefix(p, "/repos/your-org/ai-flow-sandbox/commits/"), "/check-runs"))
 			if w.checksError != 0 {
 				rw.WriteHeader(w.checksError)
 				return
@@ -372,23 +379,75 @@ func TestMarkedHeadReportsSkipWithoutWaitingForSettle(t *testing.T) {
 }
 
 func TestCIRegistrationDuringSettle(t *testing.T) {
-	w := &fakeWorld{mergeable: true}
-	h, id := releaseHarness(t, w, "1h")
+	h := newHarness(t)
+	r := h.queue(`  start: ci
+  nodes:
+    ci:
+      type: action
+      action: wait_for_checks
+      with: { settle: 1h }
+      next: { passed: $success, failed: $fail, none: $fail, timeout: $fail }
+`)
+	id := r.ID
+	var mu sync.Mutex
+	var polls, statuses, messages, branches int
+	const commits = "/repos/your-org/ai-flow-sandbox/commits/"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch req.URL.Path {
+		case "/repos/your-org/ai-flow-sandbox/branches/" + r.Branch:
+			branches++
+			head := "headsha"
+			if branches > 1 {
+				head = "movedsha"
+			}
+			fmt.Fprintf(w, `{"commit":{"sha":%q}}`, head)
+		case commits + "headsha/check-runs":
+			polls++
+			switch polls {
+			case 1:
+				fmt.Fprint(w, `{"check_runs":[]}`)
+			case 2:
+				fmt.Fprint(w, `{"check_runs":[{"name":"test","status":"in_progress"}]}`)
+			default:
+				fmt.Fprint(w, `{"check_runs":[{"name":"test","status":"completed","conclusion":"success"}]}`)
+			}
+		case commits + "headsha/status":
+			statuses++
+			fmt.Fprint(w, `{"statuses":[]}`)
+		case commits + "headsha":
+			messages++
+			fmt.Fprint(w, `{"sha":"headsha","commit":{"message":"normal subject\n\nDocs describe skip-checks: true, not a trailer."}}`)
+		default:
+			t.Errorf("unexpected REST poll: %s %s", req.Method, req.URL)
+			http.NotFound(w, req)
+		}
+	}))
+	defer srv.Close()
+	startEngine := func() {
+		h.e = engine.New(h.cfg, h.st, h.l, hub.New(), github.New(srv.URL, ""))
+		h.e.PollInterval = 0
+	}
+	startEngine()
 	h.e.Tick(h.ctx)
 	if v := h.current(id); v.Status != store.VisitRunning || !strings.Contains(v.Progress, "Waiting for CI to report") {
 		t.Fatalf("waiting for registration: %+v", v)
 	}
-	w.set(func(w *fakeWorld) {
-		w.checks = []map[string]any{{"name": "test", "status": "in_progress"}}
-	})
+	startEngine() // Resolve the branch only once, even across restart.
 	h.e.Tick(h.ctx)
 	if v := h.current(id); v.Status != store.VisitRunning || !strings.Contains(v.Progress, "0/1 checks finished") {
 		t.Fatalf("waiting for registered check: %+v", v)
 	}
-	w.set(func(w *fakeWorld) { w.checks[0]["status"], w.checks[0]["conclusion"] = "completed", "success" })
 	h.e.Tick(h.ctx)
-	if got := h.path(id); !strings.HasPrefix(got, "ci:passed") {
-		t.Fatalf("delayed CI should pass, got %s", got)
+	v := h.current(id)
+	if v.Outcome != "passed" || !strings.Contains(string(v.Outputs), `"ref":"headsha"`) {
+		t.Fatalf("delayed CI should pass on original SHA: %s, outputs %s", h.path(id), v.Outputs)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if branches != 1 || messages != 1 || polls != 3 || statuses != 3 {
+		t.Errorf("REST calls: branch=%d messages=%d checks=%d statuses=%d", branches, messages, polls, statuses)
 	}
 }
 
@@ -550,6 +609,76 @@ func TestMergeRequiresCIOnTheCurrentHead(t *testing.T) {
 	}
 	if v, _ := h.st.Visits(h.ctx, id); !strings.Contains(v[1].Summary, "CI passed on headsha") {
 		t.Errorf("summary %q", v[1].Summary)
+	}
+}
+
+func TestMergeUsesLatestUnfilteredCIResult(t *testing.T) {
+	for _, tc := range []struct {
+		name, with, conclusion, want string
+		noChecks                     bool
+	}{
+		{name: "named ref resolves to head", with: `ref: topic/ci`, conclusion: "success", want: "merged"},
+		{name: "filtered pass omits a failed check", with: `ref: topic/ci, checks: test`, conclusion: "failure", want: "conflict"},
+		{name: "no checks supersede earlier pass", with: `ref: topic/ci, settle: 0s`, noChecks: true, want: "conflict"},
+		{name: "failure supersedes earlier pass", with: `ref: topic/ci`, conclusion: "failure", want: "conflict"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &fakeWorld{state: "clean", mergeable: true, mainCI: []map[string]any{},
+				checks: []map[string]any{{"name": "test", "status": "in_progress"}}}
+			h, id := releaseFlow(t, w, nil, `    ship:
+      type: gate
+      prompt: Run CI again
+      outcomes: [retry]
+      next: { retry: recheck }
+    recheck:
+      type: action
+      action: wait_for_checks
+      with: { `+tc.with+` }
+      next: { passed: merge, failed: merge, none: merge, timeout: $fail }
+    merge:
+      type: action
+      action: merge_pull_request
+      next: { merged: live, conflict: $fail, blocked: $fail, timeout: $fail }
+    live:
+      type: action
+      action: wait_for_deploy
+      next: { deployed: soak, timeout: $fail }
+    soak:
+      type: action
+      action: check_health
+      next: { healthy: $success, degraded: $fail, timeout: $fail }
+`)
+			h.e.Tick(h.ctx)
+			w.set(func(w *fakeWorld) { w.checks[0]["status"], w.checks[0]["conclusion"] = "completed", "success" })
+			// A gate separates the two observations; Tick can advance through
+			// several actions in a single call.
+			h.e.Tick(h.ctx)
+			if got := h.path(id); !strings.HasPrefix(got, "ci:passed") {
+				t.Fatalf("baseline CI did not pass: %s", got)
+			}
+			w.set(func(w *fakeWorld) {
+				if tc.noChecks {
+					w.checks = nil
+				} else {
+					w.checks = append(w.checks, map[string]any{"name": "lint", "status": "completed", "conclusion": tc.conclusion})
+				}
+			})
+			must(t, h.e.Decide(h.ctx, id, h.current(id).Seq, "retry", "tester", ""))
+			h.e.Tick(h.ctx)
+			if got := h.path(id); !strings.Contains(got, "merge:"+tc.want) {
+				t.Fatalf("want %s after latest CI result; path %s", tc.want, got)
+			}
+			w.set(func(w *fakeWorld) {
+				if (w.merges == 1) != (tc.want == "merged") {
+					t.Errorf("unexpected GitHub merge writes: %d", w.merges)
+				}
+				for _, ref := range w.checkRefs {
+					if ref != "headsha" {
+						t.Errorf("checks queried using mutable ref %q", ref)
+					}
+				}
+			})
+		})
 	}
 }
 

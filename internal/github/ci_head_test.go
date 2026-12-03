@@ -17,8 +17,8 @@ func TestCISkipMarker(t *testing.T) {
 		{"subject\n\nskip-checks: true\n\nMore body text.", ""},
 		{"subject\n\nNo special directives", ""},
 	} {
-		if got := ciSkipMarker(tc.message); got != tc.want {
-			t.Errorf("ciSkipMarker(%q) = %q, want %q", tc.message, got, tc.want)
+		if got := CISkipMarker(tc.message); got != tc.want {
+			t.Errorf("CISkipMarker(%q) = %q, want %q", tc.message, got, tc.want)
 		}
 	}
 }

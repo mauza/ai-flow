@@ -81,11 +81,24 @@ func TestOpenPullRequestReceivesCIEligibleHead(t *testing.T) {
 		t.Fatalf("write step did not publish a commit: %+v", published)
 	}
 	ref := "refs/heads/" + r.Branch
+	messageAtPush, err := git("show", "-s", "--format=%B", ref)
+	must(t, err)
+	if github.CISkipMarker(messageAtPush) != "" {
+		t.Fatalf("runner pushed a CI-skipping head: %q", messageAtPush)
+	}
 	content, err := git("show", ref+":change.txt")
 	must(t, err)
 	if content != "finished work" {
 		t.Fatalf("published branch lost the write step's change: %q", content)
 	}
+
+	// Simulate a legacy/external push that predates the runner's push guard.
+	tree, err := git("rev-parse", published.Commit+"^{tree}")
+	must(t, err)
+	legacyHead, err := git("-c", "user.name=Test", "-c", "user.email=test@example.test", "commit-tree", tree, "-p", published.Commit, "-m", "legacy update", "-m", mark)
+	must(t, err)
+	_, err = git("update-ref", ref, legacyHead, published.Commit)
+	must(t, err)
 
 	// Read the actual published head when GitHub would create the PR, not
 	// when the runner reports its result.
@@ -148,7 +161,7 @@ func TestOpenPullRequestReceivesCIEligibleHead(t *testing.T) {
 				http.Error(w, "invalid ref update", 422)
 				return
 			}
-			if _, err := git("update-ref", ref, in.SHA, published.Commit); err != nil {
+			if _, err := git("update-ref", ref, in.SHA, legacyHead); err != nil {
 				t.Error(err)
 				http.Error(w, "ref update failed", 422)
 				return
@@ -200,10 +213,10 @@ func TestOpenPullRequestReceivesCIEligibleHead(t *testing.T) {
 	}
 	parent, err := git("rev-parse", ref+"^")
 	must(t, err)
-	if parent != published.Commit {
-		t.Fatalf("expected one child of %s, got parent %s", published.Commit, parent)
+	if parent != legacyHead {
+		t.Fatalf("expected one child of %s, got parent %s", legacyHead, parent)
 	}
-	diff, err := git("diff", "--name-only", published.Commit, ref)
+	diff, err := git("diff", "--name-only", legacyHead, ref)
 	must(t, err)
 	if diff != "" {
 		t.Fatalf("CI commit changed the tree: %s", diff)
