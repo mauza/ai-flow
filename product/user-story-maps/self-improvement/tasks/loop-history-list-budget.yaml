@@ -10,6 +10,8 @@ acceptance:
   - Regression test with a 20-item open list.
 metrics:
   - self-r1-done
-status: todo
+status: done
 value: medium
 confidence: high
+outcome: validated
+outcome_note: Shipped in PR #82. The implementation prioritizes complete list outputs for the revisited step within a bounded loop-history budget; regression tests cover competing history and oversized output clipping.
