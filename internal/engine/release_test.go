@@ -30,6 +30,8 @@ type fakeWorld struct {
 	mainCI        []map[string]any // check runs on the merge commit (the release build)
 	behind        int              // commits on main the PR head does not contain
 	checks        []map[string]any // check runs
+	headMessage   string
+	checksError   int
 	secondVersion string
 	version       string
 	metric        string // value returned by every PromQL query; "" = query error
@@ -105,7 +107,13 @@ func (w *fakeWorld) handler(t *testing.T) http.Handler {
 			reply(map[string]any{"check_runs": w.mainCI})
 		case strings.HasPrefix(p, "/repos/your-org/ai-flow-sandbox/compare/main..."):
 			reply(map[string]any{"behind_by": w.behind})
+		case p == "/repos/your-org/ai-flow-sandbox/commits/headsha":
+			reply(map[string]any{"commit": map[string]any{"message": w.headMessage}})
 		case strings.HasSuffix(p, "/check-runs"):
+			if w.checksError != 0 {
+				rw.WriteHeader(w.checksError)
+				return
+			}
 			reply(map[string]any{"check_runs": w.checks})
 		case strings.HasSuffix(p, "/status"):
 			reply(map[string]any{"statuses": []any{}})
@@ -335,19 +343,67 @@ func TestEmptyCIReportsDistinctNoChecksReason(t *testing.T) {
 	h, id := releaseHarness(t, &fakeWorld{state: "clean", mergeable: true}, "1h")
 	h.e.Tick(h.ctx)
 	v := h.current(id)
-	if v.Node == "ci" && v.Status == store.VisitRunning {
-		// Expire settle without a wall-clock sleep.
-		must(t, h.st.UpdateVisit(h.ctx, id, v.Seq, map[string]any{"started_at": store.Now() - 2*time.Hour.Milliseconds()}))
-		h.e.Tick(h.ctx)
-		v = h.current(id)
+	if v.Node != "ci" || v.Status != store.VisitRunning {
+		t.Fatalf("clean head must wait for registration: %+v", v)
 	}
+	// Expire settle without a wall-clock sleep.
+	must(t, h.st.UpdateVisit(h.ctx, id, v.Seq, map[string]any{"started_at": store.Now() - 2*time.Hour.Milliseconds()}))
+	h.e.Tick(h.ctx)
+	v = h.current(id)
 	var outputs struct{ Ref, Reason string }
 	must(t, json.Unmarshal(v.Outputs, &outputs))
 	if v.Node != "ci" || v.Status != store.VisitSucceeded || outputs.Ref != "headsha" {
 		t.Fatalf("expected a completed CI poll on headsha: visit=%+v outputs=%s", v, v.Outputs)
 	}
-	if v.Outcome != "no_checks" || strings.TrimSpace(outputs.Reason) == "" {
-		t.Errorf("want a distinct no_checks outcome and reason for the empty CI response; got outcome=%q summary=%q outputs=%s", v.Outcome, v.Summary, v.Outputs)
+	if v.Outcome != "none" || outputs.Reason != "GitHub reported no checks or commit statuses within 1h" {
+		t.Errorf("want the existing none outcome with an observed reason; got outcome=%q summary=%q outputs=%s", v.Outcome, v.Summary, v.Outputs)
+	}
+}
+
+func TestMarkedHeadReportsSkipWithoutWaitingForSettle(t *testing.T) {
+	h, id := releaseHarness(t, &fakeWorld{mergeable: true, headMessage: "subject\n\nDetails [no ci]"}, "1h")
+	h.e.Tick(h.ctx)
+	v := h.current(id)
+	var outputs struct{ Ref, Reason string }
+	must(t, json.Unmarshal(v.Outputs, &outputs))
+	if v.Outcome != "none" || outputs.Ref != "headsha" || !strings.Contains(outputs.Reason, "[no ci]") {
+		t.Fatalf("want immediate none with the observed marker: %+v outputs=%s", v, v.Outputs)
+	}
+}
+
+func TestCIRegistrationDuringSettle(t *testing.T) {
+	w := &fakeWorld{mergeable: true}
+	h, id := releaseHarness(t, w, "1h")
+	h.e.Tick(h.ctx)
+	if v := h.current(id); v.Status != store.VisitRunning || !strings.Contains(v.Progress, "Waiting for CI to report") {
+		t.Fatalf("waiting for registration: %+v", v)
+	}
+	w.set(func(w *fakeWorld) {
+		w.checks = []map[string]any{{"name": "test", "status": "in_progress"}}
+	})
+	h.e.Tick(h.ctx)
+	if v := h.current(id); v.Status != store.VisitRunning || !strings.Contains(v.Progress, "0/1 checks finished") {
+		t.Fatalf("waiting for registered check: %+v", v)
+	}
+	w.set(func(w *fakeWorld) { w.checks[0]["status"], w.checks[0]["conclusion"] = "completed", "success" })
+	h.e.Tick(h.ctx)
+	if got := h.path(id); !strings.HasPrefix(got, "ci:passed") {
+		t.Fatalf("delayed CI should pass, got %s", got)
+	}
+}
+
+func TestCIAPIErrorDoesNotBecomeSkipOrNoChecks(t *testing.T) {
+	w := &fakeWorld{checksError: http.StatusBadGateway, headMessage: "[skip ci]"}
+	h, id := releaseHarness(t, w, "1h")
+	h.e.Tick(h.ctx)
+	v := h.current(id)
+	if v.Status != store.VisitRunning || v.Outcome != "" {
+		t.Fatalf("an API error should remain retryable: %+v", v)
+	}
+	must(t, h.st.UpdateVisit(h.ctx, id, v.Seq, map[string]any{"deadline": store.Now() - 1}))
+	h.e.Tick(h.ctx)
+	if got := h.path(id); got != "ci:timeout" {
+		t.Fatalf("a persistent API error should time out, got %s", got)
 	}
 }
 

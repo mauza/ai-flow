@@ -524,6 +524,17 @@ func (e *Engine) waitForChecks(ctx context.Context, r *store.Run, res *resolve.R
 				number, r.Base, r.Base)}, nil
 		}
 	}
+	if len(all) == 0 {
+		marker, err := e.gh.CISkipReason(ctx, repo, ref)
+		if err != nil {
+			return nil, err
+		}
+		if marker != "" {
+			reason := fmt.Sprintf("Commit message contains CI-skip directive %s", marker)
+			outputs["reason"] = reason
+			return &actionResult{outcome: "none", summary: fmt.Sprintf("No CI reported on %s: %s", short(ref), reason), outputs: outputs}, nil
+		}
+	}
 	if len(checks) == 0 || missing > 0 {
 		started := time.UnixMilli(v.StartedAt)
 		if v.StartedAt > 0 && time.Since(started) >= settle {
@@ -531,6 +542,7 @@ func (e *Engine) waitForChecks(ctx context.Context, r *store.Run, res *resolve.R
 				return &actionResult{outcome: "failed", summary: fmt.Sprintf("Required checks never reported on %s: %s", short(ref), strings.Join(want, ", ")),
 					outputs: map[string]any{"ref": ref, "failed": want, "checks": []string{}}}, nil
 			}
+			outputs["reason"] = "GitHub reported no checks or commit statuses within " + shortDuration(settle)
 			return &actionResult{outcome: "none", summary: fmt.Sprintf("No CI reported on %s within %s", short(ref), shortDuration(settle)), outputs: outputs}, nil
 		}
 		return waiting("Waiting for CI to report on %s", short(ref)), nil

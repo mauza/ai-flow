@@ -77,7 +77,9 @@ func TestRestartPendingAndRunningNonPodVisits(t *testing.T) {
 					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 						switch {
 						case strings.Contains(req.URL.Path, "/branches/"):
-							fmt.Fprint(w, `{}`)
+							fmt.Fprint(w, `{"commit":{"sha":"headsha"}}`)
+						case strings.HasSuffix(req.URL.Path, "/git/commits/headsha"):
+							fmt.Fprint(w, `{"message":"clean commit"}`)
 						case req.Method == "GET":
 							fmt.Fprint(w, `[{"number":42,"html_url":"https://example.test/o/r/pull/42"}]`)
 						case req.Method == "PATCH":
@@ -265,7 +267,9 @@ func TestPRCreationResponseLostReconcilesByBranch(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch {
 		case strings.Contains(req.URL.Path, "/branches/"):
-			fmt.Fprint(w, `{}`)
+			fmt.Fprint(w, `{"commit":{"sha":"headsha"}}`)
+		case strings.HasSuffix(req.URL.Path, "/git/commits/headsha"):
+			fmt.Fprint(w, `{"message":"clean commit"}`)
 		case req.Method == "GET":
 			if created {
 				fmt.Fprint(w, `[{"number":42,"html_url":"https://example.test/o/r/pull/42"}]`)
