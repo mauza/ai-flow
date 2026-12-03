@@ -107,6 +107,27 @@ func TestProjectNoDraftRuntime(t *testing.T) {
 	}
 }
 
+func TestProjectNoDraftRejectsPreviouslySavedFlow(t *testing.T) {
+	h := newHarness(t)
+	project := h.cfg.Projects["sandbox"]
+	project.Spec.Planner.RequirePRMerge = false
+	project.Spec.Review = nil
+	const src = header + `  start: open_draft
+  nodes:
+    open_draft: {uses: preset/open-pull-request, with: {draft: true}, next: {done: $success}}
+`
+	fv := &store.FlowVersion{Name: "f", YAML: src, Project: "sandbox"}
+	_, err := h.st.SaveFlow(h.ctx, fv)
+	must(t, err)
+	_, err = h.e.CreateRun(h.ctx, fv.Name, fv.Version, "")
+	must(t, err)
+
+	must(t, yaml.UnmarshalStrict([]byte("drafts: false\n"), &project.Spec.Review))
+	if _, err := h.e.CreateRun(h.ctx, fv.Name, fv.Version, ""); err == nil || !strings.Contains(err.Error(), "review.drafts: false") {
+		t.Fatalf("new runs of previously saved flows must honor the live policy, got %v", err)
+	}
+}
+
 func TestProjectNoDraftRejectsResume(t *testing.T) {
 	h := newHarness(t)
 	h.cfg.Projects["sandbox"].Spec.Review = nil

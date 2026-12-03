@@ -101,9 +101,9 @@ func (a *App) writeChangelog(ctx context.Context, name string, c config.ProjectC
 	a.retryChangelogCommit(ctx, name, e)
 }
 
-// The narrative is optional, so it gets a short deadline (this also bounds the
-// LLM client's own retries) and a whole project's entry a longer one.
+// Optional lookups have their own deadlines so they leave time to save the entry.
 var (
+	changelogPullsTimeout     = 5 * time.Second
 	changelogNarrativeTimeout = 2 * time.Minute
 	changelogProjectTimeout   = 10 * time.Minute
 )
@@ -303,7 +303,10 @@ func (a *App) collectChangelog(ctx context.Context, project string, start, end i
 	for _, cause := range slices.Sorted(maps.Keys(causes)) {
 		d.failed = append(d.failed, fmt.Sprintf("%s (%d run(s): %s)", cause, len(causes[cause]), strings.Join(causes[cause][:min(len(causes[cause]), 3)], ", ")))
 	}
-	if pulls, err := a.openFlowPulls(ctx, project); err == nil && len(pulls) > 0 {
+	pctx, cancel := context.WithTimeout(ctx, changelogPullsTimeout)
+	pulls, pullErr := a.openFlowPulls(pctx, project)
+	cancel()
+	if pullErr == nil && len(pulls) > 0 {
 		d.waiting = append(d.waiting, fmt.Sprintf("%d open ai-flow pull request(s) on the repository", len(pulls)))
 		for _, pr := range a.agedDrafts(project, pulls, now) {
 			d.agedDrafts = append(d.agedDrafts, fmt.Sprintf("[PR #%d](%s): %s (open %s)", pr.Number, pr.PRURL, oneLineClip(pr.Title, 110), ageLabel(pr.CreatedAt, now.UnixMilli())))

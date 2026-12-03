@@ -171,8 +171,9 @@ The limits apply to the whole project:
   run, including those still being planned.
 - `max_open_tasks` counts tasks being planned, queued or running. A task that
   waits for a human to start it does not count.
-- `max_open_prs` counts open pull requests from `ai-flow/` branches. If GitHub
-  can't be read, nothing starts.
+- `max_open_prs` counts open pull requests from reserved `ai-flow/` branches,
+  excluding known forks. If GitHub omits the head repository, the branch
+  prefix still counts. If GitHub can't be read, nothing starts.
 
 A trigger that a limit skips, or that fails, is tried again 10 minutes later. If
 several schedules are due, the one that ran longest ago goes first. Tasks that an

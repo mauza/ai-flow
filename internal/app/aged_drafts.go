@@ -19,7 +19,7 @@ type AgedDraft struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
-// openFlowPulls uses the same branch convention as the scheduler's open-PR cap.
+// openFlowPulls uses the scheduler's branch convention and excludes known forks.
 func (a *App) openFlowPulls(ctx context.Context, project string) ([]github.OpenPull, error) {
 	if a.GitHub == nil {
 		return nil, nil
@@ -35,8 +35,15 @@ func (a *App) openFlowPulls(ctx context.Context, project string) ([]github.OpenP
 		return nil, fmt.Errorf("listing open pull requests: %w", err)
 	}
 	return slices.DeleteFunc(pulls, func(p github.OpenPull) bool {
-		return !strings.HasPrefix(p.Head.Ref, "ai-flow/")
+		return !isFlowPull(src.Repo, p)
 	}), nil
+}
+
+func isFlowPull(repo github.Repo, p github.OpenPull) bool {
+	// Keep counting reserved branches if GitHub omits the head repository.
+	headRepo := p.Head.Repo.FullName
+	return strings.HasPrefix(p.Head.Ref, "ai-flow/") &&
+		(headRepo == "" || strings.EqualFold(headRepo, repo.String()))
 }
 
 // agedDrafts classifies open ai-flow PRs independently of today's creation policy.

@@ -280,16 +280,20 @@ Secrets are env vars named by `*Env` fields, never inlined.
 draft PR requests. Omission or `true` preserves the existing behavior. In this
 mode, the resolved `open_pull_request` action must omit `with.draft` or set it
 to literal `false` (boolean or string); dynamic values are rejected after preset
-and template expansion. The current policy also applies to saved and resumed
-runs, and the action checks rendered inputs before contacting GitHub. This
-setting does not convert or close existing drafts or change merge requirements.
+and template expansion, independently of `planner.require_pr_merge`. A saved
+flow can remain in storage for repair, but starting it or resuming a pinned run
+revalidates it against the current project policy. The action also checks
+rendered inputs before contacting GitHub. This setting does not convert or
+close existing drafts or change merge requirements.
 The planner can repair draft paths by using normal delivery for approved work
 with passing required checks, listing optional gaps under "Not verified" in
 the PR body, or by reporting the failure and routing to `$fail`.
 
-The Inbox and changelog flag open `ai-flow/` draft PRs once they have been
-open for at least `168h` (7 days) since PR creation. Override this per project
-with a positive duration, for example `spec.review.draft_attention_after: 48h`.
+The Inbox and changelog flag open draft PRs from reserved `ai-flow/` branches
+once they have been open for at least `168h` (7 days) since PR creation. PRs
+from known forks do not count, even if the fork uses that prefix. Override the
+age per project with a positive duration, for example
+`spec.review.draft_attention_after: 48h`.
 This reporting is read-only and includes existing drafts even when
 `spec.review.drafts: false`. The changelog uses PR state when the entry is written,
 not at the end of the reporting period.
