@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mauza/ai-flow/internal/config"
@@ -449,6 +450,77 @@ func TestCIRegistrationDuringSettle(t *testing.T) {
 	if branches != 1 || messages != 1 || polls != 3 || statuses != 3 {
 		t.Errorf("REST calls: branch=%d messages=%d checks=%d statuses=%d", branches, messages, polls, statuses)
 	}
+}
+
+type ciPollTransport func(*http.Request) (*http.Response, error)
+
+func (f ciPollTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestCIUnchangedPendingPollsTimeOut(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := newHarness(t)
+		r := h.queue(`  start: ci
+  nodes:
+    ci:
+      type: action
+      action: wait_for_checks
+      next: { passed: $success, failed: $fail, none: $fail, timeout: $fail }
+`)
+		const commits = "/repos/your-org/ai-flow-sandbox/commits/headsha"
+		var checks, statuses int
+		// Keep HTTP in-process so the fake clock can advance without socket I/O.
+		original := http.DefaultTransport
+		defer func() { http.DefaultTransport = original }()
+		http.DefaultTransport = ciPollTransport(func(req *http.Request) (*http.Response, error) {
+			var body string
+			switch req.URL.Path {
+			case "/repos/your-org/ai-flow-sandbox/branches/" + r.Branch:
+				body = `{"commit":{"sha":"headsha"}}`
+			case commits + "/check-runs":
+				checks++
+				body = `{"check_runs":[{"name":"test","status":"in_progress"}]}`
+			case commits + "/status":
+				statuses++
+				body = `{"statuses":[]}`
+			default:
+				t.Errorf("unexpected GitHub inspection: %s %s", req.Method, req.URL)
+				return nil, fmt.Errorf("unexpected GitHub URL: %s", req.URL)
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		h.e = engine.New(h.cfg, h.st, h.l, hub.New(), github.New("https://github.test", ""))
+		h.e.PollInterval = 0
+
+		// Drive ticks at the normal poll cadence. Exercise a no-progress bound
+		// shorter than the generic 45-minute action deadline, without changing it.
+		const cadence, bound = 15 * time.Second, 10 * time.Minute
+		h.e.Tick(h.ctx)
+		time.Sleep(cadence)
+		h.e.Tick(h.ctx)
+		if v := h.current(r.ID); v.Status != store.VisitRunning || v.Outcome != "" ||
+			!strings.Contains(v.Progress, "0/1 checks finished") || checks != 2 || statuses != 2 {
+			t.Fatalf("expected two unchanged pending polls: status=%s outcome=%q progress=%q checks=%d statuses=%d",
+				v.Status, v.Outcome, v.Progress, checks, statuses)
+		}
+		for elapsed := 2 * cadence; elapsed < bound && h.current(r.ID).Outcome == ""; elapsed += cadence {
+			time.Sleep(cadence)
+			h.e.Tick(h.ctx)
+		}
+
+		beforeChecks, beforeStatuses := checks, statuses
+		time.Sleep(cadence)
+		h.e.Tick(h.ctx)
+		if v := h.current(r.ID); v.Outcome != "timeout" {
+			t.Errorf("unchanged pending CI after %s: want outcome timeout, got %q (status=%s progress=%q; %d check polls)",
+				bound, v.Outcome, v.Status, v.Progress, checks)
+		}
+		time.Sleep(cadence)
+		h.e.Tick(h.ctx)
+		if checks != beforeChecks || statuses != beforeStatuses {
+			t.Errorf("CI must not inspect GitHub at or after the polling bound: check-runs %d -> %d, statuses %d -> %d",
+				beforeChecks, checks, beforeStatuses, statuses)
+		}
+	})
 }
 
 func TestCIAPIErrorDoesNotBecomeSkipOrNoChecks(t *testing.T) {
