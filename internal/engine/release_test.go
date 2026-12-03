@@ -199,7 +199,7 @@ func releaseFlow(t *testing.T, w *fakeWorld, deploy func(*config.Deploy), nodes 
     ci:
       type: action
       action: wait_for_checks
-      with: { settle: 1h }
+      with: { settle: 1m }
       next: { passed: ship, failed: $fail, none: $fail, timeout: $fail }
 ` + nodes}); err != nil {
 		t.Fatal(err)
@@ -335,8 +335,8 @@ func TestNoCIReportedWithinSettleIsNone(t *testing.T) {
 	if v.Status != store.VisitRunning {
 		t.Fatalf("%+v", v)
 	}
-	// Pretend the visit started long ago: settle (1h in the flow) has passed.
-	h.st.UpdateVisit(h.ctx, id, v.Seq, map[string]any{"started_at": store.Now() - 2*time.Hour.Milliseconds()})
+	// Expire settle, but not the CI polling budget.
+	must(t, h.st.UpdateVisit(h.ctx, id, v.Seq, map[string]any{"started_at": store.Now() - (2 * time.Minute).Milliseconds()}))
 	h.e.Tick(h.ctx)
 	if got := h.path(id); got != "ci:none" {
 		t.Fatalf("path %s", got)
@@ -355,7 +355,7 @@ func TestEmptyCIReportsDistinctNoChecksReason(t *testing.T) {
 		t.Fatalf("clean head must wait for registration: %+v", v)
 	}
 	// Expire settle without a wall-clock sleep.
-	must(t, h.st.UpdateVisit(h.ctx, id, v.Seq, map[string]any{"started_at": store.Now() - 2*time.Hour.Milliseconds()}))
+	must(t, h.st.UpdateVisit(h.ctx, id, v.Seq, map[string]any{"started_at": store.Now() - (2 * time.Minute).Milliseconds()}))
 	h.e.Tick(h.ctx)
 	v = h.current(id)
 	var outputs struct{ Ref, Reason string }
@@ -363,7 +363,7 @@ func TestEmptyCIReportsDistinctNoChecksReason(t *testing.T) {
 	if v.Node != "ci" || v.Status != store.VisitSucceeded || outputs.Ref != "headsha" {
 		t.Fatalf("expected a completed CI poll on headsha: visit=%+v outputs=%s", v, v.Outputs)
 	}
-	if v.Outcome != "none" || outputs.Reason != "GitHub reported no checks or commit statuses within 1h" {
+	if v.Outcome != "none" || outputs.Reason != "GitHub reported no checks or commit statuses within 1m" {
 		t.Errorf("want the existing none outcome with an observed reason; got outcome=%q summary=%q outputs=%s", v.Outcome, v.Summary, v.Outputs)
 	}
 }
@@ -489,13 +489,16 @@ func TestCIUnchangedPendingPollsTimeOut(t *testing.T) {
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 		})
 		h.e = engine.New(h.cfg, h.st, h.l, hub.New(), github.New("https://github.test", ""))
-		h.e.PollInterval = 0
 
-		// Drive ticks at the normal poll cadence. Exercise a no-progress bound
-		// shorter than the generic 45-minute action deadline, without changing it.
+		// Drive ticks at the normal poll cadence up to the 10-minute cap.
 		const cadence, bound = 15 * time.Second, 10 * time.Minute
 		h.e.Tick(h.ctx)
-		time.Sleep(cadence)
+		time.Sleep(cadence - time.Second)
+		h.e.Tick(h.ctx)
+		if checks != 1 || statuses != 1 {
+			t.Fatalf("polled before the 15s interval: checks=%d statuses=%d", checks, statuses)
+		}
+		time.Sleep(time.Second)
 		h.e.Tick(h.ctx)
 		if v := h.current(r.ID); v.Status != store.VisitRunning || v.Outcome != "" ||
 			!strings.Contains(v.Progress, "0/1 checks finished") || checks != 2 || statuses != 2 {
@@ -507,6 +510,13 @@ func TestCIUnchangedPendingPollsTimeOut(t *testing.T) {
 			h.e.Tick(h.ctx)
 		}
 
+		// Simulate upgrading an engine that persisted the old, longer deadline.
+		v := h.current(r.ID)
+		if v.Status != store.VisitRunning || v.Deadline != v.StartedAt+bound.Milliseconds() {
+			t.Fatalf("expected a running visit with the original deadline: %+v", v)
+		}
+		must(t, h.st.UpdateVisit(h.ctx, r.ID, v.Seq, map[string]any{"deadline": v.StartedAt + (45 * time.Minute).Milliseconds()}))
+		h.e = engine.New(h.cfg, h.st, h.l, hub.New(), github.New("https://github.test", ""))
 		beforeChecks, beforeStatuses := checks, statuses
 		time.Sleep(cadence)
 		h.e.Tick(h.ctx)
@@ -521,6 +531,70 @@ func TestCIUnchangedPendingPollsTimeOut(t *testing.T) {
 				beforeChecks, checks, beforeStatuses, statuses)
 		}
 	})
+}
+
+func TestCIInFlightPollDeadlineAndCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		cancelTick bool
+		want       string
+	}{
+		{name: "visit deadline", want: "timeout"},
+		{name: "tick canceled", cancelTick: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				r := h.queue(`  start: ci
+  nodes:
+    ci:
+      type: action
+      action: wait_for_checks
+      timeout: 5s
+      next: { passed: $success, failed: $fail, none: $fail, timeout: $fail }
+`)
+				ctx, cancel := context.WithCancel(h.ctx)
+				defer cancel()
+				original := http.DefaultTransport
+				defer func() { http.DefaultTransport = original }()
+				var inspected bool
+				http.DefaultTransport = ciPollTransport(func(req *http.Request) (*http.Response, error) {
+					var body string
+					switch req.URL.Path {
+					case "/repos/your-org/ai-flow-sandbox/branches/" + r.Branch:
+						body = `{"commit":{"sha":"headsha"}}`
+					case "/repos/your-org/ai-flow-sandbox/commits/headsha/check-runs":
+						body = `{"check_runs":[{"name":"test","status":"completed","conclusion":"success"}]}`
+					case "/repos/your-org/ai-flow-sandbox/commits/headsha/status":
+						inspected = true
+						if tc.cancelTick {
+							cancel()
+						}
+						<-req.Context().Done()
+						// A response arriving at the bound must not produce a pass.
+						body = `{"statuses":[]}`
+					default:
+						t.Errorf("unexpected GitHub inspection: %s %s", req.Method, req.URL)
+						return nil, fmt.Errorf("unexpected GitHub URL: %s", req.URL)
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+				})
+				h.e = engine.New(h.cfg, h.st, h.l, hub.New(), github.New("https://github.test", ""))
+				started := time.Now()
+				h.e.Tick(ctx)
+				v := h.current(r.ID)
+				if !inspected || v.Outcome != tc.want || time.Since(started) > 5*time.Second {
+					t.Fatalf("inspection=%v elapsed=%s outcome=%q, want %q within 5s", inspected, time.Since(started), v.Outcome, tc.want)
+				}
+				if tc.cancelTick {
+					must(t, h.e.Cancel(h.ctx, r.ID))
+					if run := h.run(r.ID); run.Status != store.RunCanceled {
+						t.Fatalf("want canceled run, got %s", run.Status)
+					}
+				}
+			})
+		})
+	}
 }
 
 func TestCIAPIErrorDoesNotBecomeSkipOrNoChecks(t *testing.T) {

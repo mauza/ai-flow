@@ -18,6 +18,10 @@ type ActionSpec struct {
 	Doc      string        // one line for the planner menu
 }
 
+// MaxCheckWait caps the elapsed time of a wait_for_checks visit, even when
+// its configured or previously resolved timeout is longer.
+const MaxCheckWait = 10 * time.Minute
+
 // Actions is every built-in action.
 var Actions = map[string]ActionSpec{
 	"open_pull_request": {
@@ -39,8 +43,9 @@ var Actions = map[string]ActionSpec{
 	"wait_for_checks": {
 		Outcomes: []string{"passed", "failed", "none"}, With: []string{"ref", "checks", "settle"},
 		Outputs: map[string]any{"ref": "string", "failed": []any{"string"}, "checks": []any{"string"}, "log_tail": "string", "reason": "string"},
-		Waits:   true, Timeout: 45 * time.Minute,
-		Doc: "waits for GitHub CI (check runs and statuses) on ref (default: the run branch head; use a merge sha for post-merge build/deploy workflows); checks: names to require. Outcomes: passed, failed (outputs.failed; also when the run's PR conflicts with its base, since GitHub then runs no PR CI), none (outputs.reason: observed CI-skip directive or no CI reported within settle, default 2m), timeout.",
+		// Keep the resolved default; the engine also caps the elapsed wait.
+		Waits: true, Timeout: 45 * time.Minute,
+		Doc: "waits for GitHub CI (check runs and statuses) on ref (default: the run branch head; use a merge sha for post-merge build/deploy workflows); checks: names to require. Polls at least 15s apart by default, for at most 10m per visit (a shorter node timeout still applies). Outcomes: passed, failed (outputs.failed; also when the run's PR conflicts with its base, since GitHub then runs no PR CI), none (outputs.reason: observed CI-skip directive or no CI reported within settle, default 2m), timeout.",
 	},
 	"wait_for_deploy": {
 		Outcomes: []string{"deployed"}, Optional: []string{OutcomeUnreachable}, With: []string{"expect"},

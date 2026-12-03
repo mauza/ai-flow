@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/mauza/ai-flow/internal/config"
@@ -606,6 +607,13 @@ func (e *Engine) runAction(ctx context.Context, r *store.Run, res *resolve.Resol
 	case "merge_pull_request":
 		return e.mergePR(ctx, r, res, v, with)
 	case "wait_for_checks":
+		// Bound the whole inspection, including SHA resolution, every GitHub
+		// request in Checks, and any follow-up reads.
+		ctx, cancel := context.WithDeadline(ctx, time.UnixMilli(actionDeadline(n, v)))
+		defer cancel()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		return e.waitForChecks(ctx, r, res, v, with)
 	case "wait_for_deploy":
 		return e.waitForDeploy(ctx, r, res, v, with)

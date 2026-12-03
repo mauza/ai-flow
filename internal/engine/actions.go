@@ -26,27 +26,17 @@ import (
 
 // execAction runs an action visit. A waiting action that is not finished
 // records its progress and stays running; the engine polls it again on a
-// later tick (at most every PollInterval) until it finishes or its deadline
-// passes, which emits `timeout`.
+// later tick (poll starts are spaced by at least PollInterval) until it
+// finishes or reaches its deadline.
 func (e *Engine) execAction(ctx context.Context, r *store.Run, res *resolve.Resolved, n *resolve.Node, v *store.Visit) error {
 	spec := flow.Actions[n.Action]
 	key := fmt.Sprintf("%s/%d", r.ID, v.Seq)
 	if spec.Waits && v.Status == store.VisitRunning {
-		// The deadline counts from the start: an action whose polls keep
-		// erroring never records one, and must still time out.
-		deadline := v.Deadline
-		if deadline == 0 && v.StartedAt > 0 {
-			deadline = v.StartedAt + n.Timeout.Duration.Milliseconds()
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-		if deadline > 0 && store.Now() > deadline {
-			e.forget(key)
-			res := &actionResult{outcome: flow.OutcomeTimeout,
-				summary: fmt.Sprintf("Gave up after %s: %s", shortDuration(n.Timeout.Duration), strings.TrimSpace(v.Progress))}
-			if errs, ok := neverAnswered(n, v); ok {
-				res = &actionResult{outcome: flow.OutcomeUnreachable, outputs: map[string]any{"log_tail": errs},
-					summary: fmt.Sprintf("No version endpoint gave any HTTP answer in %s (cause not established; release health unconfirmed): %s", shortDuration(n.Timeout.Duration), errs)}
-			}
-			return e.finishAction(ctx, r, v, res)
+		if deadline := actionDeadline(n, v); deadline > 0 && store.Now() >= deadline {
+			return e.timeoutAction(ctx, r, n, v, key, deadline)
 		}
 		if last, ok := e.polls[key]; ok && time.Since(last) < e.PollInterval {
 			return nil
@@ -54,13 +44,24 @@ func (e *Engine) execAction(ctx context.Context, r *store.Run, res *resolve.Reso
 	}
 	e.polls[key] = time.Now()
 	out, err := e.runAction(ctx, r, res, n, v)
+	deadline := actionDeadline(n, v)
+	if n.Action == "wait_for_checks" {
+		// Record the outcome with the parent context. A canceled tick is
+		// not the same as expiration of the CI polling budget.
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if deadline > 0 && store.Now() >= deadline {
+			return e.timeoutAction(ctx, r, n, v, key, deadline)
+		}
+	}
 	if err != nil {
 		return err
 	}
 	if out.waiting {
 		fields := map[string]any{"progress": out.summary}
-		if v.Deadline == 0 {
-			fields["deadline"] = v.StartedAt + n.Timeout.Duration.Milliseconds()
+		if deadline != v.Deadline {
+			fields["deadline"] = deadline
 		}
 		if out.outputs != nil {
 			// Progress that must survive a restart until the wait ends.
@@ -76,6 +77,36 @@ func (e *Engine) execAction(ctx context.Context, r *store.Run, res *resolve.Reso
 		return e.store.UpdateVisit(ctx, r.ID, v.Seq, fields)
 	}
 	e.forget(key)
+	return e.finishAction(ctx, r, v, out)
+}
+
+func actionDeadline(n *resolve.Node, v *store.Visit) int64 {
+	deadline := v.Deadline
+	if v.StartedAt > 0 {
+		// Even repeated errors before the first recorded deadline count against
+		// the original start. Cap deadlines saved by older engines too.
+		if deadline == 0 {
+			deadline = v.StartedAt + n.Timeout.Duration.Milliseconds()
+		}
+		if n.Action == "wait_for_checks" {
+			deadline = min(deadline, v.StartedAt+flow.MaxCheckWait.Milliseconds())
+		}
+	}
+	return deadline
+}
+
+func (e *Engine) timeoutAction(ctx context.Context, r *store.Run, n *resolve.Node, v *store.Visit, key string, deadline int64) error {
+	e.forget(key)
+	wait := n.Timeout.Duration
+	if n.Action == "wait_for_checks" && v.StartedAt > 0 {
+		wait = time.UnixMilli(deadline).Sub(time.UnixMilli(v.StartedAt))
+	}
+	out := &actionResult{outcome: flow.OutcomeTimeout,
+		summary: fmt.Sprintf("Gave up after %s: %s", shortDuration(wait), strings.TrimSpace(v.Progress))}
+	if errs, ok := neverAnswered(n, v); ok {
+		out = &actionResult{outcome: flow.OutcomeUnreachable, outputs: map[string]any{"log_tail": errs},
+			summary: fmt.Sprintf("No version endpoint gave any HTTP answer in %s (cause not established; release health unconfirmed): %s", shortDuration(wait), errs)}
+	}
 	return e.finishAction(ctx, r, v, out)
 }
 

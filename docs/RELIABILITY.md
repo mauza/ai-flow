@@ -21,6 +21,22 @@ Local subprocess identity is not durable across a control-plane restart.
 Ambiguous local launches fail rather than risk duplicate execution. Recovery
 of an external PR inherits the GitHub client's lookup of **open** PRs by branch.
 
+## CI polling bound
+
+`wait_for_checks` inspects its pinned commit on engine ticks, with poll starts at
+least 15 seconds apart by default. The visit has at most 10 minutes from its
+original start, including in-flight GitHub requests; a shorter node `timeout`
+still applies. Unchanged responses, errors and control-plane restarts do not
+extend the deadline. At the deadline, an in-flight inspection is canceled, or
+the next tick records `timeout` without another inspection.
+
+Before the deadline, CI can still report `passed`, `failed` or `none` (an
+observed skip directive or no checks within `settle`, which defaults to 2 minutes).
+Pending checks at the deadline are `timeout`, not `passed` or `none`. Saved flows
+and configuration need no migration. An active CI visit with a longer deadline
+can time out on its next tick after upgrade, and a `settle` that reaches the
+deadline cannot produce a settling outcome.
+
 ## Outages are not bad releases
 
 `wait_for_deploy` ends `timeout` when version endpoints answered but never with the
