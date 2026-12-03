@@ -133,6 +133,64 @@ func TestValidationErrors(t *testing.T) {
 	}
 }
 
+func TestValidateActionStepModel(t *testing.T) {
+	const configured = "fixture-summary-model"
+	cfg := &config.Config{Catalog: config.Catalog{
+		Models: map[string]*config.Model{configured: {Model: configured}},
+		Grants: map[string]*config.Grant{"repo/fixture": {Kind: config.GrantGit}},
+	}}
+	const src = `apiVersion: ai-flow/v1alpha1
+kind: Flow
+metadata: {name: summarize-pr}
+spec:
+  repo: {grant: repo/fixture}
+  start: summarize_pr
+  nodes:
+    summarize_pr:
+      type: action
+      action: open_pull_request
+      with: {body: "Summarize the verified changes."}
+      next: {done: $success}
+`
+	for _, tc := range []struct {
+		name, model, field string
+		wantError          bool
+	}{
+		{"unknown", "missing-summary-model", "model", true},
+		{"configured", configured, "model", false},
+		{"omitted", "", "model", false},
+		{"unknown llm.model", "missing-summary-model", "llm.model", true},
+		{"configured llm.model", configured, "llm.model", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := flow.Parse([]byte(src))
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := f.Spec.Nodes["summarize_pr"]
+			if tc.field == "llm.model" {
+				n.LLM = &flow.LLMConfig{Model: tc.model}
+			} else {
+				n.Model = tc.model
+			}
+			issues := Validate(Resolve(f, cfg), cfg)
+			if !tc.wantError {
+				if HasErrors(issues) {
+					t.Fatalf("model %q should pass validation; got %v", tc.model, issues)
+				}
+				return
+			}
+			for _, i := range issues {
+				if i.Severity == Error && i.Node == "summarize_pr" && i.Field == tc.field &&
+					strings.Contains(i.Message, tc.model) && strings.Contains(i.Message, "select a configured model") {
+					return
+				}
+			}
+			t.Errorf("want validation error for summarize_pr naming unknown model %q; got %v", tc.model, issues)
+		})
+	}
+}
+
 func TestEvalCEL(t *testing.T) {
 	ok, err := EvalCEL("run.diff.files_changed > 15", map[string]any{
 		"run": map[string]any{"diff": map[string]any{"files_changed": float64(20)}},
