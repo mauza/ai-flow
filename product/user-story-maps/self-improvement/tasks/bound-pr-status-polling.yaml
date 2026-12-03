@@ -1,0 +1,21 @@
+title: Bound repeated pull request status polling
+activity: ship-not-park
+release: r1-measure-and-stop-waste
+order: 15
+persona: ai-flow
+story: As ai-flow I want pull request status checks to use bounded polling so that repeated inspections do not waste tokens without producing new evidence.
+description: Recent run grades reported repeated status-inspection shell loops without corresponding new verification. Add a deterministic bound at the PR-check polling seam rather than relying on agents to stop repeating inspections.
+acceptance:
+  - PR status polling has a configured or documented maximum duration and interval, and returns a distinct timeout result when checks remain pending.
+  - Repeated polls that return unchanged status do not trigger unbounded follow-up inspections; a regression test verifies the bound and timeout result.
+  - Existing successful, failed, and no-checks outcomes remain distinguishable.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: A deterministic polling bound will reduce repeated status inspections and token waste while keeping unresolved CI visible as a timeout rather than a pass.
+open_questions: []
+value: medium
+confidence: medium
+outcome: inconclusive
+outcome_note: Recent run grades cite repeated status-inspection loops without new verification; no implementation or metric evidence yet establishes a bounded polling mechanism.
