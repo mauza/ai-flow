@@ -11,11 +11,9 @@ acceptance:
   - Existing saved flows using valid model names continue to validate and run unchanged.
 metrics:
   - self-r1-done
-status: todo
-depends_on: []
+status: done
 hypothesis: Validating action-step model names before execution will prevent late run failures caused by invalid model selection.
-open_questions: []
 value: medium
 confidence: medium
-outcome: inconclusive
-outcome_note: A recent run failed during summarize_pr because the selected model was unrecognized; verify the validation seam and scope before implementation.
+outcome: validated
+outcome_note: Shipped in PR #81 after a successful run; the regression test and validation change address the reported summarize_pr failure.
