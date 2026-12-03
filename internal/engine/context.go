@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/mauza/ai-flow/internal/config"
 	"github.com/mauza/ai-flow/internal/flow"
@@ -379,49 +380,92 @@ const loopHistoryBudget = 8000
 // writeLoopHistory lists every pass of each step that ran more than once, with
 // its outputs, so a step in a loop can see all earlier feedback rather than only
 // the latest. The step being prepared counts as a pass, so a step on its second
-// visit sees its first with outputs. When it is too long, the oldest passes
-// are dropped first.
+// visit sees its first with outputs. Passes with list outputs from the step
+// being revisited are protected: drop other passes first, oldest first within
+// each group. If the last pass still does not fit, clip it to the budget.
 func writeLoopHistory(sb *strings.Builder, done []*store.Visit, cur string) {
 	count := map[string]int{cur: 1} // the visit being prepared is a pass too
 	for _, v := range done {
 		count[v.Node]++
 	}
-	var lines []string
+	const heading = "## Loop history\n\nEvery pass of the steps that repeated, oldest first. Do not undo fixes made for earlier feedback.\n\n"
+	const trimNote = "- … earlier passes trimmed\n"
+	type pass struct {
+		line      string
+		protected bool
+	}
+	var passes []pass
+	used := len(heading) + 1 // include the final blank line
 	for _, v := range done {
 		if count[v.Node] < 2 {
 			continue
 		}
-		line := fmt.Sprintf("- %s#%d → %s: %s", v.Node, v.Visit, v.Outcome, oneLine(v.Summary, 300))
+		p := pass{line: fmt.Sprintf("- %s#%d → %s: %s", v.Node, v.Visit, v.Outcome, oneLine(v.Summary, 300))}
 		var outputs map[string]any
 		json.Unmarshal(v.Outputs, &outputs)
 		delete(outputs, "log_tail")
 		if len(outputs) > 0 {
+			if v.Node == cur {
+				for _, value := range outputs {
+					if _, ok := value.([]any); ok {
+						p.protected = true
+						break
+					}
+				}
+			}
 			b, _ := json.Marshal(outputs)
-			line += "\n  outputs: " + oneLine(string(b), 800)
+			text := string(b)
+			if !p.protected {
+				text = oneLine(text, 800)
+			}
+			p.line += "\n  outputs: " + text
 		}
-		lines = append(lines, line)
+		used += len(p.line) + 1
+		passes = append(passes, p)
 	}
-	if len(lines) == 0 {
+	if len(passes) == 0 {
 		return
 	}
-	trimmed := false
-	for size(lines) > loopHistoryBudget && len(lines) > 1 {
-		lines, trimmed = lines[1:], true
-	}
-	sb.WriteString("## Loop history\n\nEvery pass of the steps that repeated, oldest first. Do not undo fixes made for earlier feedback.\n\n")
-	if trimmed {
-		sb.WriteString("- … earlier passes trimmed\n")
-	}
-	sb.WriteString(strings.Join(lines, "\n"))
-	sb.WriteString("\n\n")
-}
 
-func size(lines []string) int {
-	n := 0
-	for _, l := range lines {
-		n += len(l) + 1
+	// Mark dropped passes in place so retained passes render in visit order.
+	remaining := len(passes)
+	for _, protected := range []bool{false, true} {
+		for i, p := range passes {
+			if used <= loopHistoryBudget || remaining == 1 {
+				break
+			}
+			if p.line == "" || p.protected != protected {
+				continue
+			}
+			if remaining == len(passes) {
+				used += len(trimNote)
+			}
+			used -= len(p.line) + 1
+			remaining--
+			passes[i].line = ""
+		}
 	}
-	return n
+
+	sb.WriteString(heading)
+	if remaining < len(passes) {
+		sb.WriteString(trimNote)
+	}
+	for _, p := range passes {
+		if p.line == "" {
+			continue
+		}
+		if used > loopHistoryBudget { // only one pass remains
+			const ellipsis = "…"
+			n := len(p.line) - (used - loopHistoryBudget) - len(ellipsis)
+			for !utf8.RuneStart(p.line[n]) {
+				n--
+			}
+			p.line = p.line[:n] + ellipsis
+		}
+		sb.WriteString(p.line)
+		sb.WriteByte('\n')
+	}
+	sb.WriteByte('\n')
 }
 
 // writeResume tells steps after a resume why the run stopped and what the
