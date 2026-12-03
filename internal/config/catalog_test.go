@@ -383,3 +383,10 @@ func command(t *testing.T, dir, name string, args ...string) {
 		t.Fatalf("%s: %v: %s", name, err, out)
 	}
 }
+
+func TestQATestSavedFlowContract(t *testing.T) {
+	qa := loadCatalog(t).Catalog.Presets["qa-test"]
+	if !slices.Equal(qa.Outcomes, []string{"passed", "defects", "blocked"}) || len(qa.Outputs) != 2 || qa.Outputs["tested"] == nil || qa.Outputs["defects"] == nil {
+		t.Fatalf("qa-test opt-in must not change saved flow outcomes or outputs: %v %v", qa.Outcomes, qa.Outputs)
+	}
+}

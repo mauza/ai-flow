@@ -180,6 +180,18 @@ For non-adjacent evidence, bind explicit inputs, e.g.
 be wired with a complete map:
 `with: {title: '${{ nodes.summary.outputs.title }}', body: '${{ nodes.summary.outputs.body }}', draft: false}`.
 
+## Optional QA gaps
+
+`qa-test` keeps `[passed, defects, blocked]` by default. For optional QA, explicitly
+add `blocked_harness` to `outcomes` and `next`, and override `outputs` with
+`{ defects: [string], tested: [string], not_verified: string }`. Use it only when
+the app starts and a demonstrated limitation of the test tool prevents a scenario
+from being exercised. A startup failure is `blocked` unless it is a reproduced
+app defect; defects and failed required checks still take precedence. If required
+checks and reviews pass, include the `not_verified` bullets under **Not verified**
+in normal delivery and keep the usual CI gates. See the
+[release pipeline example](../examples/templates/release-pipeline.yaml).
+
 ## Runtime constraints
 
 - **Models:** `llm` has no tools; repository discovery belongs in an `agent`.
@@ -192,7 +204,10 @@ be wired with a complete map:
   or explicitly configured toolchain setup. `agent-web` is `agent-go` plus headless Chromium,
   playwright-core and `browse` (load a page at phone size, tap, click, press keys,
   print console/page errors, save screenshots) for QA of web UIs. No image implies
-  project dependencies.
+  project dependencies. `browse` keeps one page per runner step: repeat the same
+  URL to continue input, use `--reload` to reload, and use `--close` to reset the
+  session early. Outside the runner it is one-shot unless `BROWSE_SESSION_DIR`
+  points to a private directory for the session.
 - **Isolation:** each pod gets a fresh checkout. Uncommitted files and dependency
   installs do not persist to the next node. Only granted repository changes are
   committed. Install dependencies within the same check's `run`, or provide them

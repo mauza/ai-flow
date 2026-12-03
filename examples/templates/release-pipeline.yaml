@@ -53,21 +53,40 @@ spec:
       prompt: |
         Act as QA: start the app locally, exercise the changed behavior and its
         edge cases, and report defects with repro steps. Do not edit files.
-      outputs: { defects: [string], tested: [string] }
-      outcomes: [passed, defects, blocked]
-      next: { passed: verified, defects: verified, blocked: verified }
+        Stop the app before finishing. Report a reproduced app defect (including
+        a startup regression) as defects. If startup otherwise fails, report the
+        command and error as blocked. Only use blocked_harness if the app starts
+        and evidence shows that a limitation of the QA tool, not the app, blocked
+        an interaction. Verify what you can. In not_verified, list each untested
+        scenario and the specific reason as a Markdown bullet, or an empty string
+        when there are no gaps. Do not return passed with a harness gap.
+      # This example opts in: local exploratory QA supplements the required checks.
+      outputs: { defects: [string], tested: [string], not_verified: string }
+      outcomes: [passed, defects, blocked, blocked_harness]
+      next: { passed: verified, defects: verified, blocked: verified, blocked_harness: verified }
     verified:
       type: join
       cases:
+        - when: 'nodes.unit.outcome == "fail" || nodes.qa.outcome == "defects"'
+          outcome: fix
         - when: 'nodes.unit.outcome == "pass" && nodes.qa.outcome == "passed"'
           outcome: ok
-        # QA could not run here (environment): implement cannot fix that, so
-        # stop for a person instead of spending a repair round on it.
-        - when: 'nodes.unit.outcome == "pass" && nodes.qa.outcome == "blocked"'
-          outcome: unverified
-      default: fix
-      next: { ok: open_pr, fix: implement, unverified: $fail }
+        - when: 'nodes.unit.outcome == "pass" && nodes.qa.outcome == "blocked_harness" && size(nodes.qa.outputs.not_verified) > 0'
+          outcome: optional_gap
+      default: blocked
+      next: { ok: open_pr, optional_gap: open_pr_unverified, fix: implement, blocked: $fail }
 
+    open_pr_unverified:
+      type: action
+      action: open_pull_request
+      with:
+        title: "${{ task.title }}"
+        body: |
+          ${{ nodes.implement.outputs.summary_of_change }}
+
+          ## Not verified
+          ${{ nodes.qa.outputs.not_verified }}
+      next: { done: ci }
     open_pr:
       type: action
       action: open_pull_request

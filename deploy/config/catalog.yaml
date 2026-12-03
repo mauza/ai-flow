@@ -629,6 +629,8 @@ presets:
     prompt: |
       Draft a concise handoff from the task, supplied diff, and execution results.
       Separate checks actually run from suggestions and unverified behavior. Include blockers or caveats without inventing success.
+      In the body, carry forward each supplied unexercised scenario and its reason as a bullet under "Not verified".
+      Never describe a harness-blocked scenario as passed; a failed required check or a defect is not an optional gap.
       Return ready when sufficient evidence is supplied, incomplete when results needed for an accurate handoff are missing.
     outputs: { title: string, body: string, verification: [string], caveats: [string] }
     outcomes: [ready, incomplete]
@@ -720,7 +722,14 @@ presets:
       (steps, expected, actual; start each with an ID: D1, D2, …). Defects are problems of the change, not of this
       environment. Create the test data you need through the app, its seed or its documented tools. If one criterion
       cannot be exercised here, verify the rest and list it in outputs.tested as "not verified: … because …".
-      Return blocked only if the app cannot be started or the main path cannot be exercised at all (say exactly why).
+      If the app cannot start, record the startup command and error. A demonstrated app startup regression
+      is a defect; otherwise return blocked, not blocked_harness. An ambiguous failure is not evidence of a harness gap.
+      If the app starts but a specific test-tool limitation prevents exercising a scenario, record the attempted
+      interaction and evidence (for example, the same input fails on a known-good fixture). Verify what you can.
+      If blocked_harness is explicitly declared, use it for that gap unless you found defects. List each
+      unexercised scenario and reason as a Markdown bullet in outputs.not_verified if declared; otherwise use
+      tested. Leave not_verified empty when there are no gaps. Without that opt-in, report partial gaps in
+      tested, or return blocked if the main path cannot be exercised at all.
     outputs: { defects: [string], tested: [string] }
     outcomes: [passed, defects, blocked]
 

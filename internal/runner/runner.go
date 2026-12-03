@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -38,6 +39,8 @@ type Runner struct {
 	http   *http.Client
 	work   string // scratch root: repo/, flow/
 	repo   string // repo checkout, "" when the node has no repo
+
+	browseDir string // private, per-execution browser session directory
 
 	progressMu         sync.Mutex
 	lastProgress       time.Time
@@ -123,6 +126,17 @@ func (r *Runner) run(ctx context.Context) (res *protocol.Result) {
 		r.repo = repo
 	}
 
+	if b.Type == flow.TypeAgent || b.Type == flow.TypeCheck {
+		if _, err := exec.LookPath("browse"); err == nil {
+			// Keep the Unix socket path short, even in deeply nested local workspaces.
+			dir, err := os.MkdirTemp("/tmp", "ai-flow-browse-")
+			if err != nil {
+				return &protocol.Result{Error: "browser session: " + err.Error()}
+			}
+			r.browseDir = dir
+			defer r.closeBrowse()
+		}
+	}
 	var out *protocol.Result
 	switch b.Type {
 	case flow.TypeAgent:
@@ -159,6 +173,31 @@ func (r *Runner) run(ctx context.Context) (res *protocol.Result) {
 		}
 	}
 	return out
+}
+
+func (r *Runner) browseEnv() []string {
+	if r.browseDir == "" {
+		return nil
+	}
+	return []string{"BROWSE_SESSION_DIR=" + r.browseDir, fmt.Sprintf("BROWSE_OWNER_PID=%d", os.Getpid())}
+}
+
+func (r *Runner) closeBrowse() {
+	defer func() {
+		os.RemoveAll(r.browseDir)
+		r.browseDir = ""
+	}()
+	if _, err := os.Stat(filepath.Join(r.browseDir, "browse.sock")); errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "browse", "--close")
+	cmd.Env = append(cleanEnv(), r.browseEnv()...)
+	cmd.WaitDelay = time.Second
+	if out, err := cmd.CombinedOutput(); err != nil {
+		slog.Warn("close browser session", "err", err, "output", string(out))
+	}
 }
 
 // ---- control plane client ----

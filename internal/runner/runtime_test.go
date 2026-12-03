@@ -38,6 +38,42 @@ func runtimeRunner(t *testing.T) *Runner {
 	return &Runner{work: work, podURL: "http://broker.invalid", b: &protocol.Bundle{}, http: &http.Client{Transport: runtimeTransport(func(*http.Request) (*http.Response, error) { return runtimeResponse(), nil })}}
 }
 
+func TestRunnerScopesAndClosesBrowse(t *testing.T) {
+	bin := t.TempDir()
+	marker := filepath.Join(bin, "closed")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	if err := os.WriteFile(filepath.Join(bin, "browse"), []byte(fmt.Sprintf(`#!/bin/sh
+[ "$1" = --close ] && [ -f "$BROWSE_SESSION_DIR/browse.sock" ] &&
+  printf '%%s\n' "$BROWSE_SESSION_DIR" >> %q
+`, marker)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := runtimeRunner(t)
+	r.b.Type = flow.TypeCheck
+	r.b.Check = &protocol.CheckSpec{
+		Run:       `test -n "$BROWSE_SESSION_DIR" && test -n "$BROWSE_OWNER_PID" && touch "$BROWSE_SESSION_DIR/browse.sock"`,
+		ExitCodes: map[string]string{"0": "pass", "default": "fail"},
+	}
+	for range 2 {
+		if res := r.run(context.Background()); res.Outcome != "pass" || res.Error != "" {
+			t.Fatalf("check did not receive a browser scope: %+v", res)
+		}
+	}
+	data, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirs := strings.Fields(string(data))
+	if len(dirs) != 2 || dirs[0] == dirs[1] {
+		t.Fatalf("expected a separate closed browser scope for each execution, got %v", dirs)
+	}
+	for _, dir := range dirs {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("browser scope %q was not removed: %v", dir, err)
+		}
+	}
+}
+
 func TestCheckCancellationPrecedesExitMapping(t *testing.T) {
 	for _, mode := range []string{"deadline", "cancel", "already-canceled"} {
 		t.Run(mode, func(t *testing.T) {

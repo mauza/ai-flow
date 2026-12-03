@@ -105,7 +105,7 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 			"AI_FLOW_RESULT="+s.resultPath,
 			"AI_FLOW_GRANT="+b.Grant,
 		)
-		return append(env, extra...), nil
+		return append(append(env, extra...), r.browseEnv()...), nil
 	}
 	env, err := setup(h)
 	if err != nil {

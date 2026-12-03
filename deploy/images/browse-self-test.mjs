@@ -1,31 +1,24 @@
 // Run with Node 22.15+, playwright-core (local or on NODE_PATH), and Chromium
-// (CHROMIUM_PATH or /usr/bin/chromium). No installed browse command is used.
+// (CHROMIUM_PATH, the Playwright install in web, or /usr/bin/chromium).
+// No installed browse command is used.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { delimiter, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const cli = fileURLToPath(new URL('./browse.mjs', import.meta.url));
 const run = promisify(execFile);
-// The agent-web image provides playwright-core on NODE_PATH, which ESM ignores.
-// Resolve it for the checkout's CLI without copying or patching the CLI.
-const manifest = createRequire(import.meta.url).resolve('playwright-core/package.json', {
-  paths: [import.meta.dirname, join(import.meta.dirname, '../../web')],
-});
-const entry = JSON.parse(await readFile(manifest, 'utf8')).exports['.'].import;
-const playwright = pathToFileURL(join(dirname(manifest), entry)).href;
-const preload = `data:text/javascript,${encodeURIComponent(`
-  import { registerHooks } from 'node:module';
-  registerHooks({ resolve(specifier, context, next) {
-    return next(specifier === 'playwright-core' ? ${JSON.stringify(playwright)} : specifier, context);
-  }});
-`)}`;
+const nodePath = [join(import.meta.dirname, '../../web/node_modules'), process.env.NODE_PATH].filter(Boolean).join(delimiter);
+const require = createRequire(new URL('../../web/package.json', import.meta.url));
+const bundled = require('playwright-core').chromium.executablePath();
+const chromiumPath = process.env.CHROMIUM_PATH || process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE ||
+  await access(bundled).then(() => bundled, () => '/usr/bin/chromium');
 const fixture = await readFile(new URL('./browse-self-test.html', import.meta.url));
 const server = createServer((req, res) => {
   if (req.url !== '/') {
@@ -42,16 +35,18 @@ const steps = new Set();
 let url;
 async function browse(step, ...args) {
   // Only the session directory changes between simulated steps.
-  const { stdout } = await run(process.execPath, ['--import', preload, cli, url, '--wait', '0', ...args], {
-    env: { ...process.env, HOME: home, TMPDIR: scratch, BROWSE_SESSION_DIR: join(scratch, step) },
+  const { stdout } = await run(process.execPath, [cli, ...(args[0] === '--close' ? args : [url, '--wait', '0', ...args])], {
+    env: { ...process.env, NODE_PATH: nodePath, CHROMIUM_PATH: step === 'bad-browser' ? join(scratch, 'missing-chromium') : chromiumPath,
+      HOME: home, TMPDIR: scratch, BROWSE_SESSION_DIR: step ? join(scratch, step) : '', BROWSE_OWNER_PID: String(process.pid) },
     timeout: 15000,
   });
   return stdout;
 }
 
 async function inspect(step, ...actions) {
-  steps.add(step);
+  if (step) steps.add(step);
   const report = JSON.parse(await browse(step, ...actions, '--eval', 'window.testState()'));
+  assert.equal(report.status, 200, 'HTTP status is available even without navigation');
   assert.equal(report.title, 'browse self-test', 'loaded the local fixture');
   assert.deepEqual(report.stepErrors, [], 'CLI reported no action errors');
   assert.equal(report.evals.length, 1, 'CLI returned a fixture snapshot');
@@ -89,12 +84,20 @@ try {
   const reloaded = await inspect('step-a', '--reload');
   assert.equal(reloaded.navigation, 'reload', 'reload performed a browser reload');
   assert.equal(reloaded.sentinel, first.sentinel, 'reload preserved the original session sentinel');
+
+  await browse('step-a', '--close');
+  await browse('step-a', '--close');
+  assert.equal((await inspect('step-a')).sentinel, null, 'close resets the session');
+  assert.ok((await inspect(null, '--tap', '80,100')).sentinel, 'one-shot calls still handle taps');
+  assert.equal((await inspect(null)).sentinel, null, 'unscoped calls remain one-shot');
+
+  steps.add('bad-browser');
+  await assert.rejects(browse('bad-browser'), { code: 1, stderr: /missing-chromium/ });
 } catch (error) {
   failure = error;
 } finally {
   try {
-    // Close browser sessions before deleting their scratch directories. Older
-    // CLIs reject --close; keep the original regression failure in that case.
+    // Close browser sessions before deleting their scratch directories.
     const closed = await Promise.allSettled([...steps].map((step) => browse(step, '--close')));
     for (const result of closed) {
       if (result.status === 'rejected' && !failure) failure = result.reason;

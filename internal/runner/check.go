@@ -38,6 +38,7 @@ func (r *Runner) runCheck(ctx context.Context) *protocol.Result {
 	for k, v := range c.Inputs {
 		cmd.Env = append(cmd.Env, "AI_FLOW_INPUT_"+strings.ToUpper(k)+"="+v)
 	}
+	cmd.Env = append(cmd.Env, r.browseEnv()...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 5 * time.Second
