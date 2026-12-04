@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mauza/ai-flow/internal/config"
@@ -449,6 +450,158 @@ func TestCIRegistrationDuringSettle(t *testing.T) {
 	if branches != 1 || messages != 1 || polls != 3 || statuses != 3 {
 		t.Errorf("REST calls: branch=%d messages=%d checks=%d statuses=%d", branches, messages, polls, statuses)
 	}
+}
+
+type ciRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f ciRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestPendingCIChecksStopAtDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := &fakeWorld{checks: []map[string]any{{"name": "test", "status": "in_progress"}}}
+		handler := w.handler(t)
+		// No sockets: external I/O can prevent the synctest clock from advancing.
+		// This test is not parallel because github.New uses the default transport.
+		const apiHost = "github.test"
+		previous := http.DefaultTransport
+		t.Cleanup(func() { http.DefaultTransport = previous })
+		http.DefaultTransport = ciRoundTripper(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Host != apiHost {
+				return nil, fmt.Errorf("unexpected API host: %s", req.URL.Host)
+			}
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		})
+		h := newHarness(t)
+		h.e = engine.New(h.cfg, h.st, h.l, hub.New(), github.New("https://"+apiHost, ""))
+		h.e.PollInterval = 15 * time.Second
+		r := h.queue(`  start: ci
+  nodes:
+    ci:
+      type: action
+      action: wait_for_checks
+      timeout: 30s
+      next: { passed: $success, failed: $fail, none: $fail, timeout: $fail }
+`)
+		assertPending := func() {
+			t.Helper()
+			v := h.current(r.ID)
+			if v.Status != store.VisitRunning || v.Outcome != "" || !strings.Contains(v.Progress, "0/1 checks finished") {
+				t.Fatalf("fake check should keep CI pending before the deadline: status=%q outcome=%q progress=%q", v.Status, v.Outcome, v.Progress)
+			}
+		}
+		queryCount := func() (n int) {
+			w.set(func(w *fakeWorld) { n = len(w.checkRefs) })
+			return n
+		}
+
+		h.e.Tick(h.ctx)
+		assertPending()
+		time.Sleep(15 * time.Second) // advances the synthetic clock only
+		h.e.Tick(h.ctx)
+		assertPending()
+		if got := queryCount(); got != 2 {
+			t.Fatalf("before deadline: got %d check-runs queries, want 2", got)
+		}
+
+		// The next poll is due exactly when the timeout is due. Timeout wins.
+		time.Sleep(15 * time.Second)
+		h.e.Tick(h.ctx)
+		if v := h.current(r.ID); v.Outcome != "timeout" {
+			t.Errorf("at deadline: got outcome %q (status %q, progress %q), want timeout", v.Outcome, v.Status, v.Progress)
+		}
+		time.Sleep(15 * time.Second)
+		h.e.Tick(h.ctx)
+		if got := queryCount(); got != 2 {
+			t.Errorf("after deadline: got %d check-runs queries, want 2 (only at 0s and 15s)", got)
+		}
+	})
+}
+
+func TestCIPollStopsOnDeadlineOrCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop time.Duration
+		want string
+	}{
+		{"visit deadline", 2 * time.Second, "timeout"},
+		{"caller cancellation", time.Second, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				h.e = engine.New(h.cfg, h.st, h.l, hub.New(), github.New("https://github.test", ""))
+				r := h.queue(`  start: ci
+  nodes:
+    ci:
+      type: action
+      action: wait_for_checks
+      timeout: 2s
+      next: { passed: $success, failed: $fail, none: $fail, timeout: $fail }
+`)
+				previous := http.DefaultTransport
+				t.Cleanup(func() { http.DefaultTransport = previous })
+				var stopped time.Duration
+				start := time.Now()
+				http.DefaultTransport = ciRoundTripper(func(req *http.Request) (*http.Response, error) {
+					<-req.Context().Done() // Stall the initial branch lookup.
+					stopped = time.Since(start)
+					return nil, req.Context().Err()
+				})
+				ctx, cancel := context.WithCancel(h.ctx)
+				defer cancel()
+				if tc.want == "" {
+					timer := time.AfterFunc(tc.stop, cancel)
+					defer timer.Stop()
+				}
+				h.e.Tick(ctx)
+				v := h.current(r.ID)
+				if v.Outcome != tc.want || stopped != tc.stop {
+					t.Fatalf("request stopped at %s (want %s), outcome %q (want %q)", stopped, tc.stop, v.Outcome, tc.want)
+				}
+				if tc.want == "" && v.Status != store.VisitRunning {
+					t.Fatalf("caller cancellation must leave the visit retryable: %+v", v)
+				}
+			})
+		})
+	}
+}
+
+func TestCITimeoutWakesEngineBeforeNextTick(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := &fakeWorld{checks: []map[string]any{{"name": "test", "status": "in_progress"}}}
+		handler := w.handler(t)
+		previous := http.DefaultTransport
+		t.Cleanup(func() { http.DefaultTransport = previous })
+		http.DefaultTransport = ciRoundTripper(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		})
+		h := newHarness(t)
+		h.e = engine.New(h.cfg, h.st, h.l, hub.New(), github.New("https://github.test", ""))
+		r := h.queue(`  start: ci
+  nodes:
+    ci:
+      type: action
+      action: wait_for_checks
+      timeout: 1s
+      next: { passed: $success, failed: $fail, none: $fail, timeout: $fail }
+`)
+		ctx, cancel := context.WithCancel(h.ctx)
+		defer cancel()
+		go h.e.Loop(ctx)
+		synctest.Wait()
+		if v := h.current(r.ID); v.Status != store.VisitRunning || v.Outcome != "" {
+			t.Fatalf("before deadline: %+v", v)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if v := h.current(r.ID); v.Outcome != "timeout" {
+			t.Fatalf("at deadline, before the 3s tick: %+v", v)
+		}
+	})
 }
 
 func TestCIAPIErrorDoesNotBecomeSkipOrNoChecks(t *testing.T) {

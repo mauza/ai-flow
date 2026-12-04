@@ -112,6 +112,7 @@ type Engine struct {
 	taskCreator func(ctx context.Context, t ChildTask) (taskID string, created bool, err error)
 
 	polls    map[string]time.Time            // run/seq → last poll of a waiting action
+	ciTimers map[string]*time.Timer          // run/seq → wake at CI deadline
 	health   map[string]map[string]int       // run/seq → check → consecutive violations
 	badSince map[string]map[string]time.Time // run/seq → check → first poll of the current violation
 	passes   map[string]map[string]int       // run/seq → check → successful evaluations
@@ -120,7 +121,7 @@ type Engine struct {
 func New(cfg *config.Config, st *store.Store, l Launcher, h *hub.Hub, gh *github.Client) *Engine {
 	return &Engine{cfg: cfg, store: st, launcher: l, hub: h, gh: gh, wake: make(chan struct{}, 1), orphans: map[string]time.Time{}, OrphanGrace: 15 * time.Second,
 		PollInterval: 15 * time.Second, HTTP: &http.Client{Timeout: 10 * time.Second},
-		polls: map[string]time.Time{}, health: map[string]map[string]int{}, badSince: map[string]map[string]time.Time{}, passes: map[string]map[string]int{},
+		polls: map[string]time.Time{}, ciTimers: map[string]*time.Timer{}, health: map[string]map[string]int{}, badSince: map[string]map[string]time.Time{}, passes: map[string]map[string]int{},
 		HealthSustain: 90 * time.Second}
 }
 

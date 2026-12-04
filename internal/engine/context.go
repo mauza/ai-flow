@@ -606,7 +606,7 @@ func (e *Engine) runAction(ctx context.Context, r *store.Run, res *resolve.Resol
 	case "merge_pull_request":
 		return e.mergePR(ctx, r, res, v, with)
 	case "wait_for_checks":
-		return e.waitForChecks(ctx, r, res, v, with)
+		return e.pollChecks(ctx, r, res, n, v, with)
 	case "wait_for_deploy":
 		return e.waitForDeploy(ctx, r, res, v, with)
 	case "check_health":
