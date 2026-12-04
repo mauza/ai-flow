@@ -32,21 +32,9 @@ func (e *Engine) execAction(ctx context.Context, r *store.Run, res *resolve.Reso
 	spec := flow.Actions[n.Action]
 	key := fmt.Sprintf("%s/%d", r.ID, v.Seq)
 	if spec.Waits && v.Status == store.VisitRunning {
-		// The deadline counts from the start: an action whose polls keep
-		// erroring never records one, and must still time out.
-		deadline := v.Deadline
-		if deadline == 0 && v.StartedAt > 0 {
-			deadline = v.StartedAt + n.Timeout.Duration.Milliseconds()
-		}
-		if deadline > 0 && store.Now() > deadline {
+		if deadline := actionDeadline(n, v); deadline > 0 && store.Now() >= deadline {
 			e.forget(key)
-			res := &actionResult{outcome: flow.OutcomeTimeout,
-				summary: fmt.Sprintf("Gave up after %s: %s", shortDuration(n.Timeout.Duration), strings.TrimSpace(v.Progress))}
-			if errs, ok := neverAnswered(n, v); ok {
-				res = &actionResult{outcome: flow.OutcomeUnreachable, outputs: map[string]any{"log_tail": errs},
-					summary: fmt.Sprintf("No version endpoint gave any HTTP answer in %s (cause not established; release health unconfirmed): %s", shortDuration(n.Timeout.Duration), errs)}
-			}
-			return e.finishAction(ctx, r, v, res)
+			return e.finishAction(ctx, r, v, actionTimeout(n, v))
 		}
 		if last, ok := e.polls[key]; ok && time.Since(last) < e.PollInterval {
 			return nil
@@ -54,13 +42,20 @@ func (e *Engine) execAction(ctx context.Context, r *store.Run, res *resolve.Reso
 	}
 	e.polls[key] = time.Now()
 	out, err := e.runAction(ctx, r, res, n, v)
+	if n.Action == "wait_for_checks" && (err != nil || out.waiting) {
+		// Wake at the deadline even if the normal loop tick or next poll is
+		// later. Pending and retryable polls do not move that deadline.
+		if deadline := actionDeadline(n, v); deadline > 0 && e.ciTimers[key] == nil {
+			e.ciTimers[key] = time.AfterFunc(time.Until(time.UnixMilli(deadline)), e.Wake)
+		}
+	}
 	if err != nil {
 		return err
 	}
 	if out.waiting {
 		fields := map[string]any{"progress": out.summary}
 		if v.Deadline == 0 {
-			fields["deadline"] = v.StartedAt + n.Timeout.Duration.Milliseconds()
+			fields["deadline"] = actionDeadline(n, v)
 		}
 		if out.outputs != nil {
 			// Progress that must survive a restart until the wait ends.
@@ -77,6 +72,26 @@ func (e *Engine) execAction(ctx context.Context, r *store.Run, res *resolve.Reso
 	}
 	e.forget(key)
 	return e.finishAction(ctx, r, v, out)
+}
+
+// actionDeadline counts from the start even if no poll has succeeded and recorded a deadline.
+func actionDeadline(n *resolve.Node, v *store.Visit) int64 {
+	if v.Deadline == 0 && v.StartedAt > 0 {
+		return v.StartedAt + n.Timeout.Duration.Milliseconds()
+	}
+	return v.Deadline
+}
+
+func actionTimeout(n *resolve.Node, v *store.Visit) *actionResult {
+	if errs, ok := neverAnswered(n, v); ok {
+		return &actionResult{outcome: flow.OutcomeUnreachable, outputs: map[string]any{"log_tail": errs},
+			summary: fmt.Sprintf("No version endpoint gave any HTTP answer in %s (cause not established; release health unconfirmed): %s", shortDuration(n.Timeout.Duration), errs)}
+	}
+	summary := fmt.Sprintf("Gave up after %s", shortDuration(n.Timeout.Duration))
+	if progress := strings.TrimSpace(v.Progress); progress != "" {
+		summary += ": " + progress
+	}
+	return &actionResult{outcome: flow.OutcomeTimeout, summary: summary}
 }
 
 // neverAnswered reports, for a wait_for_deploy that declares unreachable and
@@ -97,6 +112,10 @@ func neverAnswered(n *resolve.Node, v *store.Visit) (string, bool) {
 }
 
 func (e *Engine) forget(key string) {
+	if timer := e.ciTimers[key]; timer != nil {
+		timer.Stop()
+		delete(e.ciTimers, key)
+	}
 	delete(e.polls, key)
 	delete(e.health, key)
 	delete(e.badSince, key)
@@ -468,6 +487,25 @@ func (e *Engine) runPR(ctx context.Context, repo github.Repo, r *store.Run) (*gi
 		return nil, number
 	}
 	return pr, number
+}
+
+func (e *Engine) pollChecks(ctx context.Context, r *store.Run, res *resolve.Resolved, n *resolve.Node, v *store.Visit, with map[string]string) (*actionResult, error) {
+	deadline := time.UnixMilli(actionDeadline(n, v))
+	pollCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	var out *actionResult
+	err := pollCtx.Err()
+	if err == nil {
+		out, err = e.waitForChecks(pollCtx, r, res, v, with)
+	}
+	// Cancellation or an earlier caller deadline is not a CI timeout.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !time.Now().Before(deadline) {
+		return actionTimeout(n, v), nil
+	}
+	return out, err
 }
 
 // waitForChecks waits for every CI check reported on a commit.

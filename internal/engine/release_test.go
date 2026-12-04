@@ -519,6 +519,91 @@ func TestPendingCIChecksStopAtDeadline(t *testing.T) {
 	})
 }
 
+func TestCIPollStopsOnDeadlineOrCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop time.Duration
+		want string
+	}{
+		{"visit deadline", 2 * time.Second, "timeout"},
+		{"caller cancellation", time.Second, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t)
+				h.e = engine.New(h.cfg, h.st, h.l, hub.New(), github.New("https://github.test", ""))
+				r := h.queue(`  start: ci
+  nodes:
+    ci:
+      type: action
+      action: wait_for_checks
+      timeout: 2s
+      next: { passed: $success, failed: $fail, none: $fail, timeout: $fail }
+`)
+				previous := http.DefaultTransport
+				t.Cleanup(func() { http.DefaultTransport = previous })
+				var stopped time.Duration
+				start := time.Now()
+				http.DefaultTransport = ciRoundTripper(func(req *http.Request) (*http.Response, error) {
+					<-req.Context().Done() // Stall the initial branch lookup.
+					stopped = time.Since(start)
+					return nil, req.Context().Err()
+				})
+				ctx, cancel := context.WithCancel(h.ctx)
+				defer cancel()
+				if tc.want == "" {
+					timer := time.AfterFunc(tc.stop, cancel)
+					defer timer.Stop()
+				}
+				h.e.Tick(ctx)
+				v := h.current(r.ID)
+				if v.Outcome != tc.want || stopped != tc.stop {
+					t.Fatalf("request stopped at %s (want %s), outcome %q (want %q)", stopped, tc.stop, v.Outcome, tc.want)
+				}
+				if tc.want == "" && v.Status != store.VisitRunning {
+					t.Fatalf("caller cancellation must leave the visit retryable: %+v", v)
+				}
+			})
+		})
+	}
+}
+
+func TestCITimeoutWakesEngineBeforeNextTick(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		w := &fakeWorld{checks: []map[string]any{{"name": "test", "status": "in_progress"}}}
+		handler := w.handler(t)
+		previous := http.DefaultTransport
+		t.Cleanup(func() { http.DefaultTransport = previous })
+		http.DefaultTransport = ciRoundTripper(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		})
+		h := newHarness(t)
+		h.e = engine.New(h.cfg, h.st, h.l, hub.New(), github.New("https://github.test", ""))
+		r := h.queue(`  start: ci
+  nodes:
+    ci:
+      type: action
+      action: wait_for_checks
+      timeout: 1s
+      next: { passed: $success, failed: $fail, none: $fail, timeout: $fail }
+`)
+		ctx, cancel := context.WithCancel(h.ctx)
+		defer cancel()
+		go h.e.Loop(ctx)
+		synctest.Wait()
+		if v := h.current(r.ID); v.Status != store.VisitRunning || v.Outcome != "" {
+			t.Fatalf("before deadline: %+v", v)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if v := h.current(r.ID); v.Outcome != "timeout" {
+			t.Fatalf("at deadline, before the 3s tick: %+v", v)
+		}
+	})
+}
+
 func TestCIAPIErrorDoesNotBecomeSkipOrNoChecks(t *testing.T) {
 	w := &fakeWorld{checksError: http.StatusBadGateway, headMessage: "[skip ci]"}
 	h, id := releaseHarness(t, w, "1h")

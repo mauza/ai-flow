@@ -51,7 +51,10 @@ work → (unit tests ‖ lint ‖ local-stack-test ‖ qa-test) → open-pull-re
 ```
 
 - `ci-checks` (`wait_for_checks`) polls one commit SHA per visit, defaulting to
-  the run branch head at the first poll. `none` includes a reason: an observed
+  the run branch head at the first poll. Polls are spaced at least 15s apart
+  by default. The visit's `timeout` (default 45m) bounds the wait and its
+  GitHub requests. Unresolved CI takes the `timeout` route at the deadline
+  even if the next poll is not yet due. `none` includes a reason: an observed
   CI-skip directive with no checks, or no checks or statuses within `settle`
   (default 2m). A pass from a visit configured with a `checks` filter is not
   enough to authorize a merge.
