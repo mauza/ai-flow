@@ -11,6 +11,6 @@ acceptance:
   - QA steps distinguish "harness cannot do X" (blocked_harness) from app defects, and flows ship with a Not verified list on blocked_harness.
 metrics:
   - self-r1-done
-status: todo
+status: in_progress
 value: high
 confidence: medium
