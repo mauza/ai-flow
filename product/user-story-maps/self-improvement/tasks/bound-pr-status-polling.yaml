@@ -11,11 +11,9 @@ acceptance:
   - Existing successful, failed, and no-checks outcomes remain distinguishable.
 metrics:
   - self-r1-done
-status: todo
-depends_on: []
+status: done
 hypothesis: A deterministic polling bound will reduce repeated status inspections and token waste while keeping unresolved CI visible as a timeout rather than a pass.
-open_questions: []
 value: medium
 confidence: medium
-outcome: inconclusive
-outcome_note: Recent run grades cite repeated status-inspection loops without new verification; no implementation or metric evidence yet establishes a bounded polling mechanism.
+outcome: validated
+outcome_note: Merged in PR #83. The polling deadline and timeout behavior are implemented and regression-tested, including the timeout boundary.
