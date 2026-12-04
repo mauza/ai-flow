@@ -64,6 +64,7 @@ type Error struct {
 	RateLimit  bool // transient; never set together with QuotaLimit
 	QuotaLimit bool
 	AuthError  bool
+	BadRequest bool          // non-retryable config/model/argument error
 	ResetIn    time.Duration // QuotaLimit only, when the message says
 }
 
@@ -334,6 +335,7 @@ func classifyError(status, msg string) *Error {
 		QuotaLimit: lim.Quota,
 		ResetIn:    lim.ResetIn,
 		AuthError:  strings.Contains(low, "authentication required") || strings.Contains(low, "unauthorized") || strings.Contains(low, "401") || strings.Contains(low, "403") || strings.Contains(low, "invalid_grant"),
+		BadRequest: strings.Contains(low, "invalid model selection") || strings.Contains(low, "not recognized as a known model") || strings.Contains(low, "unknown model") || strings.Contains(low, "invalid argument"),
 	}
 }
 

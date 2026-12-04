@@ -176,13 +176,20 @@ func (a *App) MapWorks(ctx context.Context, project, mapID string) ([]*MapWork, 
 					w.PullRequestStatus = a.mapPullRequestStatus(ctx, w.Run, w.PullRequestStatus)
 				}
 			}
-			// Legacy failures without a recorded cause spend an attempt too.
-			w.QuotaLimited = w.Run.Status == store.RunFailed && w.Run.TerminalCause == flow.LimitQuotaExhausted
+			// Legacy failures without a recorded cause spend an attempt too, except
+			// unambiguous invalid-model catalog errors which say nothing about the card.
+			w.QuotaLimited = w.Run.Status == store.RunFailed &&
+				(w.Run.TerminalCause == flow.LimitQuotaExhausted || isInvalidModelRunError(w.Run.Error))
 		}
 		out = append(out, &w)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Task.CreatedAt > out[j].Task.CreatedAt })
 	return out, nil
+}
+
+func isInvalidModelRunError(msg string) bool {
+	low := strings.ToLower(msg)
+	return strings.Contains(low, "invalid model selection") || strings.Contains(low, "not recognized as a known model")
 }
 
 // MetricValue is a metric's current value (and recent history for product metrics).

@@ -204,7 +204,7 @@ func (c *Client) chatAntigravity(ctx context.Context, model string, m *config.Mo
 			if aerr.RateLimit && c.OnLimit != nil {
 				c.OnLimit(m.Upstream, 0)
 			}
-			if aerr.AuthError || (!aerr.RateLimit && !aerr.QuotaLimit && aerr.Status != "") {
+			if aerr.AuthError || aerr.BadRequest || (!aerr.RateLimit && !aerr.QuotaLimit && aerr.Status != "") {
 				return "", Usage{}, fmt.Errorf("%s: %w", model, err)
 			}
 		}

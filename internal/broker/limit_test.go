@@ -278,3 +278,27 @@ func TestBrokerLLMAntigravityQuotaExhausted(t *testing.T) {
 		t.Fatalf("unrelated hold = %v (%t), want unchanged provisional hold", until, held)
 	}
 }
+
+// An invalid model selection from agy must return 400 (non-retryable) rather
+// than 502, so the step shim does not retry it as rate_limited.
+func TestBrokerLLMAntigravityInvalidModelReturns400(t *testing.T) {
+	b, c := llmTestBroker(t)
+	fakeAgy := filepath.Join(t.TempDir(), "fake-agy-bad-model")
+	script := "#!/bin/sh\ncat <<'EOF'\n" +
+		`{"status":"ERROR","error":"invalid model selection (--model \"gemini-3.8-flash-low\" --effort \"\"): model gemini-3.8-flash-low is not recognized as a known model"}` + "\nEOF\nexit 1\n"
+	if err := os.WriteFile(fakeAgy, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_BROKER_AGY_TOKEN", `{"token":"dummy"}`)
+	b.cfg.Env.LLM.Upstreams["antigravity"] = config.Upstream{Type: config.UpstreamAntigravity, AuthEnv: "TEST_BROKER_AGY_TOKEN", Binary: fakeAgy}
+	b.cfg.Catalog.Models["gemini-3.8-flash-low"] = &config.Model{Upstream: "antigravity", Model: "gemini-3.8-flash-low", ContextTokens: 200000}
+	c.Models = append(c.Models, "gemini-3.8-flash-low")
+	var rateUp string
+	b.SetLimitHook(func(up string, _ time.Duration) { rateUp = up })
+
+	w := httptest.NewRecorder()
+	b.llmChat(w, httptest.NewRequest("POST", "/llm/v1/chat/completions", strings.NewReader(`{"model":"gemini-3.8-flash-low","messages":[{"role":"user","content":"go"}]}`)), c)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "invalid model selection") || rateUp != "" {
+		t.Fatalf("status %d body %s rateUp %q, want 400 with no rate limit", w.Code, w.Body.String(), rateUp)
+	}
+}

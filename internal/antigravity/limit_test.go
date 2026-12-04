@@ -39,3 +39,10 @@ func TestClassifyErrorQuotaBeatsRateLimit(t *testing.T) {
 		t.Fatalf("got %+v", e)
 	}
 }
+
+func TestClassifyErrorInvalidModelIsBadRequest(t *testing.T) {
+	e := classifyError("ERROR", `invalid model selection (--model "gemini-3.8-flash-low" --effort ""): model gemini-3.8-flash-low is not recognized as a known model or custom model in settings`)
+	if !e.BadRequest || e.RateLimit || e.QuotaLimit || e.AuthError {
+		t.Fatalf("got %+v, want BadRequest only", e)
+	}
+}

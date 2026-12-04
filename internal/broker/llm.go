@@ -236,6 +236,9 @@ func (b *Broker) llmAntigravity(w http.ResponseWriter, ctx context.Context, c *g
 			case aerr.AuthError:
 				httpErr(w, 401, aerr.Message)
 				return
+			case aerr.BadRequest:
+				httpErr(w, 400, aerr.Message)
+				return
 			}
 		}
 		httpErr(w, 502, "antigravity: "+err.Error())

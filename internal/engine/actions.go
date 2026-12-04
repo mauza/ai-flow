@@ -371,7 +371,10 @@ var (
 	logStamp = regexp.MustCompile(`^\d{4}-\d\d-\d\dT[\d:.]+Z |\x1b\[[0-9;]*[A-Za-z]`)
 	// Strong markers say a test or job failed; weak ones only matter when
 	// there are none (passing tests can be named "…undefined…").
-	logFailure = regexp.MustCompile(`^(not ok |--- FAIL|FAIL\b|panic:)|##\[error\]`)
+	logFailure = regexp.MustCompile(`^(not ok |--- FAIL|FAIL\b|panic:)`)
+	// GitHub Actions emits ##[error] at the end of a failing step, after the
+	// actual build/test error lines, so it needs leading context.
+	logGHError = regexp.MustCompile(`##\[error\]`)
 	logWeak    = regexp.MustCompile(`(?i)(error:|\berror\b.*:|assert|expected|Cannot )`)
 )
 
@@ -395,6 +398,7 @@ func failureExcerpt(log string, limit int) string {
 		}
 	}
 	mark(logFailure, 0, 8) // a TAP failure's details follow it
+	mark(logGHError, 25, 4)
 	if hits == 0 {
 		mark(logWeak, 2, 3)
 	}

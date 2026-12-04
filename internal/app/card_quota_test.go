@@ -46,12 +46,22 @@ func TestCardHistoryQuotaFailuresDoNotBurnAttempts(t *testing.T) {
 	}
 }
 
+func TestIsInvalidModelRunError(t *testing.T) {
+	if !isInvalidModelRunError(`describe_change: rate_limited: antigravity ERROR: invalid model selection (--model "gemini-3.8-flash-low"): model gemini-3.8-flash-low is not recognized as a known model`) {
+		t.Fatal("want true for invalid model selection error")
+	}
+	if isInvalidModelRunError("verify: test failed with exit status 1") {
+		t.Fatal("want false for ordinary test failure")
+	}
+}
+
 func TestCardHistoryDistinguishesPullRequestDelivery(t *testing.T) {
 	for _, tc := range []struct {
 		name, status       string
 		handled, completed bool
 	}{
 		{"closed without merging", engine.LedgerRejected, false, false},
+		{"rolled back after merge", engine.LedgerReverted, false, false},
 		{"open", engine.LedgerPROpen, true, false},
 		{"unknown", "", true, false},
 		{"merged by a human", engine.LedgerShipped, true, true},

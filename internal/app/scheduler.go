@@ -588,10 +588,10 @@ func cardHistory(works []*MapWork, maxAttempts int, retryBefore int64) (handled,
 	attempts := map[string]int{}
 	for _, w := range works { // newest first
 		succeeded := w.shipped()
-		closedPR := w.Run != nil && w.Run.PRURL != "" && w.PullRequestStatus == engine.LedgerRejected
+		unshippedPR := w.Run != nil && w.Run.PRURL != "" && (w.PullRequestStatus == engine.LedgerRejected || w.PullRequestStatus == engine.LedgerReverted)
 		failure := w.Task.Status == store.TaskFailed || w.Task.Status == store.TaskPlanFailed
 		if w.Run != nil && w.Run.PRURL != "" {
-			failure = closedPR && (failure || w.Run.Status == store.RunSucceeded)
+			failure = unshippedPR && (failure || w.Run.Status == store.RunSucceeded)
 		}
 		if w.Run != nil && w.Run.Status == store.RunCanceled {
 			failure = false
@@ -628,6 +628,8 @@ func retryNote(w *MapWork) string {
 		where = fmt.Sprintf(" (run %s)", w.Run.ID)
 		if w.PullRequestStatus == engine.LedgerRejected && w.Run.PRURL != "" {
 			why = "Pull request closed without merging: " + w.Run.PRURL
+		} else if w.PullRequestStatus == engine.LedgerReverted && w.Run.PRURL != "" && strings.TrimSpace(why) == "" {
+			why = "Pull request was rolled back after merge: " + w.Run.PRURL
 		}
 	}
 	return fmt.Sprintf("\n\n## Earlier attempt\n\nAn earlier attempt at this failed%s: %s\n\nPlan around that failure. Start from the base branch; the earlier branch is not merged.\n",
