@@ -24,12 +24,13 @@ import (
 )
 
 type Planner struct {
-	cfg          *config.Config
-	llm          *llm.Client
-	gh           *github.Client
-	quotaSummary func(ctx context.Context, project string) string
-	northStar    func(ctx context.Context, project string) string
-	unavailable  func(upstream string) (time.Time, bool)
+	cfg              *config.Config
+	llm              *llm.Client
+	gh               *github.Client
+	quotaSummary     func(ctx context.Context, project string) string
+	northStar        func(ctx context.Context, project string) string
+	unavailable      func(upstream string) (time.Time, bool)
+	modelUnavailable resolve.CheckModelAvailable
 }
 
 func New(cfg *config.Config, c *llm.Client, gh *github.Client) *Planner {
@@ -52,6 +53,13 @@ func (p *Planner) SetNorthStar(fn func(ctx context.Context, project string) stri
 // their models are omitted from the menu and rejected in generated flows.
 func (p *Planner) SetUpstreamUnavailable(fn func(upstream string) (time.Time, bool)) {
 	p.unavailable = fn
+}
+
+// SetModelUnavailable attaches a check for individual models unavailable on
+// their provider (such as retired Antigravity slugs); they are omitted from
+// the menu and rejected in generated flows.
+func (p *Planner) SetModelUnavailable(fn resolve.CheckModelAvailable) {
+	p.modelUnavailable = fn
 }
 
 type Request struct {
@@ -206,7 +214,9 @@ func (p *Planner) validate(src string, generated bool) []resolve.Issue {
 	if !generated {
 		return resolve.Validate(resolved, cfg)
 	}
-	return append(resolve.ValidatePlanned(resolved, cfg), resolve.ModelQuotaIssues(resolved, cfg, p.unavailable)...)
+	issues := resolve.ValidatePlanned(resolved, cfg)
+	issues = append(issues, resolve.ModelQuotaIssues(resolved, cfg, p.unavailable)...)
+	return append(issues, resolve.ModelAvailabilityIssues(resolved, cfg, p.modelUnavailable)...)
 }
 
 // normalize parses the model's YAML, pins identity fields, and re-renders it
@@ -491,6 +501,11 @@ func (p *Planner) systemPromptCtx(ctx context.Context, proj *config.Project) str
 		m := cat.Models[name]
 		if p.unavailable != nil {
 			if _, out := p.unavailable(m.Upstream); out {
+				continue
+			}
+		}
+		if p.modelUnavailable != nil {
+			if _, out := p.modelUnavailable(name); out {
 				continue
 			}
 		}

@@ -47,11 +47,17 @@ jobs:
           removed=0
           for repo in ai-flow ai-flow-agent ai-flow-agent-go ai-flow-agent-web; do
             art="$api/$repo/artifacts/sha-$SHA"
-            if ! tags=$(curl -fsS -u "$REGISTRY_USERNAME:$REGISTRY_PASSWORD" "$art/tags?page_size=100"); then
-              echo "::error::no $repo image tagged sha-$SHA"
+            status=$(curl -sS -o /tmp/tags.json -w '%{http_code}' -u "$REGISTRY_USERNAME:$REGISTRY_PASSWORD" "$art/tags?page_size=100")
+            if [ "$status" = "404" ]; then
+              echo "$repo: no artifact tagged sha-$SHA (never pushed or already absent)"
+              continue
+            fi
+            if [ "$status" -ge 400 ]; then
+              echo "::error::Harbor returned HTTP $status for $art/tags"
+              cat /tmp/tags.json >&2
               exit 1
             fi
-            for t in $(jq -r '.[].name' <<<"$tags"); do
+            for t in $(jq -r '.[].name' /tmp/tags.json); do
               if [[ "$t" =~ ^[0-9]{8}-[0-9]{6}$ ]]; then
                 curl -fsS -u "$REGISTRY_USERNAME:$REGISTRY_PASSWORD" -X DELETE "$art/tags/$t"
                 echo "untagged $repo:$t"
@@ -60,6 +66,5 @@ jobs:
             done
           done
           if [ "$removed" -eq 0 ]; then
-            echo "::error::release $SHA has no deployable tags left (already rolled back?)"
-            exit 1
+            echo "release $SHA has no deployable tags in Harbor (never pushed or already rolled back)"
           fi

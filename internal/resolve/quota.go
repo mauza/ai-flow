@@ -13,6 +13,40 @@ import (
 // quota is not a hold.
 type CheckUpstreamQuota func(upstream string) (time.Time, bool)
 
+// CheckModelAvailable reports when a configured catalog model is unavailable
+// (for example, retired from `agy models`) along with a short reason.
+type CheckModelAvailable func(name string) (reason string, unavailable bool)
+
+// ModelAvailabilityIssues checks every model reference in a planner candidate
+// against live provider model availability.
+func ModelAvailabilityIssues(r *Resolved, cfg *config.Config, check CheckModelAvailable) []Issue {
+	if check == nil {
+		return nil
+	}
+	var issues []Issue
+	for _, id := range r.Order {
+		n := r.Nodes[id]
+		if n.Type != flow.TypeAgent && n.Type != flow.TypeLLM {
+			continue
+		}
+		for i, name := range append([]string{n.LLM.Model}, n.LLM.Fallbacks...) {
+			if reason, out := check(name); out {
+				field := "model"
+				if i > 0 {
+					field = "llm.fallbacks"
+				}
+				issues = append(issues, Issue{
+					Severity: Error,
+					Node:     id,
+					Field:    field,
+					Message:  fmt.Sprintf("resolved model %q is unavailable (%s); choose an available model", name, reason),
+				})
+			}
+		}
+	}
+	return issues
+}
+
 // ModelQuotaIssues checks every model reference in a planner candidate, even
 // fallbacks it may not use. Keep the feedback tied to the resolved node.
 func ModelQuotaIssues(r *Resolved, cfg *config.Config, check CheckUpstreamQuota) []Issue {

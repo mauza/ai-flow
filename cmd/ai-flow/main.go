@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mauza/ai-flow/internal/antigravity"
 	"github.com/mauza/ai-flow/internal/app"
 	"github.com/mauza/ai-flow/internal/broker"
 	"github.com/mauza/ai-flow/internal/config"
@@ -249,6 +250,47 @@ func serverCmd(ctx context.Context, args []string) error {
 	pl := planner.New(cfg, llmc, gh)
 	pl.SetQuotaSummary(qt.PlannerSummary)
 	pl.SetUpstreamUnavailable(qt.Unavailable)
+	agyModels := antigravity.NewModelCache()
+	refreshAgyModels := func(rctx context.Context) {
+		cur := cfg.Current()
+		var probes []antigravity.UpstreamProbe
+		configured := map[string][]string{}
+		for name, up := range cur.Env.LLM.Upstreams {
+			if up.IsAntigravity() {
+				probes = append(probes, antigravity.UpstreamProbe{Name: name, Binary: up.Binary, AuthEnv: up.AuthEnv, AuthFile: up.AuthFile})
+			}
+		}
+		if len(probes) == 0 {
+			return
+		}
+		for _, m := range cur.Catalog.Models {
+			if cur.Env.LLM.Upstreams[m.Upstream].IsAntigravity() {
+				configured[m.Upstream] = append(configured[m.Upstream], m.Model)
+			}
+		}
+		agyModels.Refresh(rctx, probes, configured)
+	}
+	pl.SetModelUnavailable(func(name string) (string, bool) {
+		cur := cfg.Current()
+		m := cur.Catalog.Models[name]
+		if m == nil || !cur.Env.LLM.Upstreams[m.Upstream].IsAntigravity() {
+			return "", false
+		}
+		return agyModels.Unavailable(m.Upstream, m.Model)
+	})
+	go func() {
+		refreshAgyModels(ctx)
+		t := time.NewTicker(30 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				refreshAgyModels(ctx)
+			}
+		}
+	}()
 	a := &app.App{Cfg: cfg, Store: st, Engine: eng, Planner: pl, Hub: h, LLM: llmc, GitHub: gh, Obj: obj, Quota: qt,
 		Workspaces: workspace.New(filepath.Join(env.Server.DataDir, "workspaces"), gh, store.Now)}
 	if n := notify.New(env.Notify); n != nil {

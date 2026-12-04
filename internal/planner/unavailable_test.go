@@ -34,6 +34,44 @@ func TestPlannerMenuOmitsUnavailableUpstreamModels(t *testing.T) {
 	}
 }
 
+func TestPlannerOmitsAndRejectsUnavailableModel(t *testing.T) {
+	cfg, err := config.Load("../../deploy/config")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Catalog.Models["retired"] = &config.Model{Upstream: "antigravity", Model: "gemini-3.8-flash-low"}
+	cfg.Catalog.Models["ok"] = &config.Model{Upstream: "home", Model: "ok"}
+	cfg.Projects["sandbox"].Spec.Allow.Models = []string{"retired", "ok"}
+	p := New(cfg, nil, nil)
+	p.SetModelUnavailable(func(name string) (string, bool) {
+		if name == "retired" {
+			return "retired slug", true
+		}
+		return "", false
+	})
+	prompt := p.systemPrompt(cfg.Projects["sandbox"])
+	if strings.Contains(prompt, "`retired`") || !strings.Contains(prompt, "`ok`") {
+		t.Fatalf("menu must omit retired model and keep ok model:\n%s", prompt)
+	}
+	src := `apiVersion: ai-flow/v1alpha1
+kind: Flow
+metadata: {name: test, project: sandbox}
+spec:
+  start: ask
+  nodes:
+    ask:
+      type: llm
+      model: retired
+      prompt: Summarize.
+      outcomes: [ok]
+      next: {ok: $success}
+`
+	issues := p.validate(src, true)
+	if len(issues) != 1 || issues[0].Node != "ask" || issues[0].Field != "model" || !strings.Contains(issues[0].Message, "retired slug") {
+		t.Fatalf("expected retired-model validation error, got %+v", issues)
+	}
+}
+
 func TestPlanRepairsUnavailableResolvedModels(t *testing.T) {
 	const start = `spec:
   budget: {tokens: 123456}
