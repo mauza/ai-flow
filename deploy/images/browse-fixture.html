@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Browser runtime fixture</title>
+<style>
+  #tap { position: absolute; top: 100px; left: 20px; width: 120px; height: 48px; }
+</style>
+<input id="entry" aria-label="Test input" autocomplete="off">
+<button id="tap">Tap me</button>
+<button id="reload">Reload</button>
+<script>
+  const entry = document.querySelector('#entry');
+  const pageId = crypto.randomUUID();
+  const sessionId = sessionStorage.sessionId ??= pageId;
+  const loads = Number(sessionStorage.loads ?? 0) + 1;
+  sessionStorage.loads = loads;
+
+  entry.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') sessionStorage.submitted = entry.value;
+  });
+  document.querySelector('#tap').addEventListener('touchend', () => {
+    sessionStorage.taps = Number(sessionStorage.taps ?? 0) + 1;
+  });
+  document.querySelector('#reload').addEventListener('click', () => location.reload());
+
+  function probe() {
+    return {
+      width: innerWidth, height: innerHeight, touchPoints: navigator.maxTouchPoints,
+      pageId, sessionId, loads,
+      navigation: performance.getEntriesByType('navigation')[0].type,
+      focused: document.activeElement === entry,
+      value: entry.value,
+      submitted: sessionStorage.submitted ?? null,
+      taps: Number(sessionStorage.taps ?? 0),
+    };
+  }
+</script>
