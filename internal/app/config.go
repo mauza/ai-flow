@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -124,8 +124,9 @@ func LoadStoredConfig(ctx context.Context, st *store.Store, files *config.Config
 			protected[strings.TrimPrefix(k, kvImpApplied)] = &f
 		}
 		merged, mergedProjects, changed, err := mergeFileChanges(cat, dbProjects, prevCat, prev, string(fileCat), fileProjects, protected)
+		var mergedConfig *config.Config
 		if err == nil && len(changed) > 0 {
-			_, err = files.WithDocs([]byte(merged), docList(mergedProjects))
+			mergedConfig, err = files.WithDocs([]byte(merged), docList(mergedProjects))
 		}
 		if err != nil {
 			// Keep serving the database version, and retry on the next start.
@@ -165,7 +166,25 @@ func LoadStoredConfig(ctx context.Context, st *store.Store, files *config.Config
 			}
 		}
 		del = append(del, kvFilesError)
-		if err := st.WriteKV(ctx, set, del); err != nil {
+		var superseded []string
+		var revisions []*store.PromptRevision
+		if mergedConfig != nil {
+			if before, err := files.WithDocs([]byte(prevDocs), docList(prevProjectDocs)); err == nil {
+				superseded = comparisonTargetsChanged(before, mergedConfig)
+				revisions = promptRevisions(before, mergedConfig, "config files", "", "")
+			} else {
+				// A file update can repair an invalid stored config. Don't
+				// trust comparisons for entries the merge had to replace.
+				for _, entry := range changed {
+					if name, ok := strings.CutPrefix(entry, "presets "); ok {
+						superseded = append(superseded, TargetKey(TargetPreset, name))
+					} else if entry == "settings planner" {
+						superseded = append(superseded, TargetKey(TargetPlanner, "guidance"))
+					}
+				}
+			}
+		}
+		if err := st.WriteConfig(ctx, set, del, superseded, revisions); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -180,13 +199,6 @@ func LoadStoredConfig(ctx context.Context, st *store.Store, files *config.Config
 	if len(delHolds) > 0 {
 		if err := st.WriteKV(ctx, nil, delHolds); err != nil {
 			return nil, nil, err
-		}
-	}
-	if len(report.FromFiles) > 0 {
-		if before, err := files.WithDocs([]byte(prevDocs), docList(prevProjectDocs)); err != nil {
-			slog.Warn("prompt revisions of config file changes not recorded", "err", err)
-		} else {
-			recordPromptRevisions(ctx, st, before, next, "config files", "", "")
 		}
 	}
 	files.Publish(next)
@@ -525,15 +537,15 @@ func (a *App) EditConfigWithMeta(ctx context.Context, force bool, author, note, 
 	a.configMu.Lock()
 	defer a.configMu.Unlock()
 	return a.editConfigLocked(ctx, a.Cfg.Current(), force, author, note, proposalID,
-		func(_ *config.Config, set map[string]string, del []string) error {
-			return a.Store.WriteKV(ctx, set, del)
+		func(next *config.Config, set map[string]string, del []string, revisions []*store.PromptRevision) error {
+			return a.Store.WriteConfig(ctx, set, del, comparisonTargetsChanged(a.Cfg.Current(), next), revisions)
 		}, edits...)
 }
 
 // editConfigLocked validates and commits edits to cur while configMu is held.
 // commit must persist the config and hold changes before returning success.
 func (a *App) editConfigLocked(ctx context.Context, cur *config.Config, force bool, author, note, proposalID string,
-	commit func(next *config.Config, set map[string]string, del []string) error, edits ...ConfigEdit,
+	commit func(next *config.Config, set map[string]string, del []string, revisions []*store.PromptRevision) error, edits ...ConfigEdit,
 ) ([]string, error) {
 	catDoc, projDocs := cur.Docs()
 	var cat map[string]any
@@ -638,12 +650,11 @@ func (a *App) editConfigLocked(ctx context.Context, cur *config.Config, force bo
 		return nil, err
 	}
 	del = append(del, delHolds...)
-	if err := commit(next, set, del); err != nil {
+	if err := commit(next, set, del, promptRevisions(cur, next, author, note, proposalID)); err != nil {
 		return nil, err
 	}
 	a.Cfg.Publish(next)
 	warnings := a.brokenFlows(ctx, cur, next)
-	recordPromptRevisions(ctx, a.Store, cur, next, author, note, proposalID)
 	a.Hub.Publish(hub.Event{Type: "config", ID: time.Now().Format(time.RFC3339Nano)})
 	return warnings, nil
 }
@@ -675,4 +686,29 @@ func (a *App) brokenFlows(ctx context.Context, before, after *config.Config) []s
 		}
 	}
 	return out
+}
+
+// comparisonTargetsChanged includes preset execution settings as they can
+// supersede a pending prompt-only test of the same preset.
+func comparisonTargetsChanged(before, after *config.Config) []string {
+	var targets []string
+	if before.Catalog.Planner != after.Catalog.Planner {
+		targets = append(targets, TargetKey(TargetPlanner, "guidance"))
+	}
+	for name, old := range before.Catalog.Presets {
+		next := after.Catalog.Presets[name]
+		if old == nil || next == nil {
+			if old != next {
+				targets = append(targets, TargetKey(TargetPreset, name))
+			}
+			continue
+		}
+		// Description is discovery metadata, not part of the tested edit.
+		oldNode, nextNode := old.Node, next.Node
+		oldNode.Description, nextNode.Description = "", ""
+		if !reflect.DeepEqual(oldNode, nextNode) || !slices.Equal(old.OptionalOutcomes, next.OptionalOutcomes) || old.MinSize != next.MinSize {
+			targets = append(targets, TargetKey(TargetPreset, name))
+		}
+	}
+	return targets
 }

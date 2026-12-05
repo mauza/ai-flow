@@ -910,6 +910,7 @@ func (a *App) startQueued(ctx context.Context, project string) error {
 // RunScheduleLoop starts queued runs, triggers due schedules and follows up on
 // delivered pull requests and pending proposal ledger writes.
 func (a *App) RunScheduleLoop(ctx context.Context) {
+	a.reconcileImprovementComparisons(ctx)
 	a.retryProposalLedgers(ctx)
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
@@ -918,13 +919,14 @@ func (a *App) RunScheduleLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			a.retryProposalLedgers(ctx)
 			a.tickSchedules(ctx)
 			a.sendDigests(ctx, time.Now())
-			a.kickChangelogs(ctx, time.Now())
 			if n%10 == 0 {
 				a.reconcileLedgers(ctx)
+			} else {
+				a.retryProposalLedgers(ctx)
 			}
+			a.kickChangelogs(ctx, time.Now())
 		}
 	}
 }
@@ -969,8 +971,10 @@ func logScheduledTrigger(project, name string, res *ScheduleState, err error) {
 }
 
 // reconcileLedgers settles ledger entries whose pull request was merged
-// (shipped) or closed (rejected) since.
+// (shipped) or closed (rejected) since, and evaluates automatic edits.
 func (a *App) reconcileLedgers(ctx context.Context) {
+	a.reconcileImprovementComparisons(ctx)
+	a.retryProposalLedgers(ctx)
 	if a.Engine == nil {
 		return
 	}

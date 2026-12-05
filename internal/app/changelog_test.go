@@ -77,6 +77,70 @@ func TestChangelogEntryFromRuns(t *testing.T) {
 	t.Logf("\n## %s\n\n%s", e.Heading, e.Markdown)
 }
 
+func TestChangelogAutomaticImprovementAcrossPeriods(t *testing.T) {
+	for _, tc := range []struct {
+		name, id, decision string
+		legacyApply        bool
+	}{
+		{name: "kept", id: "imp-a123456789", decision: store.ComparisonKept},
+		{name: "reverted", id: "imp-a123456789", decision: store.ComparisonReverted},
+		{name: "normalized-keep-key", id: "imp-ABC", decision: store.ComparisonKept},
+		{name: "normalized-revert-key", id: "imp-ABC", decision: store.ComparisonReverted},
+		{name: "legacy-apply", id: "imp-a123456789", decision: store.ComparisonReverted, legacyApply: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, _ := reportApp(t, "unused")
+			ctx := t.Context()
+			const project, title = "sandbox", "Require citations"
+			id, decision := tc.id, tc.decision
+			appliedAt, decidedAt := int64(1000), int64(2000)
+			intent := proposalLedgerIntent{Projects: []string{project}, Entry: engine.LedgerEntry{
+				Title: title, Category: "auto-improvement", Status: engine.LedgerShipped, UpdatedAt: appliedAt,
+			}}
+			set := map[string]string{}
+			if tc.legacyApply {
+				if err := a.Engine.DeliverProposalLedger(ctx, id, intent.Projects, intent.Entry); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := queueProposalEvent(set, id, "applied", intent); err != nil {
+				t.Fatal(err)
+			}
+			intent.Entry.UpdatedAt = decidedAt
+			intent.Entry.Evidence = "before and after token means"
+			if decision == store.ComparisonReverted {
+				intent.Entry.Status = engine.LedgerReverted
+			}
+			if err := queueProposalEvent(set, id, decision, intent); err != nil {
+				t.Fatal(err)
+			}
+			if err := a.Store.WriteKV(ctx, set, nil); err != nil {
+				t.Fatal(err)
+			}
+			for _, delivery := range []string{id, id + "/" + decision} {
+				if err := a.deliverProposalLedger(ctx, delivery); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, period := range []struct {
+				start, end int64
+				want       string
+			}{
+				{appliedAt, decidedAt, "[applied] " + title},
+				{decidedAt, decidedAt + 1, "[" + decision + "] " + title},
+			} {
+				d, err := a.collectChangelog(ctx, project, period.start, period.end, time.UnixMilli(decidedAt+1))
+				if err != nil {
+					t.Fatal(err)
+				}
+				md := d.markdown()
+				if !strings.Contains(md, period.want) || strings.Count(md, title) != 1 {
+					t.Errorf("period starting at %d: want only %q, got:\n%s", period.start, period.want, md)
+				}
+			}
+		})
+	}
+}
+
 func TestChangelogWithoutModelIsJustFacts(t *testing.T) {
 	a, _ := reportApp(t, "unused")
 	a.LLM = nil

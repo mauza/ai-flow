@@ -5,6 +5,7 @@ package planner
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -77,8 +78,10 @@ type Result struct {
 	Attempts    int
 	Valid       bool
 	// Repairs says why each rejected attempt was sent back, oldest first.
-	Repairs []string
-	Elapsed time.Duration
+	Repairs            []string
+	Elapsed            time.Duration
+	GuidanceHash       string
+	GuidanceAdmittedAt int64
 }
 
 // Turn is one earlier chat exchange, oldest first.
@@ -89,7 +92,9 @@ type Turn struct {
 
 // Plan drafts a new flow for a task.
 func (p *Planner) Plan(ctx context.Context, req Request) (*Result, error) {
-	proj := p.cfg.Current().Projects[req.Project]
+	admittedAt := time.Now().UnixMilli()
+	cfg := p.cfg.Current()
+	proj := cfg.Projects[req.Project]
 	if proj == nil {
 		return nil, fmt.Errorf("unknown project %q", req.Project)
 	}
@@ -97,10 +102,18 @@ func (p *Planner) Plan(ctx context.Context, req Request) (*Result, error) {
 	user := fmt.Sprintf("Design a flow for this task.\n\nFlow name: %s\nProject: %s\n\n## Task: %s\n\n%s\n\n%s",
 		req.FlowName, req.Project, req.Title, strings.TrimSpace(req.Body), repoCtx)
 	msgs := []llm.Message{
-		{Role: "system", Content: p.systemPromptCtx(ctx, proj)},
+		{Role: "system", Content: p.systemPromptForConfig(ctx, proj, cfg)},
 		{Role: "user", Content: user},
 	}
-	return p.converge(ctx, msgs, req)
+	res, err := p.converge(ctx, msgs, req)
+	if res != nil {
+		if guidance := strings.TrimSpace(cfg.Catalog.Planner.Guidance); guidance != "" {
+			sum := sha256.Sum256([]byte(guidance))
+			res.GuidanceHash = fmt.Sprintf("%x", sum[:5])
+		}
+		res.GuidanceAdmittedAt = admittedAt
+	}
+	return res, err
 }
 
 // Revise applies a chat instruction to an existing flow.
@@ -492,11 +505,15 @@ func (p *Planner) systemPrompt(proj *config.Project) string {
 }
 
 func (p *Planner) systemPromptCtx(ctx context.Context, proj *config.Project) string {
-	cat := &p.cfg.Current().Catalog
+	return p.systemPromptForConfig(ctx, proj, p.cfg.Current())
+}
+
+func (p *Planner) systemPromptForConfig(ctx context.Context, proj *config.Project, cfg *config.Config) string {
+	cat := &cfg.Catalog
 	var sb strings.Builder
 	sb.WriteString(rules)
 	sb.WriteString("\n# Menu\n\nUse only these names.\n\n## Models (for `model:` on llm and agent nodes)\n\n")
-	menu := ProjectEligibility(p.cfg.Current(), proj)
+	menu := ProjectEligibility(cfg, proj)
 	for _, name := range menu.AllowedModels {
 		m := cat.Models[name]
 		if p.unavailable != nil {

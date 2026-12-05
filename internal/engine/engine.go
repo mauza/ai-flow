@@ -272,6 +272,7 @@ func (e *Engine) CreateRun(ctx context.Context, flowName string, version int, ta
 	if err != nil {
 		return nil, fmt.Errorf("flow %s: %w", flowName, err)
 	}
+	admittedAt := store.Now()
 	cfg := e.cfg.Current()
 	res, err := resolveVersion(fv, cfg)
 	if err != nil {
@@ -297,7 +298,7 @@ func (e *Engine) CreateRun(ctx context.Context, flowName string, version int, ta
 		ID: id, FlowName: fv.Name, FlowVersion: fv.Version, TaskID: taskID, Project: res.Flow.Metadata.Project,
 		Status: store.RunQueued, Branch: "ai-flow/" + ids.Slug(fv.Name, 40) + "-" + strings.TrimPrefix(id, "r-")[:6], Base: res.Base,
 	}
-	r.Snapshot, err = snapshot(res, cfg)
+	r.Snapshot, err = snapshot(res, cfg, admittedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -1357,7 +1358,7 @@ func (e *Engine) ResumeOn(ctx context.Context, runID string, version int, refres
 		if issues := resolve.Validate(res, e.cfg.Current()); resolve.HasErrors(issues) {
 			return nil, fmt.Errorf("cannot resume on v%d: %v", version, issues)
 		}
-		snap, err := snapshot(res, cfg)
+		snap, err := snapshot(res, cfg, 0)
 		if err != nil {
 			return nil, err
 		}

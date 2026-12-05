@@ -256,6 +256,28 @@ show only when runs are read across all projects, so:
    config. Delivery is recorded once per proposal, even if the process stops
    before acknowledging it.
 
+   For planner guidance and preset prompt edits, the same transaction also saves
+   the tested edit and the last two eligible graded runs on the prior prompt.
+   The candidate window takes the first two eligible graded runs that pinned the
+   edited prompt at planning or run creation. Preset attribution also requires
+   the runner to have exchanged for the prompt, not just a recorded visit.
+   Regrading updates the evidence without moving a run's original grading order;
+   runs still need a current eligible grade. Unreported token usage stays
+   unknown. A second automatic edit to that target
+   waits while its comparison is pending. An owner edit to the target supersedes
+   the comparison without discarding its baseline.
+
+   The scheduler evaluates comparisons at startup and during ledger
+   reconciliation. A lower success rate, higher incidence of the targeted
+   failure, or higher mean tokens per graded run calls for a revert; ties and
+   gains are kept only if no metric regressed. Both cohorts must have two runs
+   with known usage. A short candidate window stays pending; a short frozen
+   baseline or missing usage is reported as insufficient evidence. Neither
+   insufficient evidence nor a superseding edit counts as a keep or revert.
+   A revert changes only the prompt field, checks the tested revision, and
+   uses the normal config validation and active-run guard. Cohort sizes,
+   before/after metrics, decision reasons and changelog facts survive restarts.
+
    Rolling back to a binary without this queue leaves the applied config,
    decisions and delivered entries readable. Pending deliveries stay in the
    database until a binary that supports the queue runs again.
