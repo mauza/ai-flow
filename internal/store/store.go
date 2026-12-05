@@ -904,8 +904,8 @@ func (r *Reader) ListKV(ctx context.Context, prefix string) (map[string]string, 
 }
 
 // WriteKV sets and deletes keys in one transaction.
-func (s *Store) WriteKV(ctx context.Context, set map[string]string, del []string, supersedeTargets ...string) error {
-	return s.WriteConfig(ctx, set, del, supersedeTargets, nil)
+func (s *Store) WriteKV(ctx context.Context, set map[string]string, del []string) error {
+	return s.WriteConfig(ctx, set, del, nil, nil)
 }
 
 func (s *Store) WriteConfig(ctx context.Context, set map[string]string, del, supersedeTargets []string, revisions []*PromptRevision) error {
