@@ -905,6 +905,10 @@ func (r *Reader) ListKV(ctx context.Context, prefix string) (map[string]string, 
 
 // WriteKV sets and deletes keys in one transaction.
 func (s *Store) WriteKV(ctx context.Context, set map[string]string, del []string, supersedeTargets ...string) error {
+	return s.WriteConfig(ctx, set, del, supersedeTargets, nil)
+}
+
+func (s *Store) WriteConfig(ctx context.Context, set map[string]string, del, supersedeTargets []string, revisions []*PromptRevision) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -915,6 +919,11 @@ func (s *Store) WriteKV(ctx context.Context, set map[string]string, del []string
 	}
 	if err := writeKV(ctx, tx, set, del); err != nil {
 		return err
+	}
+	for _, rev := range revisions {
+		if err := addPromptRevision(ctx, tx, rev); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

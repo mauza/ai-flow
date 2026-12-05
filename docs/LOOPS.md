@@ -264,6 +264,17 @@ show only when runs are read across all projects, so:
    waits while its comparison is pending. An owner edit to the target supersedes
    the comparison without discarding its baseline.
 
+   The scheduler evaluates comparisons at startup and during ledger
+   reconciliation. A lower success rate, higher incidence of the targeted
+   failure, or higher mean tokens per graded run calls for a revert; ties and
+   gains are kept only if no metric regressed. Both cohorts must have two runs
+   with known usage. A short candidate window stays pending; a short frozen
+   baseline or missing usage is reported as insufficient evidence. Neither
+   insufficient evidence nor a superseding edit counts as a keep or revert.
+   A revert changes only the prompt field, checks the tested revision, and
+   uses the normal config validation and active-run guard. Cohort sizes,
+   before/after metrics, decision reasons and changelog facts survive restarts.
+
    Rolling back to a binary without this queue leaves the applied config,
    decisions and delivered entries readable. Pending deliveries stay in the
    database until a binary that supports the queue runs again.

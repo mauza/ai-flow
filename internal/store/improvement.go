@@ -574,7 +574,7 @@ var ErrAutoApplyCap = errors.New("automatic apply cap reached")
 
 // ApplyProposalWithConfig commits the config changes and pending decision together.
 // A positive autoLimit checks the author's rolling 24-hour cap in the same transaction.
-func (s *Store) ApplyProposalWithConfig(ctx context.Context, id, by, note, afterText, afterHash string, autoLimit, window int, set map[string]string, del, changedTargets []string) (*ImprovementProposal, error) {
+func (s *Store) ApplyProposalWithConfig(ctx context.Context, id, by, note, afterText, afterHash string, autoLimit int, comparison *ImprovementComparison, set map[string]string, del, changedTargets []string, revisions []*PromptRevision) (*ImprovementProposal, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -603,8 +603,13 @@ func (s *Store) ApplyProposalWithConfig(ctx context.Context, id, by, note, after
 	if err != nil {
 		return nil, err
 	}
-	if window > 0 {
-		if err := captureComparison(ctx, tx, updated, window); err != nil {
+	for _, rev := range revisions {
+		if err := addPromptRevision(ctx, tx, rev); err != nil {
+			return nil, err
+		}
+	}
+	if comparison != nil {
+		if err := captureComparison(ctx, tx, updated, comparison); err != nil {
 			return nil, err
 		}
 	}
@@ -617,10 +622,14 @@ func (s *Store) ApplyProposalWithConfig(ctx context.Context, id, by, note, after
 // ---- prompt revisions ----
 
 func (s *Store) AddPromptRevision(ctx context.Context, r *PromptRevision) error {
+	return addPromptRevision(ctx, s.db, r)
+}
+
+func addPromptRevision(ctx context.Context, db executor, r *PromptRevision) error {
 	if r.CreatedAt == 0 {
 		r.CreatedAt = now()
 	}
-	res, err := s.db.ExecContext(ctx, `INSERT INTO prompt_revisions (target_kind, target, version_hash, prev_hash, author, note, proposal_id, created_at) VALUES (?,?,?,?,?,?,?,?)`,
+	res, err := db.ExecContext(ctx, `INSERT INTO prompt_revisions (target_kind, target, version_hash, prev_hash, author, note, proposal_id, created_at) VALUES (?,?,?,?,?,?,?,?)`,
 		r.TargetKind, r.Target, r.VersionHash, r.PrevHash, r.Author, r.Note, r.ProposalID, r.CreatedAt)
 	if err != nil {
 		return err

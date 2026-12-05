@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS improvement_comparisons (
  evidence TEXT NOT NULL,
  superseded INTEGER NOT NULL DEFAULT 0
 );
+-- superseded: 0 = collecting, 1 = owner edit, 2 = evaluated. Older binaries
+-- also exclude evaluated rows from their pending index.
 CREATE UNIQUE INDEX IF NOT EXISTS improvement_comparisons_pending ON improvement_comparisons(target_key) WHERE superseded = 0;
 `
 
@@ -77,17 +79,50 @@ type ImprovementComparison struct {
 	AppliedAt  int64       `json:"applied_at"`
 	Window     int         `json:"window"`
 	Baseline   []CohortRun `json:"baseline"`
-	Superseded bool        `json:"-"`
+	Projects   []string    `json:"projects"`
+	// BeforeValue preserves the exact YAML string (including whether it was
+	// absent). Nil means this comparison predates exact field capture.
+	BeforeValue json.RawMessage       `json:"before_value,omitempty"`
+	Evaluation  *ComparisonEvaluation `json:"evaluation,omitempty"`
+	Superseded  bool                  `json:"-"`
 }
 
 func (c ImprovementComparison) targetKey() string { return c.TargetKind + ":" + c.Target }
 
-var ErrComparisonPending = errors.New("target already has a pending automatic comparison")
+const (
+	ComparisonWaiting      = "waiting"
+	ComparisonInsufficient = "insufficient evidence"
+	ComparisonSuperseded   = "superseded"
+	ComparisonKept         = "kept"
+	ComparisonReverted     = "reverted"
+)
+
+type CohortMetrics struct {
+	Runs         int      `json:"runs"`
+	SuccessRate  *float64 `json:"success_rate"`
+	TargetedRate *float64 `json:"targeted_failure_rate"`
+	TokenRuns    int      `json:"token_runs"`
+	MeanTokens   *float64 `json:"mean_tokens"`
+}
+
+type ComparisonEvaluation struct {
+	State      string        `json:"state"`
+	Reason     string        `json:"reason"`
+	At         int64         `json:"at"`
+	Before     CohortMetrics `json:"before"`
+	After      CohortMetrics `json:"after"`
+	Candidates []CohortRun   `json:"candidates"`
+}
+
+var (
+	ErrComparisonPending = errors.New("target already has a pending automatic comparison")
+	ErrComparisonChanged = errors.New("automatic comparison changed before settlement")
+)
 
 func (r *Reader) GetImprovementComparison(ctx context.Context, proposalID string) (*ImprovementComparison, error) {
 	var raw string
 	var superseded bool
-	err := r.q.QueryRowContext(ctx, `SELECT evidence, superseded FROM improvement_comparisons WHERE proposal_id = ?`, proposalID).Scan(&raw, &superseded)
+	err := r.q.QueryRowContext(ctx, `SELECT evidence, superseded = 1 FROM improvement_comparisons WHERE proposal_id = ?`, proposalID).Scan(&raw, &superseded)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -98,25 +133,8 @@ func (r *Reader) GetImprovementComparison(ctx context.Context, proposalID string
 	if err := json.Unmarshal([]byte(raw), &c); err != nil {
 		return nil, err
 	}
-	c.Superseded = superseded
+	c.Superseded = superseded || (c.Evaluation != nil && c.Evaluation.State == ComparisonSuperseded)
 	return &c, nil
-}
-
-func (r *Reader) PendingImprovementComparisonIDs(ctx context.Context) ([]string, error) {
-	rows, err := r.q.QueryContext(ctx, `SELECT proposal_id FROM improvement_comparisons WHERE superseded = 0 ORDER BY proposal_id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, rows.Err()
 }
 
 // ComparisonCandidates returns the first N eligible post-edit runs as of the
@@ -169,9 +187,9 @@ func (r *Reader) cohort(ctx context.Context, c *ImprovementComparison, through i
 	return out, rows.Err()
 }
 
-func captureComparison(ctx context.Context, tx *sql.Tx, p *ImprovementProposal, window int) error {
-	c := ImprovementComparison{ProposalID: p.ID, TargetKind: p.TargetKind, Target: p.Target, Theme: p.Theme,
-		BeforeText: p.BeforeText, AfterText: p.AfterText, BeforeHash: p.BeforeHash, AfterHash: p.AfterHash, AppliedAt: p.DecidedAt, Window: window}
+func captureComparison(ctx context.Context, tx *sql.Tx, p *ImprovementProposal, c *ImprovementComparison) error {
+	c.ProposalID, c.TargetKind, c.Target, c.Theme = p.ID, p.TargetKind, p.Target, p.Theme
+	c.BeforeText, c.AfterText, c.BeforeHash, c.AfterHash, c.AppliedAt = p.BeforeText, p.AfterText, p.BeforeHash, p.AfterHash, p.DecidedAt
 	var pending bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM improvement_comparisons WHERE target_key = ? AND superseded = 0)`, c.targetKey()).Scan(&pending); err != nil {
 		return err
@@ -180,7 +198,7 @@ func captureComparison(ctx context.Context, tx *sql.Tx, p *ImprovementProposal, 
 		return ErrComparisonPending
 	}
 	var err error
-	c.Baseline, err = (&Reader{q: tx}).cohort(ctx, &c, c.AppliedAt, false)
+	c.Baseline, err = (&Reader{q: tx}).cohort(ctx, c, c.AppliedAt, false)
 	if err != nil {
 		return err
 	}
@@ -190,6 +208,83 @@ func captureComparison(ctx context.Context, tx *sql.Tx, p *ImprovementProposal, 
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO improvement_comparisons (proposal_id, target_key, evidence) VALUES (?, ?, ?)`, p.ID, c.targetKey(), string(raw))
 	return err
+}
+
+// UnsettledImprovementComparisonIDs also includes owner-superseded edits that
+// have not yet been reported.
+func (r *Reader) UnsettledImprovementComparisonIDs(ctx context.Context) ([]string, error) {
+	return r.comparisonIDs(ctx, 1)
+}
+
+func (r *Reader) PendingImprovementComparisonIDs(ctx context.Context) ([]string, error) {
+	return r.comparisonIDs(ctx, 0)
+}
+
+func (r *Reader) comparisonIDs(ctx context.Context, maxState int) ([]string, error) {
+	rows, err := r.q.QueryContext(ctx, `SELECT proposal_id FROM improvement_comparisons WHERE superseded <= ? ORDER BY proposal_id`, maxState)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// SaveComparisonEvaluation commits the decision, optional restore and revision,
+// and reporting intents together. Config writers invalidate the comparison in
+// their own transaction, including edits that later return to the same hash.
+func (s *Store) SaveComparisonEvaluation(ctx context.Context, c *ImprovementComparison, d *ComparisonEvaluation, set map[string]string, del []string, revisions []*PromptRevision) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if d.State == ComparisonKept || d.State == ComparisonReverted {
+		var valid bool
+		if err := tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT proposal_id = ? AND version_hash = ? AND prev_hash = ?
+			FROM prompt_revisions WHERE target_kind = ? AND target = ? ORDER BY id DESC LIMIT 1), 0)`,
+			c.ProposalID, c.AfterHash, c.BeforeHash, c.TargetKind, c.Target).Scan(&valid); err != nil {
+			return err
+		}
+		if !valid {
+			return ErrComparisonChanged
+		}
+	}
+	next := *c
+	next.Evaluation = d
+	raw, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	state := 2
+	if d.State == ComparisonWaiting {
+		state = 0
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE improvement_comparisons SET evidence = ?, superseded = ? WHERE proposal_id = ? AND superseded = ?`, string(raw), state, c.ProposalID, c.Superseded)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return ErrComparisonChanged
+	}
+	if err := writeKV(ctx, tx, set, del); err != nil {
+		return err
+	}
+	for _, rev := range revisions {
+		if err := addPromptRevision(ctx, tx, rev); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func endComparisons(ctx context.Context, tx *sql.Tx, targets []string, automatic bool) error {

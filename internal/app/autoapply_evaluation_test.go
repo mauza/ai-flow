@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -27,6 +28,7 @@ func TestAutoApplyEvaluation(t *testing.T) {
 			for _, tc := range []struct {
 				name, metric  string
 				shortBaseline bool
+				unknownUsage  bool
 				newerEdit     bool
 			}{
 				{name: "kept"},
@@ -34,6 +36,7 @@ func TestAutoApplyEvaluation(t *testing.T) {
 				{name: "targeted_cause_regression", metric: evaluationTheme},
 				{name: "token_regression", metric: "token"},
 				{name: "insufficient_baseline", shortBaseline: true},
+				{name: "unknown_token_usage", unknownUsage: true},
 				{name: "newer_edit_survives", metric: "token", newerEdit: true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
@@ -119,6 +122,9 @@ func TestAutoApplyEvaluation(t *testing.T) {
 					case "token":
 						post.tokens = 10000
 					}
+					if tc.unknownUsage {
+						post.tokens = 0
+					}
 					for i := range evaluationN {
 						post.targetedFailure = i == 0 || tc.metric == evaluationTheme
 						start := at + 10 + int64(i)*10
@@ -127,6 +133,9 @@ func TestAutoApplyEvaluation(t *testing.T) {
 							time.Sleep(time.Until(time.UnixMilli(start)))
 							a.reconcileLedgers(ctx)
 							assertEvaluationUnsettled(t, a, p)
+							if !tc.shortBaseline {
+								assertComparisonEvaluation(t, a, p.ID, store.ComparisonWaiting, "waiting", 2, 1)
+							}
 						}
 						seedEvaluationRun(t, a, fmt.Sprintf("candidate-%d", i), start, start+1, post, true)
 					}
@@ -139,13 +148,12 @@ func TestAutoApplyEvaluation(t *testing.T) {
 					time.Sleep(time.Until(time.UnixMilli(at + 26)))
 					wantText, event := p.AfterText, "kept"
 					if tc.newerEdit {
-						wantText = p.AfterText + "\nOwner added a newer rule."
-						edit, err := buildTargetConfigEdit(a.Cfg.Current(), target.kind, target.name, wantText)
-						if err != nil {
-							t.Fatal(err)
-						}
-						if _, err := a.EditConfig(ctx, false, edit); err != nil {
-							t.Fatal(err)
+						// The owner saves a different prompt, then returns to
+						// identical text. Equal hashes don't authorize a revert.
+						for _, text := range []string{p.AfterText + "\nOwner added a newer rule.", p.AfterText} {
+							if _, err := a.EditConfig(ctx, false, configEditForCohort(t, a, p, text)); err != nil {
+								t.Fatal(err)
+							}
 						}
 					} else if tc.metric != "" {
 						wantText, event = p.BeforeText, "reverted"
@@ -159,12 +167,30 @@ func TestAutoApplyEvaluation(t *testing.T) {
 					switch {
 					case tc.shortBaseline:
 						assertEvaluationUnsettled(t, a, p)
+						assertEvaluationEvent(t, md, p.Title, store.ComparisonInsufficient, "baseline")
+					case tc.unknownUsage:
+						assertEvaluationUnsettled(t, a, p)
+						assertEvaluationEvent(t, md, p.Title, store.ComparisonInsufficient, "missing token usage")
+						d := assertComparisonEvaluation(t, a, p.ID, store.ComparisonInsufficient, "missing token usage", 2, 2)
+						if d.After.MeanTokens != nil || d.After.TokenRuns != 0 {
+							t.Fatalf("unknown tokens counted as observed: %+v", d.After)
+						}
 					case tc.newerEdit:
-						if evaluationEventCount(md, p.Title, "reverted", "") != 0 {
-							t.Errorf("superseded edit was reported as reverted:\n%s", md)
+						assertEvaluationEvent(t, md, p.Title, store.ComparisonSuperseded, "newer edit")
+						for _, state := range []string{"kept", "reverted"} {
+							if evaluationEventCount(md, p.Title, state, "") != 0 {
+								t.Errorf("superseded edit was reported as %s:\n%s", state, md)
+							}
 						}
 					default:
 						assertEvaluationEvent(t, md, p.Title, event, tc.metric)
+						d := assertComparisonEvaluation(t, a, p.ID, event, tc.metric, 2, 2)
+						if d.Before.SuccessRate == nil || *d.Before.SuccessRate != 1 ||
+							d.Before.TargetedRate == nil || *d.Before.TargetedRate != .5 ||
+							d.Before.MeanTokens == nil || *d.Before.MeanTokens != 100 {
+							t.Fatalf("incorrect baseline metrics: %+v", d.Before)
+						}
+						assertCohortRuns(t, d.Candidates, "candidate-0", "candidate-1")
 						if event == "reverted" {
 							found := false
 							for _, item := range ledger {
@@ -198,6 +224,107 @@ func TestAutoApplyEvaluation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAutoApplyEvaluationRecovery(t *testing.T) {
+	ctx := t.Context()
+	path := autoApplyLedgerDB(t, `CREATE TRIGGER fail_settlement BEFORE INSERT ON kv
+		WHEN NEW.key = 'improvement/ledger-pending/ledger-test/reverted' AND EXISTS (SELECT 1 FROM kv WHERE key = 'test/fail-settlement')
+		BEGIN SELECT RAISE(ABORT, 'injected settlement failure'); END;
+		CREATE TRIGGER fail_revert_ack BEFORE DELETE ON kv
+		WHEN OLD.key = 'improvement/ledger-pending/ledger-test/reverted' AND EXISTS (SELECT 1 FROM kv WHERE key = 'test/fail-ack')
+		BEGIN SELECT RAISE(ABORT, 'injected acknowledgment failure'); END`)
+	open := func() *App {
+		a := setupImprovementAppAt(t, func(string) string { return "" }, path)
+		a.LLM = nil
+		return a
+	}
+	a := open()
+	setAutoApply(t, a, "auto_apply: true\n")
+	p := seedLedgerProposal(t, a)
+	exactBefore := p.BeforeText + "\n\n"
+	if _, err := a.EditConfig(ctx, false, configEditForCohort(t, a, p, exactBefore)); err != nil {
+		t.Fatal(err)
+	}
+	base := store.Now() - 1000
+	g := evaluationGrade{TargetKey(p.TargetKind, p.Target), p.BeforeHash, store.RunSucceeded, 100, false}
+	for i := range evaluationN {
+		seedEvaluationRun(t, a, fmt.Sprintf("before-%d", i), base, base+1, g, true)
+	}
+	if !a.autoApplyProposal(ctx, p) {
+		t.Fatal("auto-apply failed")
+	}
+	at := mustGetAutoApplyProposal(t, a, p.ID).DecidedAt
+	g.hash, g.tokens = p.AfterHash, 200
+	for i := range evaluationN {
+		seedEvaluationRun(t, a, fmt.Sprintf("after-%d", i), at+1, at+2, g, true)
+	}
+	time.Sleep(time.Until(time.UnixMilli(at + 4)))
+	if err := a.Store.WriteKV(ctx, map[string]string{"test/fail-settlement": "1", "test/fail-ack": "1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	a.reconcileLedgers(ctx)
+	assertEvaluationUnsettled(t, a, p)
+	if c, err := a.Store.GetImprovementComparison(ctx, p.ID); err != nil || c.Evaluation != nil {
+		t.Fatalf("failed settlement left a decision: %+v (%v)", c, err)
+	}
+	if err := a.Store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a = open()
+	assertEvaluationText(t, a, p, p.AfterText)
+	if err := a.Store.WriteKV(ctx, nil, []string{"test/fail-settlement"}); err != nil {
+		t.Fatal(err)
+	}
+	a.reconcileLedgers(ctx)
+	assertEvaluationText(t, a, p, p.BeforeText)
+	d := assertComparisonEvaluation(t, a, p.ID, store.ComparisonReverted, "tokens", 2, 2)
+	if d.After.MeanTokens == nil || *d.After.MeanTokens != 200 {
+		t.Fatalf("incorrect post-edit token mean: %+v", d.After)
+	}
+	md, ledger := evaluationMarkdown(t, a), a.Engine.Ledger(ctx, "sandbox")
+	assertEvaluationEvent(t, md, p.Title, "reverted", "100.00 -> 200.00")
+	pending := kvProposalLedgerPending + p.ID + "/reverted"
+	if _, err := a.Store.GetKV(ctx, pending); err != nil {
+		t.Fatalf("failed acknowledgment lost outbox intent: %v", err)
+	}
+	if err := a.Store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	a = open()
+	if err := a.Store.WriteKV(ctx, nil, []string{"test/fail-ack"}); err != nil {
+		t.Fatal(err)
+	}
+	a.reconcileLedgers(ctx)
+	assertEvaluationText(t, a, p, p.BeforeText)
+	if got := a.Cfg.Current().Catalog.Presets[p.Target].Prompt; got != exactBefore {
+		t.Fatalf("restore lost the exact prior field value: got %q, want %q", got, exactBefore)
+	}
+	if got := assertComparisonEvaluation(t, a, p.ID, store.ComparisonReverted, "tokens", 2, 2); !reflect.DeepEqual(got, d) {
+		t.Fatalf("restart changed decision: %+v, want %+v", got, d)
+	}
+	if _, err := a.Store.GetKV(ctx, pending); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("replay did not acknowledge delivery: %v", err)
+	}
+	if got := a.Engine.Ledger(ctx, "sandbox"); !reflect.DeepEqual(got, ledger) {
+		t.Fatalf("replay changed ledger: %+v, want %+v", got, ledger)
+	}
+	if got := evaluationMarkdown(t, a); got != md {
+		t.Fatalf("replay changed changelog:\n%s\nwant:\n%s", got, md)
+	}
+}
+
+func assertComparisonEvaluation(t *testing.T, a *App, id, state, reason string, before, after int) *store.ComparisonEvaluation {
+	t.Helper()
+	c, err := a.Store.GetImprovementComparison(t.Context(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := c.Evaluation
+	if d == nil || d.State != state || !strings.Contains(d.Reason, reason) || d.Before.Runs != before || d.After.Runs != after {
+		t.Fatalf("unexpected persisted evaluation: %+v", d)
+	}
+	return d
 }
 
 type evaluationGrade struct {

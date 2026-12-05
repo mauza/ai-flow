@@ -237,7 +237,8 @@ func promptSnapshot(cfg *config.Config) map[string]string {
 	return out
 }
 
-func recordPromptRevisions(ctx context.Context, st *store.Store, before, after *config.Config, author, note, proposalID string) {
+func promptRevisions(before, after *config.Config, author, note, proposalID string) []*store.PromptRevision {
+	var revisions []*store.PromptRevision
 	prev := promptSnapshot(before)
 	next := promptSnapshot(after)
 	keys := map[string]bool{}
@@ -252,7 +253,7 @@ func recordPromptRevisions(ctx context.Context, st *store.Store, before, after *
 			continue
 		}
 		kind, target := SplitTargetKey(k)
-		if err := st.AddPromptRevision(ctx, &store.PromptRevision{
+		revisions = append(revisions, &store.PromptRevision{
 			TargetKind:  kind,
 			Target:      target,
 			VersionHash: next[k],
@@ -260,10 +261,9 @@ func recordPromptRevisions(ctx context.Context, st *store.Store, before, after *
 			Author:      author,
 			Note:        note,
 			ProposalID:  proposalID,
-		}); err != nil {
-			slog.Warn("record prompt revision", "target", k, "err", err)
-		}
+		})
 	}
+	return revisions
 }
 
 func currentTargetText(cfg *config.Config, kind, target string) (string, bool) {
@@ -1586,24 +1586,30 @@ func (a *App) applyProposal(ctx context.Context, id, by, note, editedAfterText s
 	}
 	var updated *store.ImprovementProposal
 	warnings, err := a.editConfigLocked(ctx, cfg, force, by, revNote, prop.ID,
-		func(next *config.Config, set map[string]string, del []string) error {
+		func(next *config.Config, set map[string]string, del []string, revisions []*store.PromptRevision) error {
 			key, value, err := a.appliedMarker(ctx, cfg, next, edit, prop)
 			if err != nil {
 				return err
 			}
 			set[key] = value
+			var comparison *store.ImprovementComparison
 			if automatic {
 				intent, err := a.proposalLedgerIntent(ctx, prop, finalHash)
 				if err != nil {
 					return err
 				}
-				set[kvProposalLedgerPending+id] = intent
+				if err := queueProposalEvent(set, id, "applied", intent); err != nil {
+					return err
+				}
+				if (prop.TargetKind == TargetPreset || prop.TargetKind == TargetPlanner) && prop.BeforeHash != finalHash {
+					before, err := comparisonBeforeValue(cfg, edit)
+					if err != nil {
+						return err
+					}
+					comparison = &store.ImprovementComparison{Window: autoApplyComparisonWindow, Projects: intent.Projects, BeforeValue: before}
+				}
 			}
-			window := 0
-			if automatic && (prop.TargetKind == TargetPreset || prop.TargetKind == TargetPlanner) && prop.BeforeHash != finalHash {
-				window = autoApplyComparisonWindow
-			}
-			updated, err = a.Store.ApplyProposalWithConfig(ctx, id, by, strings.TrimSpace(note), finalText, finalHash, autoLimit, window, set, del, comparisonTargetsChanged(cfg, next))
+			updated, err = a.Store.ApplyProposalWithConfig(ctx, id, by, strings.TrimSpace(note), finalText, finalHash, autoLimit, comparison, set, del, comparisonTargetsChanged(cfg, next), revisions)
 			return err
 		}, edit)
 	if err != nil {
@@ -1641,6 +1647,7 @@ const (
 	autoAuthor                = "auto"
 	autoApplyComparisonWindow = 2
 	kvProposalLedgerPending   = "improvement/ledger-pending/"
+	kvProposalEvents          = "improvement/changelog/"
 )
 
 type proposalLedgerIntent struct {
@@ -1650,9 +1657,9 @@ type proposalLedgerIntent struct {
 
 // Freeze the destination set and applied hashes at decision time, so delivery
 // does not depend on evidence runs or config still being present on retry.
-func (a *App) proposalLedgerIntent(ctx context.Context, prop *store.ImprovementProposal, afterHash string) (string, error) {
+func (a *App) proposalLedgerIntent(ctx context.Context, prop *store.ImprovementProposal, afterHash string) (proposalLedgerIntent, error) {
 	intent := proposalLedgerIntent{Entry: engine.LedgerEntry{
-		Title: prop.Title, Category: "auto-improvement", Status: engine.LedgerShipped,
+		Title: prop.Title, Category: "auto-improvement", Status: engine.LedgerShipped, UpdatedAt: store.Now(),
 		Summary:  oneLineClip(prop.Reason, 300),
 		Evidence: fmt.Sprintf("proposal %s on %s:%s, hash %s -> %s", prop.ID, prop.TargetKind, prop.Target, prop.BeforeHash, afterHash),
 	}}
@@ -1665,15 +1672,33 @@ func (a *App) proposalLedgerIntent(ctx context.Context, prop *store.ImprovementP
 			continue
 		}
 		if err != nil {
-			return "", fmt.Errorf("resolve ledger evidence run %s: %w", id, err)
+			return intent, fmt.Errorf("resolve ledger evidence run %s: %w", id, err)
 		}
 		intent.Entry.RunID = cmpOr(intent.Entry.RunID, id)
 		if r.Project != "" && !slices.Contains(intent.Projects, r.Project) {
 			intent.Projects = append(intent.Projects, r.Project)
 		}
 	}
+	return intent, nil
+}
+
+// Store changelog facts independently of the bounded, editable ledger. The
+// same ID names the outbox delivery and its receipt; applied keeps its old ID.
+func queueProposalEvent(set map[string]string, id, state string, intent proposalLedgerIntent) error {
+	if state != "applied" {
+		id += "/" + state
+	}
 	raw, err := json.Marshal(intent)
-	return string(raw), err
+	if err != nil {
+		return err
+	}
+	for _, project := range intent.Projects {
+		set[kvProposalEvents+project+"/"+id] = string(raw)
+	}
+	if intent.Entry.Status != "" {
+		set[kvProposalLedgerPending+id] = string(raw)
+	}
+	return nil
 }
 
 func (a *App) deliverProposalLedger(ctx context.Context, id string) error {

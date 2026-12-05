@@ -317,9 +317,40 @@ func (a *App) collectChangelog(ctx context.Context, project string, start, end i
 			d.stalled = append(d.stalled, fmt.Sprintf("%s: %s", sv.Name, oneLineClip(sv.State.LastReason, 160)))
 		}
 	}
-	for _, it := range a.Engine.Ledger(ctx, project) { // newest updated first
+	prefix := kvProposalEvents + project + "/"
+	events, err := a.Store.ListKV(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	archived := map[string]bool{}
+	for _, key := range slices.Sorted(maps.Keys(events)) {
+		id := strings.TrimPrefix(key, prefix)
+		_, state, found := strings.Cut(id, "/")
+		if !found {
+			state = "applied"
+		}
+		archived["auto-proposal-"+strings.ReplaceAll(id, "/", "-")] = true
+		var event proposalLedgerIntent
+		if err := json.Unmarshal([]byte(events[key]), &event); err != nil {
+			return nil, fmt.Errorf("read automatic improvement event %s: %w", id, err)
+		}
+		it := event.Entry
 		if it.UpdatedAt >= start && it.UpdatedAt < end {
-			l := fmt.Sprintf("[%s] %s", it.Status, oneLineClip(it.Title, 100))
+			line := fmt.Sprintf("[%s] %s: %s (%s)", state, oneLineClip(it.Title, 100), oneLineClip(it.Summary, 300), oneLineClip(it.Evidence, 600))
+			if state == store.ComparisonReverted {
+				d.rolledBack = append(d.rolledBack, line)
+			} else {
+				d.ledger = append(d.ledger, line)
+			}
+		}
+	}
+	for _, it := range a.Engine.Ledger(ctx, project) { // newest updated first
+		if !archived[it.Key] && it.UpdatedAt >= start && it.UpdatedAt < end {
+			state := it.Status
+			if it.Category == "auto-improvement" && state == engine.LedgerShipped && strings.HasPrefix(it.Key, "auto-proposal-") {
+				state = "applied" // Older deliveries have no archived event.
+			}
+			l := fmt.Sprintf("[%s] %s", state, oneLineClip(it.Title, 100))
 			if it.PRURL != "" {
 				l += " " + it.PRURL
 			}

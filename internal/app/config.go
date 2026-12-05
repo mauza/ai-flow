@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"reflect"
 	"slices"
@@ -168,9 +167,11 @@ func LoadStoredConfig(ctx context.Context, st *store.Store, files *config.Config
 		}
 		del = append(del, kvFilesError)
 		var superseded []string
+		var revisions []*store.PromptRevision
 		if mergedConfig != nil {
 			if before, err := files.WithDocs([]byte(prevDocs), docList(prevProjectDocs)); err == nil {
 				superseded = comparisonTargetsChanged(before, mergedConfig)
+				revisions = promptRevisions(before, mergedConfig, "config files", "", "")
 			} else {
 				// A file update can repair an invalid stored config. Don't
 				// trust comparisons for entries the merge had to replace.
@@ -183,7 +184,7 @@ func LoadStoredConfig(ctx context.Context, st *store.Store, files *config.Config
 				}
 			}
 		}
-		if err := st.WriteKV(ctx, set, del, superseded...); err != nil {
+		if err := st.WriteConfig(ctx, set, del, superseded, revisions); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -198,13 +199,6 @@ func LoadStoredConfig(ctx context.Context, st *store.Store, files *config.Config
 	if len(delHolds) > 0 {
 		if err := st.WriteKV(ctx, nil, delHolds); err != nil {
 			return nil, nil, err
-		}
-	}
-	if len(report.FromFiles) > 0 {
-		if before, err := files.WithDocs([]byte(prevDocs), docList(prevProjectDocs)); err != nil {
-			slog.Warn("prompt revisions of config file changes not recorded", "err", err)
-		} else {
-			recordPromptRevisions(ctx, st, before, next, "config files", "", "")
 		}
 	}
 	files.Publish(next)
@@ -543,15 +537,15 @@ func (a *App) EditConfigWithMeta(ctx context.Context, force bool, author, note, 
 	a.configMu.Lock()
 	defer a.configMu.Unlock()
 	return a.editConfigLocked(ctx, a.Cfg.Current(), force, author, note, proposalID,
-		func(next *config.Config, set map[string]string, del []string) error {
-			return a.Store.WriteKV(ctx, set, del, comparisonTargetsChanged(a.Cfg.Current(), next)...)
+		func(next *config.Config, set map[string]string, del []string, revisions []*store.PromptRevision) error {
+			return a.Store.WriteConfig(ctx, set, del, comparisonTargetsChanged(a.Cfg.Current(), next), revisions)
 		}, edits...)
 }
 
 // editConfigLocked validates and commits edits to cur while configMu is held.
 // commit must persist the config and hold changes before returning success.
 func (a *App) editConfigLocked(ctx context.Context, cur *config.Config, force bool, author, note, proposalID string,
-	commit func(next *config.Config, set map[string]string, del []string) error, edits ...ConfigEdit,
+	commit func(next *config.Config, set map[string]string, del []string, revisions []*store.PromptRevision) error, edits ...ConfigEdit,
 ) ([]string, error) {
 	catDoc, projDocs := cur.Docs()
 	var cat map[string]any
@@ -656,12 +650,11 @@ func (a *App) editConfigLocked(ctx context.Context, cur *config.Config, force bo
 		return nil, err
 	}
 	del = append(del, delHolds...)
-	if err := commit(next, set, del); err != nil {
+	if err := commit(next, set, del, promptRevisions(cur, next, author, note, proposalID)); err != nil {
 		return nil, err
 	}
 	a.Cfg.Publish(next)
 	warnings := a.brokenFlows(ctx, cur, next)
-	recordPromptRevisions(ctx, a.Store, cur, next, author, note, proposalID)
 	a.Hub.Publish(hub.Event{Type: "config", ID: time.Now().Format(time.RFC3339Nano)})
 	return warnings, nil
 }
