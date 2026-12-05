@@ -1,0 +1,17 @@
+# Test-only deploy.health fragment for the self-deploying project.
+# Scope the selectors to one control plane before using this in a shared backend.
+spec:
+  deploy:
+    health:
+      - name: scheduler heartbeat
+        max: 0
+        query: >-
+          1 - ((max(last_over_time(ai_flow_scheduler_heartbeat_timestamp_seconds[5m]))
+          > bool (time() - 300)) or vector(0))
+      - name: queued runs without visit progress
+        max: 0
+        query: >-
+          (min_over_time((sum(ai_flow_runs{project="ai-flow",outcome="queued"})
+          or vector(0))[5m:30s]) > bool 0)
+          * (((sum(increase(ai_flow_visits_started_total{project="ai-flow"}[5m])) or vector(0))
+          + (sum(increase(ai_flow_visits_finished_total{project="ai-flow"}[5m])) or vector(0))) == bool 0)

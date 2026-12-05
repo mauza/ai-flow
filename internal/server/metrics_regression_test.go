@@ -28,23 +28,26 @@ func TestMetricsScrapeContract(t *testing.T) {
 		typ    string
 		labels []string // sorted by label name
 	}{
-		"ai_flow_finished_runs_total":         {"counter", []string{"cause", "outcome", "project"}},
-		"ai_flow_runs":                        {"gauge", []string{"outcome", "project"}},
-		"ai_flow_merged_releases_total":       {"counter", []string{"project"}},
-		"ai_flow_rollbacks_total":             {"counter", []string{"project"}},
-		"ai_flow_verified_restorations_total": {"counter", []string{"project"}},
-		"ai_flow_source_reverts_total":        {"counter", []string{"project"}},
-		"ai_flow_verified_shipments_total":    {"counter", []string{"project"}},
-		"ai_flow_shipped_changes_7d":          {"gauge", []string{"project"}},
-		"ai_flow_run_tokens_total":            {"counter", []string{"project"}},
-		"ai_flow_run_uncached_tokens_total":   {"counter", []string{"project"}},
-		"ai_flow_schedule_limit_skip_seconds": {"gauge", []string{"project", "schedule"}},
+		"ai_flow_finished_runs_total":                   {"counter", []string{"cause", "outcome", "project"}},
+		"ai_flow_runs":                                  {"gauge", []string{"outcome", "project"}},
+		"ai_flow_scheduler_heartbeat_timestamp_seconds": {"gauge", nil},
+		"ai_flow_visits_started_total":                  {"counter", []string{"project"}},
+		"ai_flow_visits_finished_total":                 {"counter", []string{"project"}},
+		"ai_flow_merged_releases_total":                 {"counter", []string{"project"}},
+		"ai_flow_rollbacks_total":                       {"counter", []string{"project"}},
+		"ai_flow_verified_restorations_total":           {"counter", []string{"project"}},
+		"ai_flow_source_reverts_total":                  {"counter", []string{"project"}},
+		"ai_flow_verified_shipments_total":              {"counter", []string{"project"}},
+		"ai_flow_shipped_changes_7d":                    {"gauge", []string{"project"}},
+		"ai_flow_run_tokens_total":                      {"counter", []string{"project"}},
+		"ai_flow_run_uncached_tokens_total":             {"counter", []string{"project"}},
+		"ai_flow_schedule_limit_skip_seconds":           {"gauge", []string{"project", "schedule"}},
 	}
 	for name, contract := range want {
 		if got := m.types[name]; got != contract.typ {
 			t.Errorf("%s TYPE = %q, want %q", name, got, contract.typ)
 		}
-		if len(m.samples[name]) == 0 {
+		if len(m.samples[name]) == 0 && name != schedulerHeartbeat {
 			t.Errorf("%s: expected at least one sample", name)
 		}
 		for _, sample := range m.samples[name] {
