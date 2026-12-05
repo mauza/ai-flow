@@ -71,7 +71,48 @@ func (e *Engine) UpsertLedger(ctx context.Context, project string, entries ...Le
 	}
 	e.ledgerMu.Lock()
 	defer e.ledgerMu.Unlock()
-	existing := e.Ledger(ctx, project)
+	raw, err := mergeLedger(e.Ledger(ctx, project), entries)
+	if err != nil {
+		return err
+	}
+	return e.store.SetKV(ctx, ledgerKey(project), raw)
+}
+
+// DeliverProposalLedger records one proposal in all its destination ledgers.
+// The receipt commits with the entries and survives acknowledgment, ledger edits,
+// and eviction, so replay cannot overwrite or resurrect a delivered entry.
+func (e *Engine) DeliverProposalLedger(ctx context.Context, proposalID string, projects []string, entry LedgerEntry) error {
+	e.ledgerMu.Lock()
+	defer e.ledgerMu.Unlock()
+	receipt := "improvement/ledger-delivered/" + proposalID
+	if _, err := e.store.GetKV(ctx, receipt); err == nil {
+		return nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	entry.Key = "auto-proposal-" + proposalID
+	set := map[string]string{receipt: "1"}
+	for _, project := range projects {
+		key := ledgerKey(project)
+		raw, err := e.store.GetKV(ctx, key)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		var existing []LedgerEntry
+		if raw != "" {
+			if err := json.Unmarshal([]byte(raw), &existing); err != nil {
+				return fmt.Errorf("read ledger for %s: %w", project, err)
+			}
+		}
+		set[key], err = mergeLedger(existing, []LedgerEntry{entry})
+		if err != nil {
+			return err
+		}
+	}
+	return e.store.WriteKV(ctx, set, nil)
+}
+
+func mergeLedger(existing, entries []LedgerEntry) (string, error) {
 	byKey := map[string]LedgerEntry{}
 	for _, it := range existing {
 		k := normalizeLedgerKey(it.Key)
@@ -132,10 +173,7 @@ func (e *Engine) UpsertLedger(ctx context.Context, project string, entries ...Le
 		merged = merged[:ledgerMaxEntries]
 	}
 	b, err := json.Marshal(merged)
-	if err != nil {
-		return err
-	}
-	return e.store.SetKV(ctx, ledgerKey(project), string(b))
+	return string(b), err
 }
 
 // DeleteLedgerEntry removes one entry by key from a project's ledger.
@@ -154,7 +192,7 @@ func (e *Engine) DeleteLedgerEntry(ctx context.Context, project, key string) err
 		}
 	}
 	if len(kept) == 0 {
-		return e.ResetLedger(ctx, project)
+		return e.store.WriteKV(ctx, nil, []string{ledgerKey(project)})
 	}
 	b, err := json.Marshal(kept)
 	if err != nil {
@@ -165,6 +203,8 @@ func (e *Engine) DeleteLedgerEntry(ctx context.Context, project, key string) err
 
 // ResetLedger clears a project's improvement ledger.
 func (e *Engine) ResetLedger(ctx context.Context, project string) error {
+	e.ledgerMu.Lock()
+	defer e.ledgerMu.Unlock()
 	return e.store.WriteKV(ctx, nil, []string{ledgerKey(project)})
 }
 

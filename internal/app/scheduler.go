@@ -908,8 +908,9 @@ func (a *App) startQueued(ctx context.Context, project string) error {
 }
 
 // RunScheduleLoop starts queued runs, triggers due schedules and follows up on
-// delivered pull requests.
+// delivered pull requests and pending proposal ledger writes.
 func (a *App) RunScheduleLoop(ctx context.Context) {
+	a.retryProposalLedgers(ctx)
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for n := 0; ; n++ {
@@ -917,6 +918,7 @@ func (a *App) RunScheduleLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			a.retryProposalLedgers(ctx)
 			a.tickSchedules(ctx)
 			a.sendDigests(ctx, time.Now())
 			a.kickChangelogs(ctx, time.Now())

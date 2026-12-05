@@ -1581,6 +1581,13 @@ func (a *App) applyProposal(ctx context.Context, id, by, note, editedAfterText s
 				return err
 			}
 			set[key] = value
+			if automatic {
+				intent, err := a.proposalLedgerIntent(ctx, prop, finalHash)
+				if err != nil {
+					return err
+				}
+				set[kvProposalLedgerPending+id] = intent
+			}
 			updated, err = a.Store.ApplyProposalWithConfig(ctx, id, by, strings.TrimSpace(note), finalText, finalHash, autoLimit, set, del)
 			return err
 		}, edit)
@@ -1598,7 +1605,7 @@ func (a *App) applyProposal(ctx context.Context, id, by, note, editedAfterText s
 // last day. A conflict or validation failure leaves it pending, as a person
 // would find it. It reports whether the proposal was applied.
 func (a *App) autoApplyProposal(ctx context.Context, prop *store.ImprovementProposal) bool {
-	applied, _, err := a.applyProposal(ctx, prop.ID, autoAuthor, "applied automatically (improvement.auto_apply)", "", false, true)
+	_, _, err := a.applyProposal(ctx, prop.ID, autoAuthor, "applied automatically (improvement.auto_apply)", "", false, true)
 	switch {
 	case errors.Is(err, errAutoApplyDisabled):
 		return false
@@ -1609,38 +1616,87 @@ func (a *App) autoApplyProposal(ctx context.Context, prop *store.ImprovementProp
 		slog.Warn("auto-apply: proposal not applied", "proposal", prop.ID, "err", err)
 		return false
 	}
-	a.ledgerAutoApplied(ctx, applied)
+	if err := a.deliverProposalLedger(ctx, prop.ID); err != nil {
+		slog.Warn("auto-apply: ledger delivery pending", "proposal", prop.ID, "err", err)
+	}
 	return true
 }
 
-const autoAuthor = "auto"
+const (
+	autoAuthor              = "auto"
+	kvProposalLedgerPending = "improvement/ledger-pending/"
+)
 
-// ledgerAutoApplied records an automatic apply as shipped in the ledger of each
-// project it touches (the target project, and the projects of the evidence
-// runs), so the changelog and fleet evidence show it.
-func (a *App) ledgerAutoApplied(ctx context.Context, prop *store.ImprovementProposal) {
-	var projects []string
+type proposalLedgerIntent struct {
+	Projects []string           `json:"projects"`
+	Entry    engine.LedgerEntry `json:"entry"`
+}
+
+// Freeze the destination set and applied hashes at decision time, so delivery
+// does not depend on evidence runs or config still being present on retry.
+func (a *App) proposalLedgerIntent(ctx context.Context, prop *store.ImprovementProposal, afterHash string) (string, error) {
+	intent := proposalLedgerIntent{Entry: engine.LedgerEntry{
+		Title: prop.Title, Category: "auto-improvement", Status: engine.LedgerShipped,
+		Summary:  oneLineClip(prop.Reason, 300),
+		Evidence: fmt.Sprintf("proposal %s on %s:%s, hash %s -> %s", prop.ID, prop.TargetKind, prop.Target, prop.BeforeHash, afterHash),
+	}}
 	if prop.TargetKind == TargetProjectAgent || prop.TargetKind == TargetProjectPlanner {
-		projects = append(projects, prop.Target)
+		intent.Projects = append(intent.Projects, prop.Target)
 	}
-	runID := ""
 	for _, id := range prop.EvidenceRuns {
-		if r, err := a.Store.GetRun(ctx, id); err == nil {
-			runID = cmpOr(runID, id)
-			if r.Project != "" && !slices.Contains(projects, r.Project) {
-				projects = append(projects, r.Project)
-			}
+		r, err := a.Store.GetRun(ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("resolve ledger evidence run %s: %w", id, err)
+		}
+		intent.Entry.RunID = cmpOr(intent.Entry.RunID, id)
+		if r.Project != "" && !slices.Contains(intent.Projects, r.Project) {
+			intent.Projects = append(intent.Projects, r.Project)
 		}
 	}
-	for _, project := range projects {
-		err := a.Engine.UpsertLedger(ctx, project, engine.LedgerEntry{
-			Key: "auto-proposal-" + prop.ID, Title: prop.Title, Category: "auto-improvement", Status: engine.LedgerShipped,
-			Summary:  oneLineClip(prop.Reason, 300),
-			Evidence: fmt.Sprintf("proposal %s on %s:%s, hash %s -> %s", prop.ID, prop.TargetKind, prop.Target, prop.BeforeHash, prop.AfterHash),
-			RunID:    runID,
-		})
-		if err != nil {
-			slog.Warn("auto-apply: ledger", "project", project, "proposal", prop.ID, "err", err)
+	raw, err := json.Marshal(intent)
+	return string(raw), err
+}
+
+func (a *App) deliverProposalLedger(ctx context.Context, id string) error {
+	key := kvProposalLedgerPending + id
+	raw, err := a.Store.GetKV(ctx, key)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var intent proposalLedgerIntent
+	if err := json.Unmarshal([]byte(raw), &intent); err != nil {
+		return err
+	}
+	if a.Engine == nil {
+		return errors.New("ledger engine is unavailable")
+	}
+	if err := a.Engine.DeliverProposalLedger(ctx, id, intent.Projects, intent.Entry); err != nil {
+		return err
+	}
+	return a.Store.WriteKV(ctx, nil, []string{key})
+}
+
+func (a *App) retryProposalLedgers(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	pending, err := a.Store.ListKV(ctx, kvProposalLedgerPending)
+	if err != nil {
+		slog.Warn("list pending proposal ledgers", "err", err)
+		return
+	}
+	for _, key := range slices.Sorted(maps.Keys(pending)) {
+		if ctx.Err() != nil {
+			return
+		}
+		id := strings.TrimPrefix(key, kvProposalLedgerPending)
+		if err := a.deliverProposalLedger(ctx, id); err != nil {
+			slog.Warn("retry proposal ledger", "proposal", id, "err", err)
 		}
 	}
 }
