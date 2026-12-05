@@ -22,9 +22,14 @@ func setAutoApply(t *testing.T, a *App, extra string) {
 // draftApp drafts one preset proposal for two failing runs of sandbox.
 func draftApp(t *testing.T) (*App, string) {
 	t.Helper()
+	return draftAppWithBarrier(t, func() {})
+}
+
+func draftAppWithBarrier(t *testing.T, beforeReply func()) (*App, string) {
+	t.Helper()
 	var origPrompt string
-	var a *App
-	a = setupImprovementApp(t, func(body string) string {
+	a := setupImprovementApp(t, func(body string) string {
+		beforeReply()
 		out, _ := json.Marshal(map[string]any{
 			"action": "propose", "theme": "token-budget", "title": "Budget tokens", "reason": "Runs overspent.",
 			"run_ids":    regexp.MustCompile(`r-[0-9a-z-]+`).FindAllString(body, -1),

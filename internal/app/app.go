@@ -51,7 +51,8 @@ type App struct {
 	// Quota tracks 5-hour and weekly subscription usage and paces schedules.
 	Quota *quota.Tracker
 
-	northStarReadFile func(string) ([]byte, error) // nil uses os.ReadFile
+	northStarReadFile     func(string) ([]byte, error) // nil uses os.ReadFile
+	beforeApplyConfigLock func()                       // test barrier before proposal apply takes configMu
 
 	northStar  northstar.Cache // project → product north star text
 	notifiers  []Notifier

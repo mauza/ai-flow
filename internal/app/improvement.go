@@ -1554,6 +1554,9 @@ func (a *App) ApplyProposal(ctx context.Context, id, by, note, editedAfterText s
 	if strings.TrimSpace(note) != "" {
 		revNote += " — " + strings.TrimSpace(note)
 	}
+	if a.beforeApplyConfigLock != nil {
+		a.beforeApplyConfigLock()
+	}
 	warnings, err := a.EditConfigWithMeta(ctx, force, by, revNote, prop.ID, edit)
 	if err != nil {
 		return nil, nil, err

@@ -23,6 +23,11 @@ import (
 
 func setupImprovementApp(t *testing.T, handler func(reqBody string) string) *App {
 	t.Helper()
+	return setupImprovementAppAt(t, handler, filepath.Join(t.TempDir(), "test.db"))
+}
+
+func setupImprovementAppAt(t *testing.T, handler func(reqBody string) string, dbPath string) *App {
+	t.Helper()
 	cfg, err := config.Load("../../deploy/config")
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +42,7 @@ func setupImprovementApp(t *testing.T, handler func(reqBody string) string) *App
 	}))
 	t.Cleanup(upstream.Close)
 
-	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	st, err := store.Open(dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
