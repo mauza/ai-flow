@@ -270,6 +270,11 @@ func (s *Store) UpsertRunGrades(ctx context.Context, grades []*RunGrade) error {
 		return err
 	}
 	defer tx.Rollback()
+	// Capture surviving grades on older databases before a regrade replaces them.
+	runID := grades[0].RunID
+	if err := recordFirstGrade(ctx, tx, runID); err != nil {
+		return err
+	}
 	for _, g := range grades {
 		if g.CreatedAt == 0 {
 			g.CreatedAt = now()
@@ -317,6 +322,9 @@ func (s *Store) UpsertRunGrades(ctx context.Context, grades []*RunGrade) error {
 		if err != nil {
 			return err
 		}
+	}
+	if err := recordFirstGrade(ctx, tx, runID); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

@@ -74,6 +74,37 @@ func TestSpentTokenBudgetStillRunsChecks(t *testing.T) {
 	}
 }
 
+func TestTokenBudgetBlockedPresetIsNotExposed(t *testing.T) {
+	h := newHarness(t)
+	id := h.flow(header + `  budget: { tokens: 1000 }
+  start: work
+  nodes:
+    work:
+      type: llm
+      model: ` + testModel + `
+      prompt: Analyze the change.
+      outcomes: [approve]
+      next: { approve: review }
+    review:
+      uses: preset/code-review
+      model: ` + testModel + `
+      next: { approve: $success, changes: $fail }
+`)
+	// The inline step spends the budget. The preset visit is recorded before
+	// launch is denied.
+	must(t, h.st.AddUsage(h.ctx, id, 1, testModel, 1500, 0, 0, 0))
+	h.finish(id, "approve", nil)
+	r := h.run(id)
+	visits, err := h.st.Visits(h.ctx, id)
+	must(t, err)
+	if r.Status != store.RunFailed || !strings.Contains(r.Error, "token budget") || len(visits) != 2 || visits[1].Node != "review" || visits[1].JobName != "" {
+		t.Fatalf("expected a recorded visit blocked before launch: run=%+v visits=%+v", r, visits)
+	}
+	if got := engine.PresetPromptExposures(r, visits); len(got) != 0 {
+		t.Fatalf("attributed a preset without prompt delivery: %+v", got)
+	}
+}
+
 const wallFlow = `  budget: { wall: 10m }
   start: step
   nodes:

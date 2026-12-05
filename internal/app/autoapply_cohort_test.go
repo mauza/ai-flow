@@ -79,6 +79,27 @@ func TestAutoApplyCohorts(t *testing.T) {
 				t.Fatalf("unexpected post metrics: %+v", post[0])
 			}
 
+			// A regrade changes the current findings but must not move the run out of the window.
+			if err := a.Store.UpsertRunGrades(ctx, []*store.RunGrade{{ID: "post-b-regrade", RunID: "post-b", Rubric: "instruction_adherence", Pass: true, CreatedAt: at + 6}}); err != nil {
+				t.Fatal(err)
+			}
+			post, err = a.Store.ComparisonCandidates(ctx, c, at+10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertCohortRuns(t, post, "post-a", "post-b")
+			if post[1].TargetedFailure || post[1].GradeID != "post-b-regrade" {
+				t.Fatalf("candidate did not use the current grade: %+v", post[1])
+			}
+			if _, err := a.Store.SetGradeDisagreement(ctx, "post-b-regrade", true, "owner", "grade disputed"); err != nil {
+				t.Fatal(err)
+			}
+			post, err = a.Store.ComparisonCandidates(ctx, c, at+10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertCohortRuns(t, post, "post-a", "post-late")
+
 			// A regrade doesn't rewrite the baseline snapshot.
 			if err := a.Store.UpsertRunGrades(ctx, []*store.RunGrade{{ID: "new-grade", RunID: "baseline-b", Rubric: "instruction_adherence", Pass: true, CreatedAt: at + 1}}); err != nil {
 				t.Fatal(err)
@@ -209,7 +230,12 @@ spec:
 		t.Fatal(err)
 	}
 	for _, run := range []*store.Run{oldRun, newRun} {
-		if _, err := a.Store.AddVisit(ctx, run.ID, "review", "llm"); err != nil {
+		visit, err := a.Store.AddVisit(ctx, run.ID, "review", "llm")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Match the start marker written when the broker hands the runner its prompt.
+		if err := a.Store.UpdateVisit(ctx, run.ID, visit.Seq, map[string]any{"status": store.VisitRunning, "started_at": store.Now()}); err != nil {
 			t.Fatal(err)
 		}
 		if err := a.Store.SetRunState(ctx, run, store.RunSucceeded, "", store.Now()); err != nil {

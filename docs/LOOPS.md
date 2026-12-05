@@ -259,8 +259,11 @@ show only when runs are read across all projects, so:
    For planner guidance and preset prompt edits, the same transaction also saves
    the tested edit and the last two eligible graded runs on the prior prompt.
    The candidate window takes the first two eligible graded runs that pinned the
-   edited prompt at planning or run creation. Only explicit attribution counts;
-   unreported token usage stays unknown. A second automatic edit to that target
+   edited prompt at planning or run creation. Preset attribution also requires
+   the runner to have exchanged for the prompt, not just a recorded visit.
+   Regrading updates the evidence without moving a run's original grading order;
+   runs still need a current eligible grade. Unreported token usage stays
+   unknown. A second automatic edit to that target
    waits while its comparison is pending. An owner edit to the target supersedes
    the comparison without discarding its baseline.
 

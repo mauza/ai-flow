@@ -279,7 +279,7 @@ func PinnedResolved(ctx context.Context, reader *store.Reader, cfg *config.Confi
 	return resolve.Resolve(f, cfg), nil
 }
 
-// PresetPromptExposures returns only actual inherited prompts in visited nodes
+// PresetPromptExposures returns only inherited prompts exchanged with a runner
 // from a snapshot taken at admission, never from a legacy snapshot adoption.
 func PresetPromptExposures(r *store.Run, visits []*store.Visit) map[string]store.PromptExposure {
 	var snap executionSnapshot
@@ -288,6 +288,10 @@ func PresetPromptExposures(r *store.Run, visits []*store.Visit) map[string]store
 		return out
 	}
 	for _, v := range visits {
+		// The broker sets StartedAt at exchange, not at visit creation or job submission.
+		if v.StartedAt == 0 {
+			continue
+		}
 		if hash, ok := snap.PresetPrompts[v.Node]; ok {
 			if n := snap.Resolved.Nodes[v.Node]; n != nil {
 				out["preset:"+n.Preset] = store.PromptExposure{VersionHash: hash, AdmittedAt: snap.PromptAdmittedAt}

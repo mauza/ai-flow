@@ -27,6 +27,11 @@ CREATE TABLE IF NOT EXISTS run_exposures (
  FOREIGN KEY (run_id) REFERENCES runs(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS run_exposures_target ON run_exposures(target_key, version_hash, admitted_at);
+CREATE TABLE IF NOT EXISTS run_first_grades (
+ run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+ grade_id TEXT NOT NULL,
+ graded_at INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS improvement_comparisons (
  proposal_id TEXT PRIMARY KEY,
  target_key TEXT NOT NULL,
@@ -54,7 +59,8 @@ func (s *Store) PlanExposure(ctx context.Context, name string, version int) (Pro
 	return p, err
 }
 
-// CohortRun is a distinct graded run, ordered by its earliest eligible grade.
+// CohortRun is a distinct graded run, ordered by its first qualifying grade.
+// GradeID and GradedAt describe the current earliest eligible rubric grade.
 // Tokens is nil when usage wasn't observed; a grade can still inform the
 // success and targeted-failure comparisons.
 type CohortRun struct {
@@ -171,7 +177,8 @@ func (r *Reader) cohort(ctx context.Context, c *ImprovementComparison, through i
     AND r.resumes = 0 AND r.status IN ('succeeded', 'failed') AND f.status = r.status AND f.finished_at >= e.admitted_at
     AND g.disagreed = 0 AND g.created_at >= f.finished_at AND g.created_at <= ?%s
  ) SELECT run_id, id, created_at, admitted_at, status = 'succeeded', targeted, tokens
-   FROM eligible WHERE first_grade = 1 ORDER BY created_at %s, id %s, run_id %s LIMIT ?`, admission, pending, order, order, order), args...)
+   FROM eligible LEFT JOIN run_first_grades USING (run_id) WHERE first_grade = 1
+   ORDER BY COALESCE(graded_at, created_at) %s, COALESCE(grade_id, id) %s, run_id %s LIMIT ?`, admission, pending, order, order, order), args...)
 	if err != nil {
 		return nil, err
 	}
@@ -185,6 +192,16 @@ func (r *Reader) cohort(ctx context.Context, c *ImprovementComparison, through i
 		out = append(out, sample)
 	}
 	return out, rows.Err()
+}
+
+func recordFirstGrade(ctx context.Context, tx *sql.Tx, runID string) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO run_first_grades (run_id, grade_id, graded_at)
+		SELECT g.run_id, g.id, g.created_at FROM run_grades g JOIN runs r ON r.id = g.run_id
+		WHERE g.run_id = ? AND r.resumes = 0 AND r.status IN ('succeeded', 'failed')
+		AND r.finished_at > 0 AND g.created_at >= r.finished_at AND g.disagreed = 0
+		AND NOT EXISTS (SELECT 1 FROM run_first_grades WHERE run_id = g.run_id)
+		ORDER BY g.created_at, g.id LIMIT 1`, runID)
+	return err
 }
 
 func captureComparison(ctx context.Context, tx *sql.Tx, p *ImprovementProposal, c *ImprovementComparison) error {
