@@ -478,7 +478,9 @@ func (a *App) PromptVersionsForRun(ctx context.Context, run *store.Run, visits [
 		}
 	}
 	if fv, err := a.Store.GetFlow(ctx, run.FlowName, run.FlowVersion); err == nil && fv.CreatedBy == "planner" {
-		set(TargetPlanner, "guidance", a.promptVersionAt(ctx, TargetPlanner, "guidance", fv.CreatedAt))
+		if exposure, err := a.Store.PlanExposure(ctx, fv.Name, fv.Version); err == nil {
+			set(TargetPlanner, "guidance", exposure.VersionHash)
+		}
 		if run.Project != "" {
 			set(TargetProjectPlanner, run.Project, a.promptVersionAt(ctx, TargetProjectPlanner, run.Project, fv.CreatedAt))
 		}
@@ -602,7 +604,16 @@ func (a *App) RecordRunFacts(ctx context.Context, run *store.Run) (*store.RunFac
 		CreatedAt:      run.CreatedAt,
 		FinishedAt:     run.FinishedAt,
 	}
-	if err := a.Store.UpsertRunFacts(ctx, facts); err != nil {
+	exposures := engine.PresetPromptExposures(run, visits)
+	if run.Resumes == 0 {
+		exposure, err := a.Store.PlanExposure(ctx, run.FlowName, run.FlowVersion)
+		if err == nil {
+			exposures[TargetKey(TargetPlanner, "guidance")] = exposure
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+	}
+	if err := a.Store.UpsertRunFacts(ctx, facts, exposures); err != nil {
 		return nil, err
 	}
 	return facts, nil
@@ -1588,7 +1599,11 @@ func (a *App) applyProposal(ctx context.Context, id, by, note, editedAfterText s
 				}
 				set[kvProposalLedgerPending+id] = intent
 			}
-			updated, err = a.Store.ApplyProposalWithConfig(ctx, id, by, strings.TrimSpace(note), finalText, finalHash, autoLimit, set, del)
+			window := 0
+			if automatic && (prop.TargetKind == TargetPreset || prop.TargetKind == TargetPlanner) && prop.BeforeHash != finalHash {
+				window = autoApplyComparisonWindow
+			}
+			updated, err = a.Store.ApplyProposalWithConfig(ctx, id, by, strings.TrimSpace(note), finalText, finalHash, autoLimit, window, set, del, comparisonTargetsChanged(cfg, next))
 			return err
 		}, edit)
 	if err != nil {
@@ -1623,8 +1638,9 @@ func (a *App) autoApplyProposal(ctx context.Context, prop *store.ImprovementProp
 }
 
 const (
-	autoAuthor              = "auto"
-	kvProposalLedgerPending = "improvement/ledger-pending/"
+	autoAuthor                = "auto"
+	autoApplyComparisonWindow = 2
+	kvProposalLedgerPending   = "improvement/ledger-pending/"
 )
 
 type proposalLedgerIntent struct {

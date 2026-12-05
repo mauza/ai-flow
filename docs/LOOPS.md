@@ -256,6 +256,14 @@ show only when runs are read across all projects, so:
    config. Delivery is recorded once per proposal, even if the process stops
    before acknowledging it.
 
+   For planner guidance and preset prompt edits, the same transaction also saves
+   the tested edit and the last two eligible graded runs on the prior prompt.
+   The candidate window takes the first two eligible graded runs that pinned the
+   edited prompt at planning or run creation. Only explicit attribution counts;
+   unreported token usage stays unknown. A second automatic edit to that target
+   waits while its comparison is pending. An owner edit to the target supersedes
+   the comparison without discarding its baseline.
+
    Rolling back to a binary without this queue leaves the applied config,
    decisions and delivered entries readable. Pending deliveries stay in the
    database until a binary that supports the queue runs again.

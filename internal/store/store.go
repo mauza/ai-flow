@@ -162,7 +162,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // SQLite: one writer; keeps busy errors away
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema + comparisonSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
@@ -274,14 +274,15 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 // ---- flows ----
 
 type FlowVersion struct {
-	Name      string `json:"name"`
-	Version   int    `json:"version"`
-	YAML      string `json:"yaml"`
-	Project   string `json:"project,omitempty"`
-	TaskID    string `json:"task_id,omitempty"`
-	CreatedBy string `json:"created_by,omitempty"`
-	Note      string `json:"note,omitempty"`
-	CreatedAt int64  `json:"created_at"`
+	Name         string          `json:"name"`
+	Version      int             `json:"version"`
+	YAML         string          `json:"yaml"`
+	Project      string          `json:"project,omitempty"`
+	TaskID       string          `json:"task_id,omitempty"`
+	CreatedBy    string          `json:"created_by,omitempty"`
+	Note         string          `json:"note,omitempty"`
+	CreatedAt    int64           `json:"created_at"`
+	PlanExposure *PromptExposure `json:"-"`
 }
 
 // SaveFlow stores yaml as the next version of name and returns that version.
@@ -300,6 +301,11 @@ func (s *Store) SaveFlow(ctx context.Context, fv *FlowVersion) (int, error) {
 		fv.Name, fv.Version, fv.YAML, fv.Project, fv.TaskID, fv.CreatedBy, fv.Note, fv.CreatedAt)
 	if err != nil {
 		return 0, err
+	}
+	if p := fv.PlanExposure; p != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO plan_exposures (flow_name, flow_version, version_hash, admitted_at) VALUES (?, ?, ?, ?)`, fv.Name, fv.Version, p.VersionHash, p.AdmittedAt); err != nil {
+			return 0, err
+		}
 	}
 	return fv.Version, tx.Commit()
 }
@@ -898,12 +904,15 @@ func (r *Reader) ListKV(ctx context.Context, prefix string) (map[string]string, 
 }
 
 // WriteKV sets and deletes keys in one transaction.
-func (s *Store) WriteKV(ctx context.Context, set map[string]string, del []string) error {
+func (s *Store) WriteKV(ctx context.Context, set map[string]string, del []string, supersedeTargets ...string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if err := endComparisons(ctx, tx, supersedeTargets, false); err != nil {
+		return err
+	}
 	if err := writeKV(ctx, tx, set, del); err != nil {
 		return err
 	}

@@ -154,12 +154,17 @@ func (s *Store) SetPromptVersions(ctx context.Context, runID string, versions ma
 	return tx.Commit()
 }
 
-func (s *Store) UpsertRunFacts(ctx context.Context, f *RunFacts) error {
+func (s *Store) UpsertRunFacts(ctx context.Context, f *RunFacts, exposures ...map[string]PromptExposure) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	pv, _ := json.Marshal(f.PromptVersions)
 	if len(pv) == 0 || string(pv) == "null" {
 		pv = []byte("{}")
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO run_facts (`+runFactsCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err = tx.ExecContext(ctx, `INSERT INTO run_facts (`+runFactsCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(run_id) DO UPDATE SET
 			project = excluded.project,
 			flow_name = excluded.flow_name,
@@ -182,7 +187,20 @@ func (s *Store) UpsertRunFacts(ctx context.Context, f *RunFacts) error {
 		f.RunID, f.Project, f.FlowName, f.FlowVersion, f.Status, f.WallMs, f.CostUSD, f.Tokens,
 		f.Visits, f.LoopVisits, f.MaxVisit, f.StepErrors, f.Resumes, f.Gates, f.Steers, f.ExtraVisits,
 		string(pv), f.CreatedAt, f.FinishedAt)
-	return err
+	if err != nil {
+		return err
+	}
+	if len(exposures) > 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM run_exposures WHERE run_id = ?`, f.RunID); err != nil {
+			return err
+		}
+		for key, e := range exposures[0] {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO run_exposures (run_id, target_key, version_hash, admitted_at) VALUES (?,?,?,?)`, f.RunID, key, e.VersionHash, e.AdmittedAt); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) GetRunFacts(ctx context.Context, runID string) (*RunFacts, error) {
@@ -556,7 +574,7 @@ var ErrAutoApplyCap = errors.New("automatic apply cap reached")
 
 // ApplyProposalWithConfig commits the config changes and pending decision together.
 // A positive autoLimit checks the author's rolling 24-hour cap in the same transaction.
-func (s *Store) ApplyProposalWithConfig(ctx context.Context, id, by, note, afterText, afterHash string, autoLimit int, set map[string]string, del []string) (*ImprovementProposal, error) {
+func (s *Store) ApplyProposalWithConfig(ctx context.Context, id, by, note, afterText, afterHash string, autoLimit, window int, set map[string]string, del, changedTargets []string) (*ImprovementProposal, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -575,12 +593,20 @@ func (s *Store) ApplyProposalWithConfig(ctx context.Context, id, by, note, after
 			return nil, ErrAutoApplyCap
 		}
 	}
+	if err := endComparisons(ctx, tx, changedTargets, autoLimit > 0); err != nil {
+		return nil, err
+	}
 	if err := writeKV(ctx, tx, set, del); err != nil {
 		return nil, err
 	}
 	updated, err := decideProposal(ctx, tx, &Reader{q: tx}, at, id, ProposalApplied, by, note, afterText, afterHash)
 	if err != nil {
 		return nil, err
+	}
+	if window > 0 {
+		if err := captureComparison(ctx, tx, updated, window); err != nil {
+			return nil, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err

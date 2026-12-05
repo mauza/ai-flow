@@ -21,10 +21,12 @@ type executionSnapshot struct {
 	// Consumers outside the engine still read these catalog/environment settings.
 	// Refuse drift rather than silently executing a different model/repo/skill.
 	// Hashing also avoids copying URLs or MCP configuration into the database.
-	Dependencies string `json:"dependencies"`
+	Dependencies     string            `json:"dependencies"`
+	PresetPrompts    map[string]string `json:"preset_prompts,omitempty"` // node ID to inherited preset prompt hash
+	PromptAdmittedAt int64             `json:"prompt_admitted_at,omitempty"`
 }
 
-func snapshot(res *resolve.Resolved, cfg *config.Config) ([]byte, error) {
+func snapshot(res *resolve.Resolved, cfg *config.Config, admittedAt int64) ([]byte, error) {
 	images := map[string]string{}
 	for _, n := range res.Nodes {
 		images[n.Runtime] = cfg.Catalog.Runtimes[n.Runtime].Image
@@ -33,7 +35,24 @@ func snapshot(res *resolve.Resolved, cfg *config.Config) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(executionSnapshot{Version: snapshotVersion, Resolved: res, Images: images, Dependencies: deps})
+	snap := executionSnapshot{Version: snapshotVersion, Resolved: res, Images: images, Dependencies: deps}
+	if admittedAt > 0 {
+		snap.PromptAdmittedAt = admittedAt
+		snap.PresetPrompts = map[string]string{}
+		for id, n := range res.Nodes {
+			p, ok := cfg.Catalog.Presets[n.Preset]
+			if !ok || p == nil || (n.Type != flow.TypeAgent && n.Type != flow.TypeLLM) || res.Flow.Spec.Nodes[id] == nil || res.Flow.Spec.Nodes[id].Prompt != "" || p.Prompt != n.Prompt {
+				continue
+			}
+			hash := ""
+			if text := strings.TrimSpace(p.Prompt); text != "" {
+				sum := sha256.Sum256([]byte(text))
+				hash = fmt.Sprintf("%x", sum[:5])
+			}
+			snap.PresetPrompts[id] = hash
+		}
+	}
+	return json.Marshal(snap)
 }
 
 // snapshotVersion selects the dependency fingerprint. Version 1 also hashed
@@ -179,7 +198,7 @@ func (e *Engine) loadSnapshot(ctx context.Context, r *store.Run) (*executionSnap
 			}
 			// The branch base was already pinned on the run even in version 0.
 			res.Base = r.Base
-			data, err = snapshot(res, cfg)
+			data, err = snapshot(res, cfg, 0)
 			if err != nil {
 				return nil, err
 			}
@@ -258,4 +277,22 @@ func PinnedResolved(ctx context.Context, reader *store.Reader, cfg *config.Confi
 		return nil, err
 	}
 	return resolve.Resolve(f, cfg), nil
+}
+
+// PresetPromptExposures returns only actual inherited prompts in visited nodes
+// from a snapshot taken at admission, never from a legacy snapshot adoption.
+func PresetPromptExposures(r *store.Run, visits []*store.Visit) map[string]store.PromptExposure {
+	var snap executionSnapshot
+	out := map[string]store.PromptExposure{}
+	if json.Unmarshal(r.Snapshot, &snap) != nil || snap.Resolved == nil || snap.PromptAdmittedAt <= 0 || r.Resumes != 0 {
+		return out
+	}
+	for _, v := range visits {
+		if hash, ok := snap.PresetPrompts[v.Node]; ok {
+			if n := snap.Resolved.Nodes[v.Node]; n != nil {
+				out["preset:"+n.Preset] = store.PromptExposure{VersionHash: hash, AdmittedAt: snap.PromptAdmittedAt}
+			}
+		}
+	}
+	return out
 }

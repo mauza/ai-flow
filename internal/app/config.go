@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -124,8 +125,9 @@ func LoadStoredConfig(ctx context.Context, st *store.Store, files *config.Config
 			protected[strings.TrimPrefix(k, kvImpApplied)] = &f
 		}
 		merged, mergedProjects, changed, err := mergeFileChanges(cat, dbProjects, prevCat, prev, string(fileCat), fileProjects, protected)
+		var mergedConfig *config.Config
 		if err == nil && len(changed) > 0 {
-			_, err = files.WithDocs([]byte(merged), docList(mergedProjects))
+			mergedConfig, err = files.WithDocs([]byte(merged), docList(mergedProjects))
 		}
 		if err != nil {
 			// Keep serving the database version, and retry on the next start.
@@ -165,7 +167,23 @@ func LoadStoredConfig(ctx context.Context, st *store.Store, files *config.Config
 			}
 		}
 		del = append(del, kvFilesError)
-		if err := st.WriteKV(ctx, set, del); err != nil {
+		var superseded []string
+		if mergedConfig != nil {
+			if before, err := files.WithDocs([]byte(prevDocs), docList(prevProjectDocs)); err == nil {
+				superseded = comparisonTargetsChanged(before, mergedConfig)
+			} else {
+				// A file update can repair an invalid stored config. Don't
+				// trust comparisons for entries the merge had to replace.
+				for _, entry := range changed {
+					if name, ok := strings.CutPrefix(entry, "presets "); ok {
+						superseded = append(superseded, TargetKey(TargetPreset, name))
+					} else if entry == "settings planner" {
+						superseded = append(superseded, TargetKey(TargetPlanner, "guidance"))
+					}
+				}
+			}
+		}
+		if err := st.WriteKV(ctx, set, del, superseded...); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -525,8 +543,8 @@ func (a *App) EditConfigWithMeta(ctx context.Context, force bool, author, note, 
 	a.configMu.Lock()
 	defer a.configMu.Unlock()
 	return a.editConfigLocked(ctx, a.Cfg.Current(), force, author, note, proposalID,
-		func(_ *config.Config, set map[string]string, del []string) error {
-			return a.Store.WriteKV(ctx, set, del)
+		func(next *config.Config, set map[string]string, del []string) error {
+			return a.Store.WriteKV(ctx, set, del, comparisonTargetsChanged(a.Cfg.Current(), next)...)
 		}, edits...)
 }
 
@@ -675,4 +693,29 @@ func (a *App) brokenFlows(ctx context.Context, before, after *config.Config) []s
 		}
 	}
 	return out
+}
+
+// comparisonTargetsChanged includes preset execution settings as they can
+// supersede a pending prompt-only test of the same preset.
+func comparisonTargetsChanged(before, after *config.Config) []string {
+	var targets []string
+	if before.Catalog.Planner != after.Catalog.Planner {
+		targets = append(targets, TargetKey(TargetPlanner, "guidance"))
+	}
+	for name, old := range before.Catalog.Presets {
+		next := after.Catalog.Presets[name]
+		if old == nil || next == nil {
+			if old != next {
+				targets = append(targets, TargetKey(TargetPreset, name))
+			}
+			continue
+		}
+		// Description is discovery metadata, not part of the tested edit.
+		oldNode, nextNode := old.Node, next.Node
+		oldNode.Description, nextNode.Description = "", ""
+		if !reflect.DeepEqual(oldNode, nextNode) || !slices.Equal(old.OptionalOutcomes, next.OptionalOutcomes) || old.MinSize != next.MinSize {
+			targets = append(targets, TargetKey(TargetPreset, name))
+		}
+	}
+	return targets
 }

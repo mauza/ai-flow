@@ -182,7 +182,8 @@ func (a *App) planTask(ctx context.Context, taskID string) error {
 	if res.YAML == "" {
 		return fmt.Errorf("the planner did not produce a flow after %d attempts", res.Attempts)
 	}
-	fv := &store.FlowVersion{Name: name, YAML: res.YAML, Project: t.Project, TaskID: t.ID, CreatedBy: "planner", Note: "Planned from task"}
+	fv := &store.FlowVersion{Name: name, YAML: res.YAML, Project: t.Project, TaskID: t.ID, CreatedBy: "planner", Note: "Planned from task",
+		PlanExposure: &store.PromptExposure{VersionHash: res.GuidanceHash, AdmittedAt: res.GuidanceAdmittedAt}}
 	if _, err := a.Store.SaveFlow(ctx, fv); err != nil {
 		return err
 	}

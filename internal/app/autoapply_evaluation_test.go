@@ -208,7 +208,7 @@ type evaluationGrade struct {
 
 // Persist what execution and grading would have recorded, without running a
 // pod or grading model. The supplied timestamps are independent of wall time.
-func seedEvaluationRun(t *testing.T, a *App, id string, start, finish int64, g evaluationGrade, graded bool) {
+func seedEvaluationRun(t *testing.T, a *App, id string, start, finish int64, g evaluationGrade, graded bool, legacy ...bool) {
 	t.Helper()
 	ctx := t.Context()
 	const project, flowName = "sandbox", "review-work"
@@ -221,8 +221,12 @@ func seedEvaluationRun(t *testing.T, a *App, id string, start, finish int64, g e
 		t.Fatal(err)
 	}
 	versions := map[string]string{g.key: g.hash}
+	var exposures map[string]store.PromptExposure
+	if len(legacy) == 0 {
+		exposures = map[string]store.PromptExposure{g.key: {VersionHash: g.hash, AdmittedAt: start}}
+	}
 	if err := a.Store.UpsertRunFacts(ctx, &store.RunFacts{RunID: id, Project: project, FlowName: flowName, FlowVersion: 1,
-		Status: g.status, CreatedAt: start, FinishedAt: finish, WallMs: finish - start, Tokens: g.tokens, PromptVersions: versions}); err != nil {
+		Status: g.status, CreatedAt: start, FinishedAt: finish, WallMs: finish - start, Tokens: g.tokens, PromptVersions: versions}, exposures); err != nil {
 		t.Fatal(err)
 	}
 	if !graded {
