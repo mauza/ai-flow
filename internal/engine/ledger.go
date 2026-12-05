@@ -78,6 +78,12 @@ func (e *Engine) UpsertLedger(ctx context.Context, project string, entries ...Le
 	return e.store.SetKV(ctx, ledgerKey(project), raw)
 }
 
+// ProposalLedgerKey returns the stored ledger key for a proposal event ID,
+// including its decision suffix when present.
+func ProposalLedgerKey(eventID string) string {
+	return normalizeLedgerKey("auto-proposal-" + eventID)
+}
+
 // DeliverProposalLedger records one proposal in all its destination ledgers.
 // The receipt commits with the entries and survives acknowledgment, ledger edits,
 // and eviction, so replay cannot overwrite or resurrect a delivered entry.
@@ -90,7 +96,7 @@ func (e *Engine) DeliverProposalLedger(ctx context.Context, proposalID string, p
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	entry.Key = "auto-proposal-" + proposalID
+	entry.Key = ProposalLedgerKey(proposalID)
 	set := map[string]string{receipt: "1"}
 	for _, project := range projects {
 		key := ledgerKey(project)

@@ -329,7 +329,7 @@ func (a *App) collectChangelog(ctx context.Context, project string, start, end i
 		if !found {
 			state = "applied"
 		}
-		archived["auto-proposal-"+strings.ReplaceAll(id, "/", "-")] = true
+		archived[engine.ProposalLedgerKey(id)] = true
 		var event proposalLedgerIntent
 		if err := json.Unmarshal([]byte(events[key]), &event); err != nil {
 			return nil, fmt.Errorf("read automatic improvement event %s: %w", id, err)
