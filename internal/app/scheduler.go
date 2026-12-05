@@ -958,6 +958,9 @@ func (a *App) tickSchedules(ctx context.Context) {
 			logScheduledTrigger(pname, sc.Name, res, err)
 		}
 	}
+	if ctx.Err() == nil {
+		a.schedulerHeartbeat.Store(store.Now() / 1000)
+	}
 }
 
 func logScheduledTrigger(project, name string, res *ScheduleState, err error) {

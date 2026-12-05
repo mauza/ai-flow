@@ -8,12 +8,14 @@ import (
 )
 
 type Metrics struct {
-	Runs     store.RunMetrics
-	Releases map[string]ReleaseMetrics
-	Holds    map[string]map[string]float64
+	Runs               store.RunMetrics
+	Releases           map[string]ReleaseMetrics
+	Holds              map[string]map[string]float64
+	SchedulerHeartbeat int64 // Unix seconds; zero before the first completed pass
 }
 
-// Metrics collects every scrape family from the same local SQLite snapshot.
+// Metrics collects persisted metrics from one local SQLite snapshot and reads
+// the in-memory scheduler heartbeat.
 func (a *App) Metrics(ctx context.Context, cfg *config.Config) (Metrics, error) {
 	var m Metrics
 	var evidence releaseEvidence
@@ -35,5 +37,6 @@ func (a *App) Metrics(ctx context.Context, cfg *config.Config) (Metrics, error) 
 	}
 	// Correlation needs no database access; release the connection first.
 	m.Releases = evidence.aggregate(cfg, now)
+	m.SchedulerHeartbeat = a.schedulerHeartbeat.Load()
 	return m, ctx.Err()
 }

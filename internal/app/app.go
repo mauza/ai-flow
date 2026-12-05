@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/mauza/ai-flow/internal/config"
 	"github.com/mauza/ai-flow/internal/engine"
@@ -67,6 +68,8 @@ type App struct {
 	fleetMu    sync.Mutex // one fleet schedule worker, acquired only with TryLock
 	// changelogMu is held by the one running changelog worker.
 	changelogMu sync.Mutex
+
+	schedulerHeartbeat atomic.Int64 // Unix seconds of the last completed schedule pass
 }
 
 func (a *App) AddNotifier(n Notifier) { a.notifiers = append(a.notifiers, n) }

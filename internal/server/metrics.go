@@ -39,6 +39,10 @@ func (s *Server) collectMetrics(ctx context.Context, b *bytes.Buffer) error {
 		return err
 	}
 	runs, releases, holds := m.Runs, m.Releases, m.Holds
+	fmt.Fprintln(b, "# TYPE ai_flow_scheduler_heartbeat_timestamp_seconds gauge")
+	if m.SchedulerHeartbeat != 0 {
+		fmt.Fprintf(b, "ai_flow_scheduler_heartbeat_timestamp_seconds %d\n", m.SchedulerHeartbeat)
+	}
 	fmt.Fprintln(b, "# TYPE ai_flow_finished_runs_total counter")
 	for _, v := range runs.Finishes {
 		if cfg.Projects[v.Project] != nil {
