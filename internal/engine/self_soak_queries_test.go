@@ -10,13 +10,8 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// Evaluate the exact deploy.health expressions with Prometheus, not a stub of
-// the query API. Put promtool on PATH to run this test.
-func TestSelfSoakDeployHealthQueries(t *testing.T) {
-	promtool, err := exec.LookPath("promtool")
-	if err != nil {
-		t.Skip("promtool not installed; required to evaluate the deploy.health PromQL fixtures")
-	}
+func selfSoakHealth(t *testing.T) []config.HealthQuery {
+	t.Helper()
 	raw, err := os.ReadFile("testdata/self-soak/project.yaml")
 	if err != nil {
 		t.Fatal(err)
@@ -34,6 +29,17 @@ func TestSelfSoakDeployHealthQueries(t *testing.T) {
 		}
 	}
 
+	return project.Spec.Deploy.Health
+}
+
+// Evaluate the exact deploy.health expressions with Prometheus, not a stub of
+// the query API. Put promtool on PATH to run this test.
+func TestSelfSoakDeployHealthQueries(t *testing.T) {
+	promtool, err := exec.LookPath("promtool")
+	if err != nil {
+		t.Skip("promtool not installed; required to evaluate the deploy.health PromQL fixtures")
+	}
+	health := selfSoakHealth(t)
 	const (
 		fresh   = "0 0 60 60 120 120 180 180 240 240 300 300 360"
 		held    = "1+0x12"
@@ -70,14 +76,18 @@ func TestSelfSoakDeployHealthQueries(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			series := []map[string]string{
-				// Traffic from a different project cannot clear the self project's stall.
-				{"series": `ai_flow_visits_started_total{project="other"}`, "values": growing},
+				// Neither an unrelated project nor another control plane may mask a stall.
+				{"series": `ai_flow_visits_started_total{job="self",project="other"}`, "values": growing},
+				{"series": `ai_flow_scheduler_heartbeat_timestamp_seconds{job="other"}`, "values": fresh},
+				{"series": `ai_flow_runs{job="other",project="ai-flow",outcome="queued"}`, "values": held},
+				{"series": `ai_flow_visits_started_total{job="other",project="ai-flow"}`, "values": growing},
+				{"series": `ai_flow_visits_finished_total{job="other",project="ai-flow"}`, "values": growing},
 			}
 			for _, s := range []struct{ name, values string }{
-				{"ai_flow_scheduler_heartbeat_timestamp_seconds", tc.heartbeat},
-				{`ai_flow_runs{project="ai-flow",outcome="queued"}`, tc.queued},
-				{`ai_flow_visits_started_total{project="ai-flow"}`, tc.started},
-				{`ai_flow_visits_finished_total{project="ai-flow"}`, tc.finished},
+				{`ai_flow_scheduler_heartbeat_timestamp_seconds{job="self"}`, tc.heartbeat},
+				{`ai_flow_runs{job="self",project="ai-flow",outcome="queued"}`, tc.queued},
+				{`ai_flow_visits_started_total{job="self",project="ai-flow"}`, tc.started},
+				{`ai_flow_visits_finished_total{job="self",project="ai-flow"}`, tc.finished},
 			} {
 				if s.values != "" {
 					series = append(series, map[string]string{"series": s.name, "values": s.values})
@@ -86,7 +96,7 @@ func TestSelfSoakDeployHealthQueries(t *testing.T) {
 			var evaluations []map[string]any
 			for i, expected := range []int{tc.badHeartbeat, tc.stalled} {
 				evaluations = append(evaluations, map[string]any{
-					"expr": project.Spec.Deploy.Health[i].Query, "eval_time": tc.at,
+					"expr": health[i].Query, "eval_time": tc.at,
 					// Require an actual sample: check_health treats an empty result as zero.
 					"exp_samples": []map[string]any{{"labels": "{}", "value": expected}},
 				})

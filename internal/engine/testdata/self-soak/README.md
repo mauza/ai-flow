@@ -6,7 +6,7 @@ loads the two expressions from that fragment and evaluates them with Prometheus
 using timestamped samples. With `promtool` (tested with 3.5.0) on `PATH`, run:
 
 ```sh
-go test ./internal/engine -run '^TestSelfSoakDeployHealthQueries$' -count=1 -v
+go test ./internal/engine -run '^TestSelfSoak' -count=1 -v
 ```
 
 Both expressions return an unlabeled `0` (pass) or `1` (violation), with
@@ -30,10 +30,22 @@ must still meet the action's poll and sustain requirements to cause degradation.
   Missing counters or too few samples are not evidence of progress; a
   sustained queue without a measurable increase yields `1`.
 
-The selectors assume one control plane and a self-project named `ai-flow`.
-Scope **all** selectors to the same control plane in a shared backend and
-substitute the configured project name if needed. Roll out and scrape the
-exporter before enabling these queries in the externally managed Project
-config. A run uses its pinned deploy config, so enabling the queries will not
-retroactively change an in-flight soak. The sandbox Project is not the live
-self-deploy config.
+The fixture uses the synthetic scrape label `job="self"` and the
+self-project name `ai-flow`; it includes unrelated series to verify isolation.
+Use the actual control-plane scrape labels and project name in the externally
+managed Project config. The sandbox Project is not the live self-deploy config.
+
+Roll out the exporter and confirm the production backend scrapes its series
+before appending these `max: 0` checks to `spec.deploy.health`. Preserve the
+existing checks and verify the externally managed entry was loaded into the
+live configuration without a config merge error.
+
+A run pins its deploy config at creation, even if it is still queued. The
+`monitor-deploy` test shows that recreating the engine does not refresh an old
+snapshot, and that a run created after activation queries both new rules and
+the existing check. On the real release path, verify the soak run's resolved
+snapshot includes the rules and its version check confirms the target commit;
+seeing the rules in current configuration alone is not evidence. Use a run
+created after activation, or explicitly refresh an eligible resumed run at
+the appropriate node while preserving that version gate. An already-pinned
+release run does not start using the rules just because its binary restarted.
