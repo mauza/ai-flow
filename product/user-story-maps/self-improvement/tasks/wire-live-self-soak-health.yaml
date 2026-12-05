@@ -1,0 +1,23 @@
+title: Wire live health signals into the self-release soak
+activity: self-soak
+release: r2-safe-self-release
+order: 4
+persona: ai-flow
+story: As a product owner I want the live self-release configuration to query scheduler and run-progress health so that a release that stops doing useful work is detected and rolled back.
+description: The canonical ai-flow project configuration lives outside this repository. After the binary exports the health signals, configure the live project's deploy.health queries and verify the soak evaluates them; deploy configuration is pinned at run start, so the updated queries must be present in the configuration used by the soak.
+acceptance:
+  - The live ai-flow project deploy.health includes the scheduler heartbeat and queued-work progress queries only after the binary exporting those metrics is deployed.
+  - A controlled verification shows the soak sees the configured queries and reports unhealthy when a query exceeds its threshold.
+  - The verification confirms the soak uses the intended project configuration despite configuration pinning at run start.
+  - The change is made in the canonical deployment configuration, not the sandbox project configuration.
+depends_on:
+  - self-soak-signals
+metrics:
+  - self-r2-done
+status: todo
+hypothesis: Wiring the live configuration after the metrics are deployed will let the self-release soak detect regressions in scheduling and run progress.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: The canonical deployment configuration is external to this repository, so live wiring is not verified here.

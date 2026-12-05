@@ -11,6 +11,7 @@ acceptance:
   - Config edit, proposal decision and a durable ledger-write record commit together; ledger delivery retries by proposal id.
 metrics:
   - self-r1-done
-status: todo
+status: done
 value: high
 confidence: high
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/84
