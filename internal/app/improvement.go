@@ -1371,7 +1371,7 @@ func (a *App) RunImprover(ctx context.Context, opts ImproverOptions) (*ImproverR
 		status.ProposalsCreated++
 		status.ProposalIDs = append(status.ProposalIDs, prop.ID)
 		pendingKey[target] = true
-		if cfg.Catalog.Improvement.AutoApply && a.autoApplyProposal(ctx, prop) {
+		if a.autoApplyProposal(ctx, prop) {
 			status.AutoApplied = append(status.AutoApplied, prop.ID)
 		}
 	}
@@ -1517,9 +1517,29 @@ type ProposalConflictError struct{ Msg string }
 
 func (e *ProposalConflictError) Error() string { return e.Msg }
 
-// ApplyProposal applies a pending proposal to the live catalog/project config
-// through EditConfigWithMeta, recording a prompt revision marker.
+// ApplyProposal manually applies a pending proposal to the live config.
 func (a *App) ApplyProposal(ctx context.Context, id, by, note, editedAfterText string, force bool) (*store.ImprovementProposal, []string, error) {
+	return a.applyProposal(ctx, id, by, note, editedAfterText, force, false)
+}
+
+var errAutoApplyDisabled = errors.New("automatic apply disabled")
+
+func (a *App) applyProposal(ctx context.Context, id, by, note, editedAfterText string, force, automatic bool) (*store.ImprovementProposal, []string, error) {
+	if a.beforeApplyConfigLock != nil {
+		a.beforeApplyConfigLock()
+	}
+	a.configMu.Lock()
+	defer a.configMu.Unlock()
+
+	cfg := a.Cfg.Current()
+	var autoLimit int
+	if automatic {
+		if !cfg.Catalog.Improvement.AutoApply {
+			return nil, nil, errAutoApplyDisabled
+		}
+		autoLimit = cfg.Catalog.Improvement.EffectiveAutoApplyMax()
+		force = false
+	}
 	if by == "" {
 		by = "ui"
 	}
@@ -1530,7 +1550,6 @@ func (a *App) ApplyProposal(ctx context.Context, id, by, note, editedAfterText s
 	if prop.Status != store.ProposalPending {
 		return nil, nil, fmt.Errorf("proposal %s is already %s", id, prop.Status)
 	}
-	cfg := a.Cfg.Current()
 	curText, ok := currentTargetText(cfg, prop.TargetKind, prop.Target)
 	if !ok {
 		return nil, nil, fmt.Errorf("target %s:%s no longer exists", prop.TargetKind, prop.Target)
@@ -1554,16 +1573,26 @@ func (a *App) ApplyProposal(ctx context.Context, id, by, note, editedAfterText s
 	if strings.TrimSpace(note) != "" {
 		revNote += " — " + strings.TrimSpace(note)
 	}
-	warnings, err := a.EditConfigWithMeta(ctx, force, by, revNote, prop.ID, edit)
+	var updated *store.ImprovementProposal
+	warnings, err := a.editConfigLocked(ctx, cfg, force, by, revNote, prop.ID,
+		func(next *config.Config, set map[string]string, del []string) error {
+			key, value, err := a.appliedMarker(ctx, cfg, next, edit, prop)
+			if err != nil {
+				return err
+			}
+			set[key] = value
+			if automatic {
+				intent, err := a.proposalLedgerIntent(ctx, prop, finalHash)
+				if err != nil {
+					return err
+				}
+				set[kvProposalLedgerPending+id] = intent
+			}
+			updated, err = a.Store.ApplyProposalWithConfig(ctx, id, by, strings.TrimSpace(note), finalText, finalHash, autoLimit, set, del)
+			return err
+		}, edit)
 	if err != nil {
 		return nil, nil, err
-	}
-	updated, err := a.Store.DecideProposal(ctx, id, store.ProposalApplied, by, strings.TrimSpace(note), finalText, finalHash)
-	if err != nil {
-		return nil, warnings, err
-	}
-	if err := a.markApplied(ctx, cfg, edit, prop); err != nil {
-		return updated, warnings, err
 	}
 	if a.Hub != nil {
 		a.Hub.Publish(hub.Event{Type: "improvement", ID: id})
@@ -1576,76 +1605,115 @@ func (a *App) ApplyProposal(ctx context.Context, id, by, note, editedAfterText s
 // last day. A conflict or validation failure leaves it pending, as a person
 // would find it. It reports whether the proposal was applied.
 func (a *App) autoApplyProposal(ctx context.Context, prop *store.ImprovementProposal) bool {
-	limit := a.Cfg.Current().Catalog.Improvement.EffectiveAutoApplyMax()
-	done, err := a.Store.ListProposals(ctx, store.ProposalFilter{Status: store.ProposalApplied, Limit: 200})
-	if err != nil {
-		slog.Warn("auto-apply: leaving proposal pending", "proposal", prop.ID, "err", err)
+	_, _, err := a.applyProposal(ctx, prop.ID, autoAuthor, "applied automatically (improvement.auto_apply)", "", false, true)
+	switch {
+	case errors.Is(err, errAutoApplyDisabled):
+		return false
+	case errors.Is(err, store.ErrAutoApplyCap):
+		slog.Info("auto-apply: daily cap reached, proposal stays pending", "proposal", prop.ID)
+		return false
+	case err != nil:
+		slog.Warn("auto-apply: proposal not applied", "proposal", prop.ID, "err", err)
 		return false
 	}
-	recent := 0
-	for _, p := range done {
-		if p.DecidedBy == autoAuthor && p.DecidedAt > store.Now()-24*time.Hour.Milliseconds() {
-			recent++
-		}
+	if err := a.deliverProposalLedger(ctx, prop.ID); err != nil {
+		slog.Warn("auto-apply: ledger delivery pending", "proposal", prop.ID, "err", err)
 	}
-	if recent >= limit {
-		slog.Info("auto-apply: daily cap reached, proposal stays pending", "proposal", prop.ID, "cap", limit)
-		return false
-	}
-	applied, _, err := a.ApplyProposal(ctx, prop.ID, autoAuthor, "applied automatically (improvement.auto_apply)", "", false)
-	if err != nil {
-		slog.Warn("auto-apply: leaving proposal pending", "proposal", prop.ID, "err", err)
-		return false
-	}
-	a.ledgerAutoApplied(ctx, applied)
 	return true
 }
 
-const autoAuthor = "auto"
+const (
+	autoAuthor              = "auto"
+	kvProposalLedgerPending = "improvement/ledger-pending/"
+)
 
-// ledgerAutoApplied records an automatic apply as shipped in the ledger of each
-// project it touches (the target project, and the projects of the evidence
-// runs), so the changelog and fleet evidence show it.
-func (a *App) ledgerAutoApplied(ctx context.Context, prop *store.ImprovementProposal) {
-	var projects []string
+type proposalLedgerIntent struct {
+	Projects []string           `json:"projects"`
+	Entry    engine.LedgerEntry `json:"entry"`
+}
+
+// Freeze the destination set and applied hashes at decision time, so delivery
+// does not depend on evidence runs or config still being present on retry.
+func (a *App) proposalLedgerIntent(ctx context.Context, prop *store.ImprovementProposal, afterHash string) (string, error) {
+	intent := proposalLedgerIntent{Entry: engine.LedgerEntry{
+		Title: prop.Title, Category: "auto-improvement", Status: engine.LedgerShipped,
+		Summary:  oneLineClip(prop.Reason, 300),
+		Evidence: fmt.Sprintf("proposal %s on %s:%s, hash %s -> %s", prop.ID, prop.TargetKind, prop.Target, prop.BeforeHash, afterHash),
+	}}
 	if prop.TargetKind == TargetProjectAgent || prop.TargetKind == TargetProjectPlanner {
-		projects = append(projects, prop.Target)
+		intent.Projects = append(intent.Projects, prop.Target)
 	}
-	runID := ""
 	for _, id := range prop.EvidenceRuns {
-		if r, err := a.Store.GetRun(ctx, id); err == nil {
-			runID = cmpOr(runID, id)
-			if r.Project != "" && !slices.Contains(projects, r.Project) {
-				projects = append(projects, r.Project)
-			}
+		r, err := a.Store.GetRun(ctx, id)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("resolve ledger evidence run %s: %w", id, err)
+		}
+		intent.Entry.RunID = cmpOr(intent.Entry.RunID, id)
+		if r.Project != "" && !slices.Contains(intent.Projects, r.Project) {
+			intent.Projects = append(intent.Projects, r.Project)
 		}
 	}
-	for _, project := range projects {
-		err := a.Engine.UpsertLedger(ctx, project, engine.LedgerEntry{
-			Key: "auto-proposal-" + prop.ID, Title: prop.Title, Category: "auto-improvement", Status: engine.LedgerShipped,
-			Summary:  oneLineClip(prop.Reason, 300),
-			Evidence: fmt.Sprintf("proposal %s on %s:%s, hash %s -> %s", prop.ID, prop.TargetKind, prop.Target, prop.BeforeHash, prop.AfterHash),
-			RunID:    runID,
-		})
-		if err != nil {
-			slog.Warn("auto-apply: ledger", "project", project, "proposal", prop.ID, "err", err)
+	raw, err := json.Marshal(intent)
+	return string(raw), err
+}
+
+func (a *App) deliverProposalLedger(ctx context.Context, id string) error {
+	key := kvProposalLedgerPending + id
+	raw, err := a.Store.GetKV(ctx, key)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var intent proposalLedgerIntent
+	if err := json.Unmarshal([]byte(raw), &intent); err != nil {
+		return err
+	}
+	if a.Engine == nil {
+		return errors.New("ledger engine is unavailable")
+	}
+	if err := a.Engine.DeliverProposalLedger(ctx, id, intent.Projects, intent.Entry); err != nil {
+		return err
+	}
+	return a.Store.WriteKV(ctx, nil, []string{key})
+}
+
+func (a *App) retryProposalLedgers(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	pending, err := a.Store.ListKV(ctx, kvProposalLedgerPending)
+	if err != nil {
+		slog.Warn("list pending proposal ledgers", "err", err)
+		return
+	}
+	for _, key := range slices.Sorted(maps.Keys(pending)) {
+		if ctx.Err() != nil {
+			return
+		}
+		id := strings.TrimPrefix(key, kvProposalLedgerPending)
+		if err := a.deliverProposalLedger(ctx, id); err != nil {
+			slog.Warn("retry proposal ledger", "proposal", id, "err", err)
 		}
 	}
 }
 
-// markApplied protects the fields a proposal changed, and only those, from
-// later config file changes to the same entry.
-func (a *App) markApplied(ctx context.Context, before *config.Config, edit ConfigEdit, prop *store.ImprovementProposal) error {
+// appliedMarker builds the protection update under configMu, which serializes
+// all live writes to the marker. Persist it alongside the config edit.
+func (a *App) appliedMarker(ctx context.Context, before, after *config.Config, edit ConfigEdit, prop *store.ImprovementProposal) (string, string, error) {
 	var fields [][]string
 	switch prop.TargetKind {
 	case TargetPreset:
 		fields = [][]string{{"prompt"}}
 	case TargetPresetConfig:
 		old, _ := presetConfigYAML(before, prop.Target)
-		now, _ := presetConfigYAML(a.Cfg.Current(), prop.Target)
+		now, _ := presetConfigYAML(after, prop.Target)
 		var o, n map[string]any
 		if err := errors.Join(yaml.Unmarshal([]byte(old), &o), yaml.Unmarshal([]byte(now), &n)); err != nil {
-			return err
+			return "", "", err
 		}
 		for _, k := range presetConfigKeys {
 			if !sameJSON(o[k], n[k]) {
@@ -1667,11 +1735,11 @@ func (a *App) markApplied(ctx context.Context, before *config.Config, edit Confi
 	var f appliedFields
 	raw, err := a.Store.GetKV(ctx, key)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return err
+		return "", "", err
 	}
 	if raw != "" {
 		if err := json.Unmarshal([]byte(raw), &f); err != nil {
-			return err
+			return "", "", err
 		}
 	}
 	f.ProposalIDs = append(f.ProposalIDs, prop.ID)
@@ -1680,7 +1748,7 @@ func (a *App) markApplied(ctx context.Context, before *config.Config, edit Confi
 			f.Fields = append(f.Fields, path)
 		}
 	}
-	return a.Store.SetKV(ctx, key, f.json())
+	return key, f.json(), nil
 }
 
 // ExportAppliedImprovements renders a YAML overlay of catalog and project

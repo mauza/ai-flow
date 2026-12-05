@@ -249,9 +249,16 @@ show only when runs are read across all projects, so:
 
    A newly drafted proposal is applied at once as author `auto`. A conflict or a
    failed validation leaves it pending, as without the setting, and is logged. Each
-   automatic apply is recorded as `shipped` in the improvement ledger of the
-   project it touches (evidence: proposal id and before and after hash), so the
-   changelog and the fleet evidence show it.
+   automatic apply queues a `shipped` ledger entry for its target and evidence
+   projects, with the proposal ID and before/after hashes. The queue record,
+   config edit and proposal decision commit together. If delivery fails, the
+   scheduler retries at startup and on its minute tick without reapplying the
+   config. Delivery is recorded once per proposal, even if the process stops
+   before acknowledging it.
+
+   Rolling back to a binary without this queue leaves the applied config,
+   decisions and delivered entries readable. Pending deliveries stay in the
+   database until a binary that supports the queue runs again.
 
 The project's `product/README.md` north star (Mission, Vision, Goal, Principles) is
 injected into every step. It is what keeps the pass anchored: state there what

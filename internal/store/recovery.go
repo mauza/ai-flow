@@ -158,6 +158,7 @@ func migrate(db *sql.DB) error {
 		);
 		CREATE INDEX IF NOT EXISTS improvement_proposals_status ON improvement_proposals(status, created_at);
 		CREATE INDEX IF NOT EXISTS improvement_proposals_target ON improvement_proposals(target_kind, target, status);
+		CREATE INDEX IF NOT EXISTS improvement_proposals_decision ON improvement_proposals(status, decided_by, decided_at);
 
 		CREATE TABLE IF NOT EXISTS prompt_revisions (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,

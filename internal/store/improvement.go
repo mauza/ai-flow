@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // ---- improvement loop: run facts, grades, proposals, prompt revisions ----
@@ -473,8 +474,8 @@ func (s *Store) CreateProposal(ctx context.Context, p *ImprovementProposal) erro
 	return err
 }
 
-func (s *Store) GetProposal(ctx context.Context, id string) (*ImprovementProposal, error) {
-	return scanProposal(s.db.QueryRowContext(ctx, `SELECT `+proposalCols+` FROM improvement_proposals WHERE id = ?`, id))
+func (r *Reader) GetProposal(ctx context.Context, id string) (*ImprovementProposal, error) {
+	return scanProposal(r.q.QueryRowContext(ctx, `SELECT `+proposalCols+` FROM improvement_proposals WHERE id = ?`, id))
 }
 
 type ProposalFilter struct {
@@ -524,14 +525,17 @@ func (s *Store) ListProposals(ctx context.Context, f ProposalFilter) ([]*Improve
 }
 
 func (s *Store) DecideProposal(ctx context.Context, id, status, by, note, afterText, afterHash string) (*ImprovementProposal, error) {
-	at := now()
+	return decideProposal(ctx, s.db, &s.Reader, now(), id, status, by, note, afterText, afterHash)
+}
+
+func decideProposal(ctx context.Context, db executor, reader *Reader, at int64, id, status, by, note, afterText, afterHash string) (*ImprovementProposal, error) {
 	var res sql.Result
 	var err error
 	if afterText != "" {
-		res, err = s.db.ExecContext(ctx, `UPDATE improvement_proposals SET status = ?, decided_by = ?, decided_at = ?, decision_note = ?, after_text = ?, after_hash = ? WHERE id = ? AND status = ?`,
+		res, err = db.ExecContext(ctx, `UPDATE improvement_proposals SET status = ?, decided_by = ?, decided_at = ?, decision_note = ?, after_text = ?, after_hash = ? WHERE id = ? AND status = ?`,
 			status, by, at, note, afterText, afterHash, id, ProposalPending)
 	} else {
-		res, err = s.db.ExecContext(ctx, `UPDATE improvement_proposals SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? WHERE id = ? AND status = ?`,
+		res, err = db.ExecContext(ctx, `UPDATE improvement_proposals SET status = ?, decided_by = ?, decided_at = ?, decision_note = ? WHERE id = ? AND status = ?`,
 			status, by, at, note, id, ProposalPending)
 	}
 	if err != nil {
@@ -540,12 +544,48 @@ func (s *Store) DecideProposal(ctx context.Context, id, status, by, note, afterT
 	if n, err := res.RowsAffected(); err != nil {
 		return nil, err
 	} else if n == 0 {
-		if _, err := s.GetProposal(ctx, id); err != nil {
+		if _, err := reader.GetProposal(ctx, id); err != nil {
 			return nil, err
 		}
 		return nil, fmt.Errorf("proposal %s is no longer pending", id)
 	}
-	return s.GetProposal(ctx, id)
+	return reader.GetProposal(ctx, id)
+}
+
+var ErrAutoApplyCap = errors.New("automatic apply cap reached")
+
+// ApplyProposalWithConfig commits the config changes and pending decision together.
+// A positive autoLimit checks the author's rolling 24-hour cap in the same transaction.
+func (s *Store) ApplyProposalWithConfig(ctx context.Context, id, by, note, afterText, afterHash string, autoLimit int, set map[string]string, del []string) (*ImprovementProposal, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	at := now()
+	if autoLimit > 0 {
+		var recent int
+		err := tx.QueryRowContext(ctx, `SELECT count(*) FROM improvement_proposals
+			WHERE status = ? AND decided_by = ? AND decided_at > ?`,
+			ProposalApplied, by, at-(24*time.Hour).Milliseconds()).Scan(&recent)
+		if err != nil {
+			return nil, err
+		}
+		if recent >= autoLimit {
+			return nil, ErrAutoApplyCap
+		}
+	}
+	if err := writeKV(ctx, tx, set, del); err != nil {
+		return nil, err
+	}
+	updated, err := decideProposal(ctx, tx, &Reader{q: tx}, at, id, ProposalApplied, by, note, afterText, afterHash)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 // ---- prompt revisions ----

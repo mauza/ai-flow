@@ -524,7 +524,17 @@ func (a *App) EditConfig(ctx context.Context, force bool, edits ...ConfigEdit) (
 func (a *App) EditConfigWithMeta(ctx context.Context, force bool, author, note, proposalID string, edits ...ConfigEdit) (warnings []string, err error) {
 	a.configMu.Lock()
 	defer a.configMu.Unlock()
-	cur := a.Cfg.Current()
+	return a.editConfigLocked(ctx, a.Cfg.Current(), force, author, note, proposalID,
+		func(_ *config.Config, set map[string]string, del []string) error {
+			return a.Store.WriteKV(ctx, set, del)
+		}, edits...)
+}
+
+// editConfigLocked validates and commits edits to cur while configMu is held.
+// commit must persist the config and hold changes before returning success.
+func (a *App) editConfigLocked(ctx context.Context, cur *config.Config, force bool, author, note, proposalID string,
+	commit func(next *config.Config, set map[string]string, del []string) error, edits ...ConfigEdit,
+) ([]string, error) {
 	catDoc, projDocs := cur.Docs()
 	var cat map[string]any
 	if err := yaml.Unmarshal(catDoc, &cat); err != nil {
@@ -628,11 +638,11 @@ func (a *App) EditConfigWithMeta(ctx context.Context, force bool, author, note, 
 		return nil, err
 	}
 	del = append(del, delHolds...)
-	if err := a.Store.WriteKV(ctx, set, del); err != nil {
+	if err := commit(next, set, del); err != nil {
 		return nil, err
 	}
-	warnings = a.brokenFlows(ctx, cur, next)
 	a.Cfg.Publish(next)
+	warnings := a.brokenFlows(ctx, cur, next)
 	recordPromptRevisions(ctx, a.Store, cur, next, author, note, proposalID)
 	a.Hub.Publish(hub.Event{Type: "config", ID: time.Now().Format(time.RFC3339Nano)})
 	return warnings, nil
