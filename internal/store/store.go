@@ -149,6 +149,21 @@ CREATE TABLE IF NOT EXISTS project_run_tokens (
  gross INTEGER NOT NULL,
  uncached INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS project_visit_progress (
+ project TEXT PRIMARY KEY,
+ started INTEGER NOT NULL,
+ finished INTEGER NOT NULL
+);
+-- Observe lifecycle writes in the same transaction, including broker results
+-- and bulk cancellation. Rewriting an existing timestamp is not a new event.
+CREATE TRIGGER IF NOT EXISTS visit_progress AFTER UPDATE OF started_at, finished_at ON visits
+WHEN (OLD.started_at = 0 AND NEW.started_at > 0) OR (OLD.finished_at = 0 AND NEW.finished_at > 0)
+BEGIN
+ INSERT INTO project_visit_progress(project, started, finished)
+ SELECT project, OLD.started_at = 0 AND NEW.started_at > 0, OLD.finished_at = 0 AND NEW.finished_at > 0
+ FROM runs WHERE id = NEW.run_id
+ ON CONFLICT(project) DO UPDATE SET started = started + excluded.started, finished = finished + excluded.finished;
+END;
 
 `
 

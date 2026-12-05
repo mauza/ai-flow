@@ -5,6 +5,37 @@ import (
 	"testing/synctest"
 )
 
+func TestVisitMetricsRetryDoesNotCountAgain(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	run := &Run{ID: "retry", Project: "project", Status: RunRunning}
+	check(t, s.CreateRun(ctx, run))
+	visit, err := s.AddVisit(ctx, run.ID, "check", "check")
+	check(t, err)
+	// Two exchanges can both have read the same pending visit before writing.
+	for _, stamp := range []int64{1, 2} {
+		ok, err := s.UpdateVisitIf(ctx, run.ID, visit.Seq, []string{VisitPending, VisitRunning},
+			map[string]any{"status": VisitRunning, "started_at": stamp})
+		check(t, err)
+		if !ok {
+			t.Fatal("exchange should still be accepted")
+		}
+	}
+	for _, stamp := range []int64{3, 4} {
+		ok, err := s.UpdateVisitIf(ctx, run.ID, visit.Seq, []string{VisitPending, VisitRunning},
+			map[string]any{"status": VisitSucceeded, "finished_at": stamp})
+		check(t, err)
+		if ok != (stamp == 3) {
+			t.Fatalf("accepted result with stamp %d: %v", stamp, ok)
+		}
+	}
+	m, err := s.RunMetrics(ctx)
+	check(t, err)
+	if got := m.VisitProgress[run.Project]; got != [2]int64{1, 1} {
+		t.Fatalf("retry progress (started, finished) = %v, want [1 1]", got)
+	}
+}
+
 func TestMetricsSnapshotDuringWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := testStore(t)

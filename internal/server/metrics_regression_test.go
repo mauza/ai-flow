@@ -33,6 +33,7 @@ func TestMetricsScrapeContract(t *testing.T) {
 		"ai_flow_scheduler_heartbeat_timestamp_seconds": {"gauge", nil},
 		"ai_flow_visits_started_total":                  {"counter", []string{"project"}},
 		"ai_flow_visits_finished_total":                 {"counter", []string{"project"}},
+		"ai_flow_runnable_queued_runs":                  {"gauge", []string{"project"}},
 		"ai_flow_merged_releases_total":                 {"counter", []string{"project"}},
 		"ai_flow_rollbacks_total":                       {"counter", []string{"project"}},
 		"ai_flow_verified_restorations_total":           {"counter", []string{"project"}},

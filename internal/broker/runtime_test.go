@@ -407,6 +407,13 @@ func TestRetriedVisitBindsTranscriptToAcceptedResult(t *testing.T) {
 	if data, err := local.Get(context.Background(), v.TranscriptKey); err != nil || string(data) != "attempt two" {
 		t.Fatalf("accepted artifact changed: %q %v", data, err)
 	}
+	m, err := b.store.RunMetrics(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if progress := m.VisitProgress[""]; progress[1] != 1 {
+		t.Fatalf("duplicate deliveries changed the finish count: %v", progress)
+	}
 }
 
 func TestResultWaitsForOldUploadThenBindsOwnTranscript(t *testing.T) {

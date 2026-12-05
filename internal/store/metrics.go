@@ -44,6 +44,7 @@ type RunMetric struct {
 type RunMetrics struct {
 	Finishes, Statuses []RunMetric
 	Tokens             map[string][2]int64 // gross, uncached
+	VisitProgress      map[string][2]int64 // started, finished
 }
 
 // ReadSnapshot runs read-only queries on one SQLite transaction. The reader
@@ -73,7 +74,7 @@ func (s *Store) RunMetrics(ctx context.Context) (RunMetrics, error) {
 }
 
 func (r *Reader) RunMetrics(ctx context.Context) (RunMetrics, error) {
-	out := RunMetrics{Tokens: map[string][2]int64{}}
+	var out RunMetrics
 	for _, q := range []struct {
 		sql string
 		dst *[]RunMetric
@@ -98,7 +99,18 @@ func (r *Reader) RunMetrics(ctx context.Context) (RunMetrics, error) {
 			return out, err
 		}
 	}
-	rows, err := r.q.QueryContext(ctx, `SELECT project,gross,uncached FROM project_run_tokens`)
+	var err error
+	out.Tokens, err = r.projectMetricPairs(ctx, `SELECT project,gross,uncached FROM project_run_tokens`)
+	if err != nil {
+		return out, err
+	}
+	out.VisitProgress, err = r.projectMetricPairs(ctx, `SELECT project,started,finished FROM project_visit_progress`)
+	return out, err
+}
+
+func (r *Reader) projectMetricPairs(ctx context.Context, query string) (map[string][2]int64, error) {
+	out := map[string][2]int64{}
+	rows, err := r.q.QueryContext(ctx, query)
 	if err != nil {
 		return out, err
 	}
@@ -109,7 +121,7 @@ func (r *Reader) RunMetrics(ctx context.Context) (RunMetrics, error) {
 		if err := rows.Scan(&p, &v[0], &v[1]); err != nil {
 			return out, err
 		}
-		out.Tokens[p] = v
+		out[p] = v
 	}
 	return out, rows.Err()
 }

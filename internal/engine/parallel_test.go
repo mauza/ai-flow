@@ -191,9 +191,20 @@ func TestParallelBranchErrorStopsTheOthers(t *testing.T) {
 func TestParallelCancelStopsEveryBranch(t *testing.T) {
 	h := newHarness(t)
 	id := h.flow(parallelFlow)
-	if err := h.e.Cancel(h.ctx, id); err != nil {
-		t.Fatal(err)
+	project := h.run(id).Project
+	assertProgress := func(want [2]int64) {
+		t.Helper()
+		m, err := h.st.RunMetrics(h.ctx)
+		must(t, err)
+		if got := m.VisitProgress[project]; got != want {
+			t.Fatalf("parallel progress (started, finished) = %v, want %v", got, want)
+		}
 	}
+	// The fork has started but its three launched branches have yet to exchange.
+	assertProgress([2]int64{1, 0})
+	must(t, h.e.Cancel(h.ctx, id))
+	must(t, h.e.Cancel(h.ctx, id))
+	assertProgress([2]int64{1, 4})
 	if r := h.run(id); r.Status != store.RunCanceled {
 		t.Fatalf("status %s", r.Status)
 	}

@@ -6,6 +6,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/mauza/ai-flow/internal/quota"
 	"github.com/mauza/ai-flow/internal/store"
 )
 
@@ -67,6 +68,9 @@ func TestSelfSoakVisitProgress(t *testing.T) {
 		if v.Node != node || v.Status != store.VisitWaiting || v.StartedAt == 0 || v.FinishedAt != 0 {
 			t.Fatalf("fixture: want a started, unfinished %s gate, got %+v", node, v)
 		}
+		s = metricRestart(t, s)
+		h = s.Handler()
+		s.app.Engine.Tick(ctx) // Recover the same waiting visit without replaying its start.
 		assertProgress(float64(i+1), float64(i))
 		metricOK(t, s.app.Engine.Decide(ctx, r.ID, v.Seq, "ok", "tester", ""))
 		v, err = s.app.Store.GetVisit(ctx, r.ID, v.Seq)
@@ -79,4 +83,53 @@ func TestSelfSoakVisitProgress(t *testing.T) {
 	assertProgress(2, 2)
 	s.app.Engine.Tick(ctx)
 	assertProgress(2, 2) // Polling terminal work does not count again.
+	_, err := s.app.DeleteFlow(ctx, r.FlowName)
+	metricOK(t, err)
+	assertProgress(2, 2) // Removing visit history does not reset counters.
+}
+
+func TestSelfSoakRunnableQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := metricRestart(t, testServer(t, ""))
+		cfg := s.app.Cfg.Current()
+		cfg.Env.Runs.MaxConcurrent = 1
+		s.app.Quota = quota.New(cfg, s.app.Store)
+		s.app.Engine.SetUpstreamUnavailable(s.app.Quota.Unavailable)
+		ctx := t.Context()
+		assertRunnable := func(n float64) {
+			t.Helper()
+			getScrape(t, s.Handler()).want(t, "ai_flow_runnable_queued_runs", "gauge", projectSample(n))
+		}
+		gate := metricRun(t, s, metricFlow(t, s, "soak-gate", `  start: decide
+  nodes:
+    decide: {type: gate, outcomes: [ok], next: {ok: $success}}
+`), "")
+		assertRunnable(1)
+		s.app.Engine.Tick(ctx)
+		// The human wait occupies the only run slot.
+		v, err := s.app.Store.LastVisit(ctx, gate.ID)
+		metricOK(t, err)
+		if v.Status != store.VisitWaiting {
+			t.Fatalf("expected a waiting gate, got %s", v.Status)
+		}
+		assertRunnable(0)
+		queued := metricRun(t, s, metricFlow(t, s, "soak-model", `  start: work
+  nodes:
+    work: {type: agent, model: TEST_MODEL, prompt: Work, outcomes: [done], next: {done: $success}}
+`), "")
+		assertRunnable(0)
+		metricOK(t, s.app.Engine.Decide(ctx, gate.ID, v.Seq, "ok", "tester", ""))
+		assertRunnable(1)
+		upstream := cfg.Catalog.Models[cfg.Catalog.Planner.Model].Upstream
+		s.app.Quota.RecordQuotaExhausted(upstream, time.Minute)
+		assertRunnable(0) // Held even before the engine records the hold.
+		s.app.Engine.Tick(ctx)
+		r, err := s.app.Store.GetRun(ctx, queued.ID)
+		metricOK(t, err)
+		if r.Status != store.RunQueued || r.Error == "" {
+			t.Fatalf("expected a queued quota hold, got %s: %q", r.Status, r.Error)
+		}
+		time.Sleep(time.Minute)
+		assertRunnable(1) // Current quota wins over the last observed hold message.
+	})
 }

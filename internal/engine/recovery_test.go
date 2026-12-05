@@ -109,6 +109,17 @@ func TestRestartPendingAndRunningNonPodVisits(t *testing.T) {
 				if typ == "action" && !strings.Contains(string(visits[0].Outputs), `"number":42`) {
 					t.Fatalf("lost PR outputs: %s", visits[0].Outputs)
 				}
+				wantProgress := [2]int64{1, 1}
+				if typ == "gate" {
+					wantProgress[1] = 0
+				}
+				h.restart()
+				h.e.Tick(h.ctx)
+				m, err := h.st.RunMetrics(h.ctx)
+				must(t, err)
+				if progress := m.VisitProgress[r.Project]; progress != wantProgress {
+					t.Fatalf("recovered visit progress = %v, want %v", progress, wantProgress)
+				}
 			})
 		}
 	}
