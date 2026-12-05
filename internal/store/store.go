@@ -904,6 +904,13 @@ func (s *Store) WriteKV(ctx context.Context, set map[string]string, del []string
 		return err
 	}
 	defer tx.Rollback()
+	if err := writeKV(ctx, tx, set, del); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func writeKV(ctx context.Context, tx *sql.Tx, set map[string]string, del []string) error {
 	for k, v := range set {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, k, v); err != nil {
 			return err
@@ -914,7 +921,7 @@ func (s *Store) WriteKV(ctx context.Context, set map[string]string, del []string
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 // ---- helpers ----

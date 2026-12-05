@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -208,6 +209,73 @@ func TestAutoApplyCountsRecentDecisionOnOldProposal(t *testing.T) {
 	}
 }
 
+func TestAutoApplyCompetesForLastSlot(t *testing.T) {
+	a := setupImprovementApp(t, func(string) string { return "" })
+	setAutoApply(t, a, "auto_apply: true\nauto_apply_max_per_day: 1\n")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	preset := seedAutoApplyCandidate(t, a, "preset-candidate")
+	// Use different targets so a hash conflict cannot hide a cap race.
+	before := a.Cfg.Current().Catalog.Planner.Guidance
+	planner := &store.ImprovementProposal{
+		ID: "planner-candidate", TargetKind: TargetPlanner, Target: "guidance",
+		BeforeText: before, BeforeHash: promptHash(before),
+		AfterText: before + "\nStay within the token budget.",
+	}
+	planner.AfterHash = promptHash(planner.AfterText)
+	if err := a.Store.CreateProposal(ctx, planner); err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{}, 2)
+	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	a.beforeApplyConfigLock = func() {
+		entered <- struct{}{}
+		<-resume
+	}
+	var wg sync.WaitGroup
+	defer func() { release(); wg.Wait() }()
+	results := make(chan bool, 2)
+	for _, p := range []*store.ImprovementProposal{preset, planner} {
+		wg.Go(func() { results <- a.autoApplyProposal(ctx, p) })
+	}
+	for range 2 {
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			t.Fatal("both proposals must reach the apply boundary")
+		}
+	}
+	release()
+	wg.Wait()
+	if first, second := <-results, <-results; first == second {
+		t.Errorf("want exactly one successful apply; got %t and %t", first, second)
+	}
+
+	applied := 0
+	cfg := a.Cfg.Current()
+	for _, p := range []*store.ImprovementProposal{preset, planner} {
+		row := mustGetAutoApplyProposal(t, a, p.ID)
+		wantHash := p.BeforeHash
+		switch row.Status {
+		case store.ProposalApplied:
+			applied++
+			wantHash = p.AfterHash
+		case store.ProposalPending:
+		default:
+			t.Errorf("proposal %s has unexpected status %s", p.ID, row.Status)
+		}
+		if text, ok := currentTargetText(cfg, p.TargetKind, p.Target); !ok || promptHash(text) != wantHash {
+			t.Errorf("live config does not match %s decision", p.ID)
+		}
+	}
+	if applied != 1 {
+		t.Errorf("applied decisions = %d, want 1", applied)
+	}
+}
+
 func TestAutoApplyDecisionWriteFailureDoesNotChangeConfig(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "test.db")
@@ -252,5 +320,17 @@ func TestAutoApplyDecisionWriteFailureDoesNotChangeConfig(t *testing.T) {
 	}
 	if before != after {
 		t.Error("failed decision write changed the persisted catalog")
+	}
+	if _, err := a.Store.GetKV(ctx, kvImpApplied+"presets/code-review"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("expected no protection marker after rollback, got %v", err)
+	}
+	revisions, err := a.Store.ListPromptRevisions(ctx, p.TargetKind, p.Target, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rev := range revisions {
+		if rev.ProposalID == p.ID {
+			t.Error("failed decision write left a prompt revision")
+		}
 	}
 }
