@@ -1,17 +1,25 @@
-# Test-only deploy.health fragment for the self-deploying project.
-# job="self" is a synthetic scrape label, not an installation default.
+# Merge these entries into the self-deploying project's spec.deploy.health.
+# Replace the synthetic job, instance and project labels for your installation.
 spec:
   deploy:
     health:
       - name: scheduler heartbeat
         max: 0
+        require_sample: true
         query: >-
-          1 - ((max(last_over_time(ai_flow_scheduler_heartbeat_timestamp_seconds{job="self"}[5m]))
+          1 - ((max(last_over_time(ai_flow_scheduler_heartbeat_timestamp_seconds{job="self",instance="target"}[5m]))
           > bool (time() - 300)) or vector(0))
-      - name: queued runs without visit progress
+      - name: dispatchable work without visit progress
         max: 0
+        require_sample: true
         query: >-
-          (min_over_time((sum(ai_flow_runs{job="self",project="ai-flow",outcome="queued"})
-          or vector(0))[5m:30s]) > bool 0)
-          * (((sum(increase(ai_flow_visits_started_total{job="self",project="ai-flow"}[5m])) or vector(0))
-          + (sum(increase(ai_flow_visits_finished_total{job="self",project="ai-flow"}[5m])) or vector(0))) == bool 0)
+          (0 * (
+            (max(min_over_time(ai_flow_dispatchable_work{job="self",instance="target",project="ai-flow"}[5m1ms])) == 0)
+            or max((changes(ai_flow_visits_started_total{job="self",instance="target",project="ai-flow"}[5m])
+              > resets(ai_flow_visits_started_total{job="self",instance="target",project="ai-flow"}[5m]))
+              and (timestamp(ai_flow_visits_started_total{job="self",instance="target",project="ai-flow"}) > (time() - 60)))
+            or max((changes(ai_flow_visits_finished_total{job="self",instance="target",project="ai-flow"}[5m])
+              > resets(ai_flow_visits_finished_total{job="self",instance="target",project="ai-flow"}[5m]))
+              and (timestamp(ai_flow_visits_finished_total{job="self",instance="target",project="ai-flow"}) > (time() - 60)))
+          ) and (max(timestamp(ai_flow_dispatchable_work{job="self",instance="target",project="ai-flow"})) > (time() - 60)))
+          or vector(1)

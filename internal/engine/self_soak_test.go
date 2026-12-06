@@ -31,8 +31,8 @@ func selfSoakHealth(t *testing.T) []config.HealthQuery {
 		t.Fatal("operator example must define both self-soak checks")
 	}
 	for _, check := range p.Spec.Deploy.Health {
-		if check.Max != 0 || check.Query == "" {
-			t.Fatalf("want a query and max 0: %+v", check)
+		if check.Max != 0 || check.Query == "" || !check.RequireSample {
+			t.Fatalf("want a query, max 0, and require_sample: true: %+v", check)
 		}
 	}
 	return p.Spec.Deploy.Health
@@ -141,11 +141,13 @@ func TestSelfSoakPromQL(t *testing.T) {
 		want    [2]float64
 	}{
 		{name: "idle", samples: soakSamples{freshTicks, idleWork, flatCounter, flatCounter}},
-		{name: "just shy of five minutes", samples: soakSamples{heartbeat: "60+0x16"}, at: 5*time.Minute + 59*time.Second},
-		{name: "exactly five minutes", samples: soakSamples{heartbeat: "60+0x16"}, want: [2]float64{1, 0}},
-		{name: "brief scrape gap", samples: soakSamples{heartbeat: "0 30 60 90 stale"}},
-		{name: "expired scrape", samples: soakSamples{heartbeat: "0 30 60 stale"}, want: [2]float64{1, 0}},
-		{name: "both selectors missing", want: [2]float64{1, 0}},
+		{name: "just shy of five minutes", samples: soakSamples{"60+0x16", idleWork, "", ""}, at: 5*time.Minute + 59*time.Second},
+		{name: "exactly five minutes", samples: soakSamples{"60+0x16", idleWork, "", ""}, want: [2]float64{1, 0}},
+		{name: "brief scrape gap", samples: soakSamples{"0 30 60 90 stale", idleWork, "", ""}},
+		{name: "expired scrape", samples: soakSamples{"0 30 60 stale", idleWork, "", ""}, want: [2]float64{1, 0}},
+		{name: "both selectors missing", want: [2]float64{1, 1}},
+		{name: "missing backlog even with progress", samples: soakSamples{freshTicks, "", movingCounter, movingCounter}, want: [2]float64{0, 1}},
+		{name: "expired idle sample cannot certify", samples: soakSamples{freshTicks, "0+0x10", flatCounter, flatCounter}, want: [2]float64{0, 1}},
 		{name: "queued but not dispatchable", samples: soakSamples{freshTicks, idleWork, flatCounter, flatCounter},
 			extra: `ai_flow_runs{job="self",instance="target",project="ai-flow",outcome="queued"} ` + heldWork},
 		{name: "backlog younger than window", samples: soakSamples{freshTicks, "0 0 0 1+0x13", flatCounter, flatCounter}},
@@ -153,12 +155,13 @@ func TestSelfSoakPromQL(t *testing.T) {
 		{name: "sustained backlog", samples: soakSamples{freshTicks, heldWork, flatCounter, flatCounter}, want: [2]float64{0, 1}},
 		{name: "starts advance", samples: soakSamples{freshTicks, heldWork, movingCounter, flatCounter}},
 		{name: "finishes advance", samples: soakSamples{freshTicks, heldWork, flatCounter, movingCounter}},
+		{name: "expired progress cannot hide a stall", samples: soakSamples{freshTicks, heldWork, "9+1x10", "9+1x10"}, want: [2]float64{0, 1}},
 		{name: "reset alone is not progress", samples: soakSamples{freshTicks, heldWork, "9 9 9 9 0+0x12", "9 9 9 9 0+0x12"}, want: [2]float64{0, 1}},
 		{name: "progress after reset", samples: soakSamples{freshTicks, heldWork, "9 9 9 9 0+1x12", flatCounter}},
 		{name: "both counters missing", samples: soakSamples{freshTicks, heldWork, "", ""}, want: [2]float64{0, 1}},
 		{name: "start missing and finish flat", samples: soakSamples{freshTicks, heldWork, "", flatCounter}, want: [2]float64{0, 1}},
 		{name: "finish missing but starts advance", samples: soakSamples{freshTicks, heldWork, movingCounter, ""}},
-		{name: "heartbeat cannot borrow another target's tick", extra: `ai_flow_scheduler_heartbeat_timestamp_seconds{job="self",instance="other"} ` + freshTicks + "\n" +
+		{name: "heartbeat cannot borrow another target's tick", samples: soakSamples{backlog: idleWork}, extra: `ai_flow_scheduler_heartbeat_timestamp_seconds{job="self",instance="other"} ` + freshTicks + "\n" +
 			`ai_flow_scheduler_heartbeat_timestamp_seconds{job="other",instance="target"} ` + freshTicks, want: [2]float64{1, 0}},
 		{name: "unrelated backlog cannot implicate idle target", samples: soakSamples{freshTicks, idleWork, flatCounter, flatCounter}, extra: `ai_flow_dispatchable_work{job="self",instance="other",project="ai-flow"} ` + heldWork + "\n" +
 			`ai_flow_dispatchable_work{job="self",instance="target",project="other"} ` + heldWork + "\n" +
@@ -207,13 +210,19 @@ func TestSelfSoakReleaseRouting(t *testing.T) {
 		name              string
 		samples           soakSamples
 		response, outcome string
+		inconclusive      string
 		violated          int
+		legacy            bool
 	}{
 		{name: "zero is healthy", samples: soakSamples{freshTicks, idleWork, flatCounter, flatCounter}, outcome: "healthy"},
 		{name: "stale heartbeat dispatches rollback", samples: soakSamples{"60+0x16", idleWork, flatCounter, flatCounter}, outcome: "degraded"},
 		{name: "dispatchable stall dispatches rollback", samples: soakSamples{freshTicks, heldWork, flatCounter, flatCounter}, outcome: "degraded", violated: 1},
-		{name: "empty vector preserves legacy healthy behavior", response: "empty", outcome: "healthy"},
-		{name: "backend error is inconclusive", response: "error", outcome: "timeout"},
+		{name: "missing backlog dispatches rollback", samples: soakSamples{heartbeat: freshTicks}, outcome: "degraded", violated: 1},
+		{name: "empty vector preserves legacy healthy behavior", response: "empty", outcome: "healthy", legacy: true},
+		{name: "empty vector is inconclusive when required", samples: soakSamples{backlog: idleWork}, response: "empty", outcome: "timeout", inconclusive: "no usable sample"},
+		{name: "nonfinite sample is inconclusive", response: "nan", outcome: "timeout", inconclusive: "no usable sample"},
+		{name: "backend error is inconclusive", response: "error", outcome: "timeout", inconclusive: "backend unavailable"},
+		{name: "error between violations breaks the streak", response: "interrupted", samples: soakSamples{"60+0x16", idleWork, flatCounter, flatCounter}, outcome: "degraded"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			eval := selfSoakEvaluator(t, tc.samples.load())
@@ -229,12 +238,16 @@ func TestSelfSoakReleaseRouting(t *testing.T) {
 				}
 				calls[q]++
 				v := promql.Vector{}
-				if tc.response == "error" {
+				if tc.response == "nan" {
+					fmt.Fprint(rw, `{"status":"success","data":{"resultType":"vector","result":[{"value":[360,"NaN"]}]}}`)
+					return
+				}
+				if tc.response == "error" || (tc.response == "interrupted" && calls[q] == 2) {
 					rw.WriteHeader(http.StatusServiceUnavailable)
 					fmt.Fprint(rw, `{"status":"error","error":"backend unavailable"}`)
 					return
 				}
-				if tc.response != "empty" {
+				if tc.response != "empty" || (!tc.legacy && q == health[1].Query) {
 					var err error
 					v, err = eval(r.Context(), q, 6*time.Minute+time.Duration(calls[q]-1)*30*time.Second)
 					if err != nil {
@@ -246,9 +259,17 @@ func TestSelfSoakReleaseRouting(t *testing.T) {
 				json.NewEncoder(rw).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": v}})
 			}
 			h, id := releaseFlow(t, w, func(d *config.Deploy) {
-				d.Health = health
+				d.Health = slices.Clone(health)
+				if tc.legacy {
+					for i := range d.Health {
+						d.Health[i].RequireSample = false
+					}
+				}
 				d.Rollback = &config.RollbackSpec{Workflow: "rollback.yml"}
 			}, selfSoakReleaseNodes)
+			// Simulate config reversal after admission. This run must still
+			// evaluate both exact queries with its original sample policy.
+			h.cfg.Projects["sandbox"].Spec.Deploy.Health = nil
 
 			for i := 0; i < 5; i++ {
 				h.e.Tick(h.ctx)
@@ -267,10 +288,21 @@ func TestSelfSoakReleaseRouting(t *testing.T) {
 			})
 			time.Sleep(100 * time.Millisecond)
 			h.e.Tick(h.ctx)
+			if tc.response == "interrupted" {
+				if v := h.current(id); v.Node != "soak" || v.Status != store.VisitRunning || !strings.Contains(v.Progress, "backend unavailable") {
+					t.Fatalf("backend error must break the violation streak: %+v", v)
+				}
+				h.e.Tick(h.ctx)
+				if v := h.current(id); v.Node != "soak" || v.Status != store.VisitRunning {
+					t.Fatalf("first violation after the error must not degrade: %+v", v)
+				}
+				time.Sleep(100 * time.Millisecond)
+				h.e.Tick(h.ctx)
+			}
 			if tc.outcome == "timeout" {
 				v = h.current(id)
-				if v.Node != "soak" || v.Status != store.VisitRunning || !strings.Contains(v.Progress, "inconclusive "+health[0].Name+": backend unavailable") {
-					t.Fatalf("backend error must keep soaking after the nominal duration: %+v", v)
+				if v.Node != "soak" || v.Status != store.VisitRunning || !strings.Contains(v.Progress, "inconclusive "+health[0].Name+": "+tc.inconclusive) {
+					t.Fatalf("inconclusive result must keep soaking after the nominal duration: %+v", v)
 				}
 				must(t, h.st.UpdateVisit(h.ctx, id, v.Seq, map[string]any{"deadline": store.Now() - 1}))
 				h.e.Tick(h.ctx)
