@@ -366,6 +366,56 @@ func TestEmbeddedCatalogOwnershipMetadataRead(t *testing.T) {
 	}
 }
 
+func TestEmbeddedCatalogAdoptsUnchangedLegacyFiles(t *testing.T) {
+	st := catalogStore(t, filepath.Join(t.TempDir(), "catalog.db"))
+	env := catalogEnvironment(t)
+	deployment := catalogInput(t, "legacy-files", releaseCatalog("v1"))
+	legacy, err := config.Load(env, deployment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, report, err := LoadStoredConfig(t.Context(), st, legacy); err != nil || report == nil || !report.Seeded {
+		t.Fatalf("seed legacy database: report=%+v err=%v", report, err)
+	}
+	if _, err := st.GetKV(t.Context(), kvEmbeddedCatalog); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("want no release baseline in legacy database, got %v", err)
+	}
+	fileBaseline := catalogKV(t, st, kvFilesCatalog)
+
+	// The adopting release shares one preset with the old files but has a
+	// different model. Only the matching preset can be recognized as a copy.
+	v2Doc := strings.Replace(releaseCatalog("v2"), "  shipped: {prompt: prompt-v2}",
+		"  shipped: {prompt: prompt-v1}\n  added: {prompt: added-v2}", 1)
+	v3Doc := strings.Replace(releaseCatalog("v3"), "  shipped: {prompt: prompt-v3}",
+		"  shipped: {prompt: prompt-v3}\n  added: {prompt: added-v3}", 1)
+	for _, step := range []struct{ name, doc, shipped, added string }{
+		{"adopt", v2Doc, "prompt-v1", "added-v2"},
+		{"upgrade", v3Doc, "prompt-v3", "added-v3"},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			release := catalogInput(t, "release", step.doc)
+			live := startReleaseCatalog(t, st, release, env, deployment)
+			for source, cat := range map[string]config.Catalog{"live": live.Catalog, "stored": persistedCatalog(t, st, kvCatalog)} {
+				if got := presetPrompt(cat, "shipped"); got != step.shipped {
+					t.Errorf("%s: recognized copy = %q, want %q", source, got, step.shipped)
+				}
+				if got := presetPrompt(cat, "added"); got != step.added {
+					t.Errorf("%s: release-only preset = %q, want %q", source, got, step.added)
+				}
+				if got := catalogModel(cat); got != "model-v1" {
+					t.Errorf("%s: unidentifiable legacy override = %q, want model-v1", source, got)
+				}
+			}
+			if got := catalogKV(t, st, kvFilesCatalog); got != fileBaseline {
+				t.Error("unchanged deployment file baseline was modified")
+			}
+			if got := catalogKV(t, st, kvEmbeddedCatalog); got != step.doc {
+				t.Error("release baseline did not advance")
+			}
+		})
+	}
+}
+
 func TestEmbeddedCatalogKeepsSettingsEdits(t *testing.T) {
 	st := catalogStore(t, filepath.Join(t.TempDir(), "catalog.db"))
 	env := catalogEnvironment(t)
