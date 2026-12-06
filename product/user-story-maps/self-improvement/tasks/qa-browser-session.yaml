@@ -4,7 +4,7 @@ release: r1-measure-and-stop-waste
 order: 6
 persona: ai-flow
 story: As ai-flow I want the browser QA harness to type, tap and keep one session across tool calls so that phone QA tests the app instead of blocking on the harness.
-description: Earlier web-games runs reported phone QA blocked because the browser tool could not send keyboard input after the first action or keep a session between calls. The latest implementation attempt was terminated after 22m47s with DeadlineExceeded and OOMKilled, so it did not verify or complete the task; later failures also cited an unavailable Antigravity model, and recent model preflight work may address that separate blocker.
+description: "Earlier web-games runs reported phone QA blocked because the browser tool could not send keyboard input after the first action or keep a session between calls. The latest attempts still did not verify the task: one investigation timed out after 35 model calls, and an implementation run was terminated after 22m47s with DeadlineExceeded and OOMKilled. Other attempts failed on an unavailable Antigravity model, a separate issue addressed by recent model preflight work."
 acceptance:
   - The agent-web runtime's browser tool keeps one page per step across calls and supports tap, type and key presses at phone viewport with touch enabled.
   - A runtime self-test drives a fixture page through type, tap and reload, and runs in CI with resource use bounded enough to complete within the configured job deadline.

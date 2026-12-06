@@ -1,0 +1,21 @@
+title: Enforce bounded model work for implementation and verification steps
+activity: ship-not-park
+release: r1-measure-and-stop-waste
+order: 17
+persona: ai-flow
+story: As a product owner I want focused implementation and verification steps to stop at explicit work budgets so that avoidable model-call and token overruns do not consume the budget for shippable work.
+description: Recent grades found excessive token use across several focused changes, including more than 13 million tokens for an improvement evaluation and 5.8 million tokens for a self-soak task. A separate browser-QA investigation exceeded its timeout after 35 calls. The ledger already records a shipped improvement for bounding investigation scope; this card addresses enforceable per-step work limits rather than repeating investigation guidance.
+acceptance:
+  - Agent-step configuration supports an explicit bounded model-call or token budget, and execution stops with a distinct budget-exhausted result when that limit is reached.
+  - Existing saved flows without the new option retain their current behavior; configured limits are validated and propagated to the runner.
+  - Regression tests cover stopping at the limit, reporting the result, and preserving normal completion below the limit.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: Enforced per-step work limits will cap avoidable spend on focused tasks while making incomplete work explicit rather than letting it time out or exhaust the run budget.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: Recent run grades document repeated excessive model usage, but no per-step enforcement change or measured reduction is verified yet.

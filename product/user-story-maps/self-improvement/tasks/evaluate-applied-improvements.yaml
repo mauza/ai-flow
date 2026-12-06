@@ -8,10 +8,11 @@ description: Improvement proposals change planner guidance and presets; there is
 acceptance:
   - After an improvement is applied, the next N graded runs of the affected target are compared with the N before (success rate, the failure cause it targeted, tokens); a worse result reverts the edit and records why in the ledger and changelog.
   - Applied, kept and reverted improvements appear in the project changelog.
-depends_on:
-  - run-outcome-metrics
 metrics:
   - self-r2-done
-status: todo
+status: done
+depends_on:
+  - run-outcome-metrics
 value: high
 confidence: medium
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/85
