@@ -213,6 +213,10 @@ func (e *Engine) loadSnapshot(ctx context.Context, r *store.Run) (*executionSnap
 			e.event(ctx, r, "", "snapshot_adopted", "Legacy run execution settings pinned from current configuration")
 		}
 	}
+	return decodeSnapshot(data)
+}
+
+func decodeSnapshot(data []byte) (*executionSnapshot, error) {
 	var snap executionSnapshot
 	if err := json.Unmarshal(data, &snap); err != nil {
 		return nil, rejectf("execution snapshot: %v", err)

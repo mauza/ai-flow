@@ -5,6 +5,28 @@ import (
 	"testing/synctest"
 )
 
+func TestVisitMetricsSurviveFlowDeletion(t *testing.T) {
+	s := testStore(t)
+	ctx := t.Context()
+	run := &Run{ID: "run", Project: "project", FlowName: "flow", FlowVersion: 1, Status: RunRunning}
+	_, err := s.SaveFlow(ctx, &FlowVersion{Name: run.FlowName})
+	check(t, err)
+	check(t, s.CreateRun(ctx, run))
+	v, err := s.AddVisit(ctx, run.ID, "step", "check")
+	check(t, err)
+	for _, stamp := range []int64{1, 2} {
+		check(t, s.UpdateVisit(ctx, run.ID, v.Seq, map[string]any{"status": VisitRunning, "started_at": stamp}))
+	}
+	check(t, s.SetRunState(ctx, run, RunCanceled, "canceled", 3))
+	_, err = s.DeleteFlow(ctx, run.FlowName)
+	check(t, err)
+	m, err := s.RunMetrics(ctx)
+	check(t, err)
+	if got := m.Visits[run.Project]; got != [2]int64{1, 1} {
+		t.Fatalf("visit counts after replay and deletion = %v, want [1 1]", got)
+	}
+}
+
 func TestMetricsSnapshotDuringWrite(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := testStore(t)

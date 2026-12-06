@@ -70,8 +70,13 @@ work → (unit tests ‖ lint ‖ local-stack-test ‖ qa-test) → open-pull-re
   resolves conflicts keeping both sides, and goes back through `ci-checks`.
 - `wait-for-deploy` polls `deploy.versions` until every endpoint reports the merged
   commit; `monitor-deploy` (`check_health`) then soaks: a check failing on two
-  consecutive polls is degraded; query errors are inconclusive (a metrics outage
-  ends in `timeout`, not a rollback). Write queries where no data means healthy.
+  consecutive polls spanning at least 90s by default (`with.sustain`) is degraded.
+  Query errors are inconclusive and break that check's streak; a metrics outage
+  alone cannot trigger rollback. By default an empty result counts as zero. Set
+  `require_sample: true` on a `deploy.health` entry to treat no usable sample as
+  inconclusive instead. Route an unconfirmed soak's `timeout` to a report, not
+  rollback. See the [self-soak example](../examples/self-soak/) for checks that
+  require telemetry.
 - `wait-for-deploy` and `wait-for-rollback` also have an optional `unreachable`
   outcome (route it to use it; unrouted, the node has only `deployed` and `timeout`
   as before): no version endpoint gave any HTTP answer for the whole wait. The

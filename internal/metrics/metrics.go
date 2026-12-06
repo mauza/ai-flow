@@ -53,6 +53,9 @@ func get(ctx context.Context, c *http.Client, base, path string, q url.Values) (
 	if out.Status != "success" {
 		return nil, errors.New(out.Error) // the backend's own message
 	}
+	if resp.StatusCode/100 != 2 {
+		return nil, fmt.Errorf("metrics: HTTP %d", resp.StatusCode)
+	}
 	return &out, nil
 }
 

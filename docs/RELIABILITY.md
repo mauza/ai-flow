@@ -129,6 +129,10 @@ branch names, SHAs and URLs are not labels.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
+| `ai_flow_scheduler_heartbeat_timestamp_seconds` | Gauge | none | Unix timestamp of the last completed periodic schedule pass, including idle passes. Zero until the first pass in this process. |
+| `ai_flow_visits_started_total` | Counter | `project` | Visits that first recorded a start. A pending visit is not started until it enters execution or waiting. |
+| `ai_flow_visits_finished_total` | Counter | `project` | Visits that first recorded completion, error or cancellation, including canceled visits that never started. |
+| `ai_flow_dispatchable_work` | Gauge | `project` | Queued runs eligible for currently free engine slots, oldest eligible first. Running and waiting runs occupy slots; live quota holds exclude queued work with no admissible fallback. This is not the total queue depth. |
 | `ai_flow_finished_runs_total` | Counter | `project`, `outcome`, `cause` | Terminal attempts (`outcome`: `succeeded`, `failed`, `canceled`). A finish commits with the lifecycle update, once per run and resume generation. Restart/replay is not a new attempt; explicit resume is. This is not a delivery verdict. |
 | `ai_flow_runs` | Gauge | `project`, `outcome` | Distinct persisted runs by current status (the terminal statuses above plus `queued`, `running`, `waiting`). A resume moves a run out of the terminal bucket without undoing a previous finish. |
 | `ai_flow_merged_releases_total` | Counter | `project` | Confirmed PR merges, including revert PRs and non-deploy merges, deduplicated by project, canonical repository and PR number. Merge SHA and GitHub merge time link release evidence; legacy records without merge time use the earliest recorded completion time. |
@@ -139,6 +143,10 @@ branch names, SHAs and URLs are not labels.
 | `ai_flow_shipped_changes_7d` | Gauge | `project` | Distinct verified merges in the trailing seven days, with no recorded source revert, whose artifact is live and healthy or is a recorded first-parent ancestor of the live, healthy artifact on the same configured project, repository and deploy branch. The window uses merge time, not health confirmation or run completion. |
 | `ai_flow_run_tokens_total`, `ai_flow_run_uncached_tokens_total` | Counter (each) | `project` | Gross recorded run input plus output, and input less cached input (floored at zero) plus output, respectively. Both include failed work and increment per recorded usage update, not per finish or resume. Planner and other non-run traffic is excluded. |
 | `ai_flow_schedule_limit_skip_seconds` | Gauge | `project`, `schedule` | Age in seconds of the oldest active observed limit hold. Trigger and queued-start holds are tracked separately; the gauge takes the maximum age, not their sum. Zero if no active hold is recorded, including for paused or disabled schedules. |
+
+Visit counters begin at instrumentation, not from a historical backfill. They
+commit with the lifecycle timestamps, survive restarts and flow deletion, and
+are not incremented by replay. The new exports need no configuration changes.
 
 Failed attempt causes are `limit` (budget or explicit model limit), `harness`
 (known runner/harness failure), `validation` (failed check), `ci` (failed or

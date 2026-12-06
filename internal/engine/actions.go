@@ -821,8 +821,9 @@ func (e *Engine) checkHealth(ctx context.Context, r *store.Run, res *resolve.Res
 		}
 	}
 	for _, h := range d.Health {
-		val, err := e.promQuery(ctx, h.Query)
+		val, err := e.promQuery(ctx, h.Query, h.RequireSample)
 		if err != nil {
+			streak[h.Name] = 0 // an inconclusive poll breaks the violation streak
 			unknown = append(unknown, fmt.Sprintf("%s: %v", h.Name, err))
 			continue
 		}
@@ -899,11 +900,17 @@ func (e *Engine) deployOf(r *store.Run, res *resolve.Resolved) (*config.Deploy, 
 }
 
 // promQuery runs a PromQL instant query and returns the highest value across
-// its series (0 for an empty result).
-func (e *Engine) promQuery(ctx context.Context, q string) (float64, error) {
+// its series (0 for an empty result unless a sample is required).
+func (e *Engine) promQuery(ctx context.Context, q string, requireSample bool) (float64, error) {
 	values, err := metrics.Instant(ctx, e.HTTP, e.cfg.Current().Env.Metrics.URL, q)
-	if err != nil || len(values) == 0 {
+	if err != nil {
 		return 0, err
+	}
+	if len(values) == 0 {
+		if requireSample {
+			return 0, fmt.Errorf("no usable sample")
+		}
+		return 0, nil
 	}
 	return slices.Max(values), nil
 }
@@ -1192,7 +1199,7 @@ func (e *Engine) queryMetrics(ctx context.Context, r *store.Run, res *resolve.Re
 	var lines, alerts, errs []string
 	okCount := 0
 	for _, q := range queries {
-		val, err := e.promQuery(ctx, q.Query)
+		val, err := e.promQuery(ctx, q.Query, false)
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", q.Name, err))
 			continue

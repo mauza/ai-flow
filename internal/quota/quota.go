@@ -272,6 +272,26 @@ func (t *Tracker) Unavailable(upstream string) (time.Time, bool) {
 	return until, until.After(t.now())
 }
 
+// UnavailableSnapshot captures local holds for a caller that cannot take the
+// tracker lock, such as a scrape holding a store read transaction. Quota writers
+// can hold that lock while persisting holds.
+func (t *Tracker) UnavailableSnapshot() func(string) (time.Time, bool) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	now := t.now()
+	holds := make(map[string]time.Time, len(t.exhausted)+len(t.pending))
+	for upstream := range t.exhausted {
+		holds[upstream] = t.holdUntil(upstream)
+	}
+	for upstream := range t.pending {
+		holds[upstream] = t.holdUntil(upstream)
+	}
+	return func(upstream string) (time.Time, bool) {
+		until := holds[upstream]
+		return until, until.After(now)
+	}
+}
+
 // Run polls upstream quota endpoints periodically and prunes old usage rows.
 func (t *Tracker) Run(ctx context.Context) {
 	t.Refresh(ctx)

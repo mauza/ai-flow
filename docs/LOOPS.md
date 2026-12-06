@@ -414,7 +414,9 @@ the deployment follows the newest timestamp tag (for example Argo CD Image Updat
 the newest-build strategy), and `rollback.yml` (variables `HARBOR_API` and
 `HARBOR_PROJECT`) untags a bad release so the deployment falls back. Runtime images that
 end in `${AI_FLOW_IMAGE_TAG}` move with the control plane; catalog changes still reach the
-deployment through its config files.
+deployment through its config files. For scheduler and visit-progress checks,
+see the [self-soak example](../examples/self-soak/) for the tested queries and
+how to bootstrap, activate, verify, and reverse them.
 
 What to expect:
 

@@ -8,6 +8,17 @@ import (
 	"github.com/mauza/ai-flow/internal/metrics"
 )
 
+func TestInstantRejectsHTTPFailureWithSuccessBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"value":[1,"0"]}]}}`))
+	}))
+	defer srv.Close()
+	if values, err := metrics.Instant(t.Context(), nil, srv.URL, "q"); err == nil {
+		t.Fatalf("HTTP failure returned values %v", values)
+	}
+}
+
 func TestInstantAndRange(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

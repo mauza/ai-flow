@@ -858,12 +858,13 @@ type PageProbe struct {
 }
 
 // HealthQuery is a PromQL instant query; the highest series value must stay at
-// or below Max. An empty result counts as 0, so write queries where no data is
-// healthy (e.g. a 5xx rate).
+// or below Max. check_health treats an empty result as 0 unless RequireSample
+// is set, in which case no usable sample is inconclusive.
 type HealthQuery struct {
-	Name  string  `json:"name"`
-	Query string  `json:"query"`
-	Max   float64 `json:"max"`
+	Name          string  `json:"name"`
+	Query         string  `json:"query"`
+	Max           float64 `json:"max"`
+	RequireSample bool    `json:"require_sample,omitempty"` // deploy.health only
 }
 
 // ParseHealthQueries reads query_metrics' with.queries: a JSON list whose items

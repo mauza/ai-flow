@@ -36,7 +36,8 @@ type fakeWorld struct {
 	checksError   int
 	secondVersion string
 	version       string
-	metric        string // value returned by every PromQL query; "" = query error
+	metric        string           // value returned by every PromQL query; "" = query error
+	metrics       http.HandlerFunc // optional query-aware metrics backend
 	appStatus     int
 	down          bool             // every GitHub/metrics/app request fails with 502
 	noVersion     bool             // the version endpoint drops the connection (no HTTP answer)
@@ -139,6 +140,10 @@ func (w *fakeWorld) handler(t *testing.T) http.Handler {
 		case p == "/page":
 			io.WriteString(rw, w.page)
 		case p == "/api/v1/query":
+			if w.metrics != nil {
+				w.metrics(rw, r)
+				return
+			}
 			if w.metric == "" {
 				reply(map[string]any{"status": "error", "error": "vmsingle unavailable"})
 				return
@@ -180,6 +185,18 @@ func releaseHarness(t *testing.T, w *fakeWorld, soak string) (*harness, string) 
 // continues with the given nodes, against the fake world.
 func releaseFlow(t *testing.T, w *fakeWorld, deploy func(*config.Deploy), nodes string) (*harness, string) {
 	t.Helper()
+	return releaseFlowYAML(t, w, deploy, header+`  start: ci
+  nodes:
+    ci:
+      type: action
+      action: wait_for_checks
+      with: { settle: 1h }
+      next: { passed: ship, failed: $fail, none: $fail, timeout: $fail }
+`+nodes)
+}
+
+func releaseFlowYAML(t *testing.T, w *fakeWorld, deploy func(*config.Deploy), source string) (*harness, string) {
+	t.Helper()
 	srv := httptest.NewServer(w.handler(t))
 	t.Cleanup(srv.Close)
 	h := newHarness(t)
@@ -194,14 +211,7 @@ func releaseFlow(t *testing.T, w *fakeWorld, deploy func(*config.Deploy), nodes 
 	if deploy != nil {
 		deploy(h.cfg.Projects["sandbox"].Spec.Deploy)
 	}
-	if _, err := h.st.SaveFlow(h.ctx, &store.FlowVersion{Name: "f", Project: "sandbox", YAML: header + `  start: ci
-  nodes:
-    ci:
-      type: action
-      action: wait_for_checks
-      with: { settle: 1h }
-      next: { passed: ship, failed: $fail, none: $fail, timeout: $fail }
-` + nodes}); err != nil {
+	if _, err := h.st.SaveFlow(h.ctx, &store.FlowVersion{Name: "f", Project: "sandbox", YAML: source}); err != nil {
 		t.Fatal(err)
 	}
 	r, err := h.e.CreateRun(h.ctx, "f", 0, "")
