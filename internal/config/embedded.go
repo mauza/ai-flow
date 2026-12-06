@@ -13,25 +13,22 @@ import (
 )
 
 // LoadWithEmbeddedCatalog validates the release input before loading any
-// deployment files. The two inputs stay separate: deployment docs still use
-// Load's existing precedence and validation against the deployment environment.
+// deployment files. The two inputs stay separate until reconciliation;
+// references into the catalog are checked against the final documents.
 func LoadWithEmbeddedCatalog(release string, paths ...string) (*Config, error) {
-	if err := checkEmbeddedCatalog(release); err != nil {
+	if err := ValidateEmbeddedCatalog(release); err != nil {
 		return nil, fmt.Errorf("embedded catalog: %w", err)
 	}
-	cfg, err := Load(paths...)
-	if err != nil {
-		return nil, err
-	}
-	cfg.embeddedCatalogDoc = release
-	return cfg, nil
+	return load(release, paths...)
 }
 
 // EmbeddedCatalogYAML returns the validated release document, or an empty
 // string for configs loaded without an embedded catalog.
 func (c *Config) EmbeddedCatalogYAML() string { return c.embeddedCatalogDoc }
 
-func checkEmbeddedCatalog(doc string) error {
+// ValidateEmbeddedCatalog also checks persisted release baselines, without
+// tying their validity to the current deployment's environment.
+func ValidateEmbeddedCatalog(doc string) error {
 	// YAMLToJSONStrict only reads the first document. Reject trailing
 	// documents before decoding the catalog.
 	dec := yamlv3.NewDecoder(strings.NewReader(doc))

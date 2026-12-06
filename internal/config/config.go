@@ -961,7 +961,11 @@ type AgentGuide struct {
 // earlier one, so a local override file can follow the shared directory.
 // Relative skill paths and prompt files resolve against the catalog's directory.
 func Load(paths ...string) (*Config, error) {
-	cfg := &Config{Projects: map[string]*Project{}, projectDocs: map[string][]byte{}}
+	return load("", paths...)
+}
+
+func load(release string, paths ...string) (*Config, error) {
+	cfg := &Config{Projects: map[string]*Project{}, projectDocs: map[string][]byte{}, embeddedCatalogDoc: release}
 	var files []string
 	for _, p := range paths {
 		st, err := os.Stat(p)
@@ -1033,7 +1037,10 @@ func Load(paths ...string) (*Config, error) {
 		}
 	}
 	if !haveCatalog {
-		return nil, fmt.Errorf("no Catalog document found in %s", strings.Join(paths, ", "))
+		if release == "" {
+			return nil, fmt.Errorf("no Catalog document found in %s", strings.Join(paths, ", "))
+		}
+		cfg.catalogDoc = []byte("kind: Catalog\n")
 	}
 	if !haveEnv {
 		cfg.Env = Environment{}
@@ -1042,8 +1049,10 @@ func Load(paths ...string) (*Config, error) {
 	if err := cfg.loadFiles(); err != nil {
 		return nil, err
 	}
-	if err := cfg.check(); err != nil {
-		return nil, err
+	if release == "" {
+		if err := cfg.check(); err != nil {
+			return nil, err
+		}
 	}
 	inlined, err := inlineFiles(cfg.catalogDoc, &cfg.Catalog)
 	if err != nil {

@@ -141,6 +141,12 @@ func logLevel() slog.Level {
 }
 
 func loadConfig(fs *flag.FlagSet, args []string) (*config.Config, error) {
+	return loadConfigPaths(fs, args, func(paths ...string) (*config.Config, error) {
+		return config.LoadWithEmbeddedCatalog(releasecatalog.YAML(), paths...)
+	})
+}
+
+func loadConfigPaths(fs *flag.FlagSet, args []string, load func(...string) (*config.Config, error)) (*config.Config, error) {
 	var paths multiFlag
 	fs.Var(&paths, "config", "config directory or file (repeatable; later files override)")
 	if err := fs.Parse(args); err != nil {
@@ -153,7 +159,7 @@ func loadConfig(fs *flag.FlagSet, args []string) (*config.Config, error) {
 			paths = []string{"deploy/config"}
 		}
 	}
-	return config.LoadWithEmbeddedCatalog(releasecatalog.YAML(), paths...)
+	return load(paths...)
 }
 
 func serverCmd(ctx context.Context, args []string) error {
@@ -182,11 +188,11 @@ func serverCmd(ctx context.Context, args []string) error {
 	}
 	switch {
 	case stored.Seeded:
-		slog.Info("catalog and projects seeded into the database from the config files; edit them in the UI from now on")
+		slog.Info("catalog and projects seeded into the database; edit them in Settings")
 	case stored.Error != "":
 		slog.Error("config files", "err", stored.Error)
 	case len(stored.FromFiles) > 0:
-		slog.Info("took entries the config files changed since the last start", "entries", stored.FromFiles)
+		slog.Info("took catalog or project changes since the last start", "entries", stored.FromFiles)
 	}
 	if len(stored.Protected) > 0 {
 		slog.Info("preserved DB-applied improvement proposals over config file changes (export via /api/improvement/export-catalog)", "entries", stored.Protected)
@@ -397,7 +403,7 @@ func logRequests(h http.Handler) http.Handler {
 
 func validateCmd(args []string) error {
 	fs := flag.NewFlagSet("validate", flag.ExitOnError)
-	cfg, err := loadConfig(fs, args)
+	cfg, err := loadConfigPaths(fs, args, config.Load)
 	if err != nil {
 		return err
 	}
@@ -437,7 +443,7 @@ func planCmd(ctx context.Context, args []string) error {
 	title := fs.String("title", "", "task title")
 	body := fs.String("body", "", "task body")
 	name := fs.String("name", "cli-plan", "flow name")
-	cfg, err := loadConfig(fs, args)
+	cfg, err := loadConfigPaths(fs, args, config.Load)
 	if err != nil {
 		return err
 	}

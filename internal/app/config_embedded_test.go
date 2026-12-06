@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/mauza/ai-flow/internal/config"
+	"github.com/mauza/ai-flow/internal/hub"
 	"github.com/mauza/ai-flow/internal/store"
 )
 
@@ -362,5 +363,60 @@ func TestEmbeddedCatalogOwnershipMetadataRead(t *testing.T) {
 				t.Errorf("ownership fault rewrote its metadata: read = %q, %v; was %q, %v", raw, err, rawBefore, readErr)
 			}
 		})
+	}
+}
+
+func TestEmbeddedCatalogKeepsSettingsEdits(t *testing.T) {
+	st := catalogStore(t, filepath.Join(t.TempDir(), "catalog.db"))
+	env := catalogEnvironment(t)
+	v1 := catalogInput(t, "release-v1", releaseCatalog("v1"))
+	v2 := catalogInput(t, "release-v2", releaseCatalog("v2"))
+	// The deployment only supplies Environment, with no Catalog document.
+	live := startReleaseCatalog(t, st, v1, env, env)
+	a := &App{Cfg: live, Store: st, Hub: hub.New()}
+	if _, err := a.EditConfig(t.Context(), false,
+		ConfigEdit{Section: "presets", Name: "shipped", YAML: "prompt: edited in Settings"},
+		ConfigEdit{Section: "templates", Name: "shipped"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, release := range []string{v2, v1} {
+		live = startReleaseCatalog(t, st, release, env, env)
+		if got := presetPrompt(live.Catalog, "shipped"); got != "edited in Settings" {
+			t.Fatalf("lost Settings prompt: %q", got)
+		}
+		if _, exists := live.Catalog.Templates["shipped"]; exists {
+			t.Fatal("restored the template deleted in Settings")
+		}
+	}
+}
+
+func TestEmbeddedCatalogRejectedMergeKeepsBaselines(t *testing.T) {
+	st := catalogStore(t, filepath.Join(t.TempDir(), "catalog.db"))
+	env := catalogEnvironment(t)
+	v1 := catalogInput(t, "release-v1", releaseCatalog("v1"))
+	deployment := catalogInput(t, "deployment", releaseCatalog("v1"))
+	startReleaseCatalog(t, st, v1, env, deployment)
+	before, err := st.ListKV(t.Context(), "config/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2 := catalogInput(t, "release-v2", strings.Replace(releaseCatalog("v2"), "upstream: fixture", "upstream: unknown", 1))
+	files, err := loadReleaseCatalog(v2, env, deployment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, report, err := LoadStoredConfig(t.Context(), st, files)
+	if err != nil || report == nil || !strings.Contains(report.Error, "unknown upstream") {
+		t.Fatalf("want a reported reconciliation error, got report=%+v err=%v", report, err)
+	}
+	checkShippedEntries(t, "fallback", live.Catalog, "v1")
+	after, err := st.ListKV(t.Context(), "config/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(after, kvFilesError)
+	if !maps.Equal(before, after) {
+		t.Fatal("failed reconciliation changed persisted config or ownership")
 	}
 }
