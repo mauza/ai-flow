@@ -225,6 +225,10 @@ Precedence: node → preset → flow defaults → project defaults → the catal
 model's own `llm` → catalog defaults → built-ins. A model entry can therefore
 give a free local model a larger token budget than the catalog-wide default;
 `limits` merge field by field (raising `tokens` keeps the default `turns`).
+Agent nodes can opt in to a separate model-call cap with `llm.limits.model_calls`
+(a positive integer, for example `model_calls: 20`). If no layer sets it,
+existing limits are unchanged. The effective value is pinned in the run snapshot
+and sent to the runner; this configuration does not yet change enforcement.
 
 Actions: `retry` (exponential backoff, honours `Retry-After`), `wait` (until the
 upstream's reset time, capped by `max_wait`), `fallback` (next model), `outcome`

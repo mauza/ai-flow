@@ -222,6 +222,15 @@ func (v *validator) checkNode(n *Node, raw *flow.Node) {
 		v.warnf(id, "on_exhausted", "has no effect without max_visits")
 	}
 
+	if n.LLM != nil && n.LLM.Limits != nil && n.LLM.Limits.ModelCalls != nil {
+		if *n.LLM.Limits.ModelCalls <= 0 {
+			v.errf(id, "llm.limits.model_calls", "must be a positive integer")
+		}
+		if n.Type != flow.TypeAgent {
+			v.errf(id, "llm.limits.model_calls", "only supported on agent nodes")
+		}
+	}
+
 	switch n.Type {
 	case flow.TypeLLM, flow.TypeAgent:
 		v.checkModelNode(n)

@@ -156,9 +156,10 @@ type LLMConfig struct {
 }
 
 type Limits struct {
-	Tokens int     `json:"tokens,omitempty"`
-	USD    float64 `json:"usd,omitempty"`
-	Turns  int     `json:"turns,omitempty"`
+	Tokens     int     `json:"tokens,omitempty"`
+	USD        float64 `json:"usd,omitempty"`
+	Turns      int     `json:"turns,omitempty"`
+	ModelCalls *int    `json:"model_calls,omitempty"` // nil means unset, not zero
 }
 
 // Limit kinds understood by on_limit.
