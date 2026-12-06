@@ -62,10 +62,12 @@ llm:
 `)
 }
 
-// Keep a single adapter for the two startup inputs until the loader accepts
-// release bytes directly. Currently Load treats them as ordered config files.
 func loadReleaseCatalog(embedded, env, deployment string) (*config.Config, error) {
-	return config.Load(embedded, env, deployment)
+	doc, err := os.ReadFile(embedded)
+	if err != nil {
+		return nil, err
+	}
+	return config.LoadWithEmbeddedCatalog(string(doc), env, deployment)
 }
 
 func catalogStore(t *testing.T, path string) *store.Store {

@@ -327,7 +327,11 @@ proposal set: it keeps the applied value, and if the files change that field too
 Settings reports it until both agree. The environment always comes from the files.
 
 The kind setup lives in `deploy/config`; `deploy/local/environment.yaml` layers
-local-process mode on top.
+local-process mode on top. The control-plane binary embeds `deploy/config/catalog.yaml`
+directly and validates it before opening the database. The embedded document must
+be self-contained: use inline preset prompts and skill files. For now the deployment
+catalog still determines what is seeded and reconciled; embedding does not change
+catalog ownership.
 
 The checked-in catalog offers `gpt-6.1-sol` (the streaming default planner),
 `gpt-6-luna` and `gpt-6-astra` on the `home` upstream, which points at OpenAI

@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	releasecatalog "github.com/mauza/ai-flow/deploy/config"
 	"github.com/mauza/ai-flow/internal/antigravity"
 	"github.com/mauza/ai-flow/internal/app"
 	"github.com/mauza/ai-flow/internal/broker"
@@ -152,7 +153,7 @@ func loadConfig(fs *flag.FlagSet, args []string) (*config.Config, error) {
 			paths = []string{"deploy/config"}
 		}
 	}
-	return config.Load(paths...)
+	return config.LoadWithEmbeddedCatalog(releasecatalog.YAML(), paths...)
 }
 
 func serverCmd(ctx context.Context, args []string) error {
