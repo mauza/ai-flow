@@ -185,6 +185,18 @@ func releaseHarness(t *testing.T, w *fakeWorld, soak string) (*harness, string) 
 // continues with the given nodes, against the fake world.
 func releaseFlow(t *testing.T, w *fakeWorld, deploy func(*config.Deploy), nodes string) (*harness, string) {
 	t.Helper()
+	return releaseFlowYAML(t, w, deploy, header+`  start: ci
+  nodes:
+    ci:
+      type: action
+      action: wait_for_checks
+      with: { settle: 1h }
+      next: { passed: ship, failed: $fail, none: $fail, timeout: $fail }
+`+nodes)
+}
+
+func releaseFlowYAML(t *testing.T, w *fakeWorld, deploy func(*config.Deploy), source string) (*harness, string) {
+	t.Helper()
 	srv := httptest.NewServer(w.handler(t))
 	t.Cleanup(srv.Close)
 	h := newHarness(t)
@@ -199,14 +211,7 @@ func releaseFlow(t *testing.T, w *fakeWorld, deploy func(*config.Deploy), nodes 
 	if deploy != nil {
 		deploy(h.cfg.Projects["sandbox"].Spec.Deploy)
 	}
-	if _, err := h.st.SaveFlow(h.ctx, &store.FlowVersion{Name: "f", Project: "sandbox", YAML: header + `  start: ci
-  nodes:
-    ci:
-      type: action
-      action: wait_for_checks
-      with: { settle: 1h }
-      next: { passed: ship, failed: $fail, none: $fail, timeout: $fail }
-` + nodes}); err != nil {
+	if _, err := h.st.SaveFlow(h.ctx, &store.FlowVersion{Name: "f", Project: "sandbox", YAML: source}); err != nil {
 		t.Fatal(err)
 	}
 	r, err := h.e.CreateRun(h.ctx, "f", 0, "")

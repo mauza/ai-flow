@@ -44,8 +44,10 @@ existing `degraded → rollback-release → wait-for-rollback` path in the real
 release flow; the rollback targets that run's merged SHA. If evidence stays
 inconclusive, the soak ends in `timeout` (default action deadline 30m). Check
 that the active release flow routes **soak** `timeout` to report unconfirmed
-health and fail, not to automatic rollback or source revert. Do not change
-saved flows implicitly; version and validate any routing change explicitly.
+health and fail, not to automatic rollback or source revert. The checked-in
+[release-pipeline example](../templates/release-pipeline.yaml) routes it this
+way, but example changes do not update saved flows. Version and validate any
+production routing change explicitly.
 
 ## Bootstrap, activate, and verify
 
@@ -141,9 +143,14 @@ go test ./internal/engine -run '^TestSelfSoak' -count=1 -v
 `TestSelfSoakPromQL` runs the exact expressions in the Prometheus Go engine,
 covering idle, the five-minute boundary, missing/stale series, unrelated
 labels, dispatchability, progress, and resets. `TestSelfSoakReleaseRouting`
-uses the real `monitor-deploy` and `rollback-release` presets, evaluates the
-pinned queries despite a config change, and asserts one fake workflow dispatch
-for the merged SHA on a sustained violation. Explicit zero succeeds; required
-empty/nonfinite results and backend failures do not. An error between bad polls
-breaks the streak. These tests need no external backend and do not demonstrate
-production deployment or activation.
+runs the checked-in release-pipeline example from CI and evaluates the pinned
+queries despite a config change. A sustained violation dispatches one fake
+rollback for the merged SHA; after the workflow completes, the version wait
+requires each probe's own pre-merge version before triage. Workflow failure or
+timeout reaches triage, while restoration timeout or unreachable probes report
+an unconfirmed rollback. Explicit zero succeeds; required empty/nonfinite
+results and backend failures time out and report unconfirmed health without
+dispatching rollback.
+An error between bad polls breaks the streak. These tests need no external
+backend and do not verify the production flow, config activation, or a fresh
+live soak.

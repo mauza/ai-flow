@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mauza/ai-flow/internal/config"
+	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/store"
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/promql"
@@ -187,30 +188,38 @@ func TestSelfSoakPromQL(t *testing.T) {
 	}
 }
 
-const selfSoakReleaseNodes = `    ship:
-      type: action
-      action: merge_pull_request
-      next: { merged: live, conflict: $fail, blocked: $fail, timeout: $fail }
-    live:
-      type: action
-      action: wait_for_deploy
-      next: { deployed: soak, timeout: $fail }
-    soak:
-      uses: preset/monitor-deploy
-      with: { duration: 1ms, sustain: 100ms }
-      next: { healthy: $success, degraded: rollback, timeout: $fail }
-    rollback:
-      uses: preset/rollback-release
-      next: { rolled_back: $fail, failed: $fail, timeout: $fail }
-`
+// Specialize the checked-in release pipeline for the fake project. Start at
+// CI with an open PR; keep the real release actions and their transitions.
+func selfSoakReleaseFlow(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile("../../examples/templates/release-pipeline.yaml")
+	must(t, err)
+	f, err := flow.Parse(raw)
+	must(t, err)
+	f.Metadata.Name, f.Metadata.Project = "f", "sandbox"
+	f.Spec.Repo.Grant = "repo/ai-flow-sandbox"
+	f.Spec.Defaults.Runtime = "agent-go"
+	f.Spec.Start = "ci"
+	for _, n := range f.Spec.Nodes {
+		for i, grant := range n.Grants {
+			n.Grants[i] = strings.Replace(grant, "repo/template:", "repo/ai-flow-sandbox:", 1)
+		}
+	}
+	f.Spec.Nodes["soak"].With = map[string]any{"duration": "1ms", "sustain": "100ms"}
+	raw, err = yaml.Marshal(f)
+	must(t, err)
+	return string(raw)
+}
 
 func TestSelfSoakReleaseRouting(t *testing.T) {
 	health := selfSoakHealth(t)
+	source := selfSoakReleaseFlow(t)
 	for _, tc := range []struct {
 		name              string
 		samples           soakSamples
 		response, outcome string
 		inconclusive      string
+		rollbackEnd       string
 		violated          int
 		legacy            bool
 	}{
@@ -218,6 +227,10 @@ func TestSelfSoakReleaseRouting(t *testing.T) {
 		{name: "stale heartbeat dispatches rollback", samples: soakSamples{"60+0x16", idleWork, flatCounter, flatCounter}, outcome: "degraded"},
 		{name: "dispatchable stall dispatches rollback", samples: soakSamples{freshTicks, heldWork, flatCounter, flatCounter}, outcome: "degraded", violated: 1},
 		{name: "missing backlog dispatches rollback", samples: soakSamples{heartbeat: freshTicks}, outcome: "degraded", violated: 1},
+		{name: "failed rollback workflow routes to triage", samples: soakSamples{freshTicks, heldWork, flatCounter, flatCounter}, outcome: "degraded", violated: 1, rollbackEnd: "failed"},
+		{name: "rollback workflow timeout routes to triage", samples: soakSamples{freshTicks, heldWork, flatCounter, flatCounter}, outcome: "degraded", violated: 1, rollbackEnd: "timeout"},
+		{name: "restoration timeout reports unconfirmed rollback", samples: soakSamples{freshTicks, heldWork, flatCounter, flatCounter}, outcome: "degraded", violated: 1, rollbackEnd: "restoration timeout"},
+		{name: "unreachable restoration reports without revert", samples: soakSamples{freshTicks, heldWork, flatCounter, flatCounter}, outcome: "degraded", violated: 1, rollbackEnd: "unreachable"},
 		{name: "empty vector preserves legacy healthy behavior", response: "empty", outcome: "healthy", legacy: true},
 		{name: "empty vector is inconclusive when required", samples: soakSamples{backlog: idleWork}, response: "empty", outcome: "timeout", inconclusive: "no usable sample"},
 		{name: "nonfinite sample is inconclusive", response: "nan", outcome: "timeout", inconclusive: "no usable sample"},
@@ -227,7 +240,7 @@ func TestSelfSoakReleaseRouting(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			eval := selfSoakEvaluator(t, tc.samples.load())
 			calls := make(map[string]int)
-			w := &fakeWorld{state: "clean", mergeable: true, version: "mergedsha0000001", appStatus: 200,
+			w := &fakeWorld{state: "clean", mergeable: true, version: "abcdef0123456", secondVersion: "bbccddeeff", appStatus: 200,
 				checks: []map[string]any{{"name": "test", "status": "completed", "conclusion": "success"}}}
 			w.metrics = func(rw http.ResponseWriter, r *http.Request) {
 				q := r.URL.Query().Get("query")
@@ -258,7 +271,8 @@ func TestSelfSoakReleaseRouting(t *testing.T) {
 				}
 				json.NewEncoder(rw).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": v}})
 			}
-			h, id := releaseFlow(t, w, func(d *config.Deploy) {
+			h, id := releaseFlowYAML(t, w, func(d *config.Deploy) {
+				d.Versions = append(d.Versions, config.VersionProbe{URL: d.Versions[0].URL, Field: "worker"})
 				d.Health = slices.Clone(health)
 				if tc.legacy {
 					for i := range d.Health {
@@ -266,17 +280,17 @@ func TestSelfSoakReleaseRouting(t *testing.T) {
 					}
 				}
 				d.Rollback = &config.RollbackSpec{Workflow: "rollback.yml"}
-			}, selfSoakReleaseNodes)
+			}, source)
 			// Simulate config reversal after admission. This run must still
 			// evaluate both exact queries with its original sample policy.
 			h.cfg.Projects["sandbox"].Spec.Deploy.Health = nil
 
-			for i := 0; i < 5; i++ {
-				h.e.Tick(h.ctx)
-				if h.current(id).Node == "soak" {
-					break
-				}
+			h.e.Tick(h.ctx)
+			if v := h.current(id); v.Node != "live" || v.Status != store.VisitRunning {
+				t.Fatalf("must merge and wait for the new release: %s", h.path(id))
 			}
+			w.set(func(w *fakeWorld) { w.version, w.secondVersion = "mergedsha0000001", "mergedsha0000001" })
+			h.e.Tick(h.ctx)
 			v := h.current(id)
 			if v.Node != "soak" || v.Status != store.VisitRunning {
 				t.Fatalf("first poll must keep soaking: %s (%+v)", h.path(id), v)
@@ -327,6 +341,16 @@ func TestSelfSoakReleaseRouting(t *testing.T) {
 					t.Errorf("want named violation %q routed to rollback: %s, outputs %s", want, h.path(id), soak.Outputs)
 				}
 			}
+			if tc.outcome == "timeout" {
+				report := h.current(id)
+				if report.Node != "soak_unconfirmed_report" || report.Outcome != "done" || h.run(id).Status != store.RunFailed ||
+					!strings.Contains(string(report.Outputs), tc.inconclusive) {
+					t.Errorf("must report inconclusive health and fail without rollback: %s, outputs %s", h.path(id), report.Outputs)
+				}
+			}
+			if tc.outcome == "degraded" {
+				checkSelfSoakRollback(t, h, id, w, tc.rollbackEnd)
+			}
 			w.set(func(w *fakeWorld) {
 				if tc.outcome != "degraded" {
 					if len(w.dispatches) != 0 {
@@ -345,5 +369,61 @@ func TestSelfSoakReleaseRouting(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+func checkSelfSoakRollback(t *testing.T, h *harness, id string, w *fakeWorld, end string) {
+	t.Helper()
+	if end == "timeout" {
+		must(t, h.st.UpdateVisit(h.ctx, id, h.current(id).Seq, map[string]any{"deadline": store.Now() - 1}))
+		h.e.Tick(h.ctx)
+		if got := h.path(id); !strings.HasSuffix(got, "rollback:timeout triage:") {
+			t.Fatalf("rollback timeout must route to triage: %s", got)
+		}
+		return
+	}
+	conclusion := "success"
+	if end == "failed" {
+		conclusion = "failure"
+	}
+	w.set(func(w *fakeWorld) {
+		w.rollbackRun = map[string]any{"id": 42, "status": "completed", "conclusion": conclusion, "created_at": time.Now().UTC().Format(time.RFC3339)}
+		w.noVersion = end == "unreachable"
+	})
+	h.e.Tick(h.ctx)
+	if end == "failed" {
+		if got := h.path(id); !strings.HasSuffix(got, "rollback:failed triage:") {
+			t.Fatalf("rollback failure must route to triage: %s", got)
+		}
+		return
+	}
+	v := h.current(id)
+	if v.Node != "restored" || v.Status != store.VisitRunning || !strings.Contains(v.Progress, "pre-merge versions") {
+		t.Fatalf("workflow completion must wait for restoration: %s, progress %q", h.path(id), v.Progress)
+	}
+	if end != "unreachable" {
+		w.set(func(w *fakeWorld) { w.version = "abcdef0123456" })
+		h.e.Tick(h.ctx)
+		v = h.current(id)
+		if v.Node != "restored" || v.Status != store.VisitRunning || !strings.Contains(v.Progress, "bbccdde") {
+			t.Fatalf("restoration must wait for the worker's own baseline: %s, progress %q", h.path(id), v.Progress)
+		}
+	}
+	if end == "restoration timeout" || end == "unreachable" {
+		must(t, h.st.UpdateVisit(h.ctx, id, v.Seq, map[string]any{"deadline": store.Now() - 1}))
+		h.e.Tick(h.ctx)
+		want := "restored:timeout rollback_unconfirmed_report:done"
+		if end == "unreachable" {
+			want = "restored:unreachable rollback_unreachable_report:done"
+		}
+		if got := h.path(id); !strings.HasSuffix(got, want) || h.run(id).Status != store.RunFailed {
+			t.Fatalf("want unconfirmed restoration to fail via %s: %s", want, got)
+		}
+		return
+	}
+	w.set(func(w *fakeWorld) { w.secondVersion = "bbccddeeff" })
+	h.e.Tick(h.ctx)
+	if got := h.path(id); !strings.HasSuffix(got, "soak:degraded rollback:rolled_back restored:deployed triage:") {
+		t.Errorf("confirmed restoration must route to triage: %s", got)
 	}
 }

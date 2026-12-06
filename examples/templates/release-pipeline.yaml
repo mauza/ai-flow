@@ -110,7 +110,7 @@ spec:
       type: action
       action: check_health
       with: { duration: 10m }
-      next: { healthy: $success, degraded: rollback, timeout: rollback }
+      next: { healthy: $success, degraded: rollback, timeout: soak_unconfirmed_report }
 
     # Automatic rollback: restore the previous release now, then diagnose,
     # revert the merge, ship the revert, and fail the run.
@@ -163,10 +163,9 @@ spec:
       action: merge_pull_request
       next: { merged: $fail, conflict: $fail, blocked: $fail, timeout: $fail }
 
-    # No version endpoint answered. The probes cannot tell an outside outage from
-    # a release that stops every instance starting, so these reports state what
-    # was observed, leave the source alone, and send a person to production. The
-    # merged release is neither confirmed healthy nor undone.
+    # Report unconfirmed deploy or rollback health without reverting source.
+    # Silence from version probes cannot distinguish an outage from a release
+    # that stops every instance starting.
     unreachable_report:
       type: action
       action: comment_task
@@ -178,6 +177,15 @@ spec:
           No rollback ran. Whether this release or an outside outage is the cause
           is not established; the release's health is unconfirmed. Nothing was
           reverted. Check production.
+      next: { done: $fail }
+    soak_unconfirmed_report:
+      type: action
+      action: comment_task
+      with:
+        body: |
+          Release ${{ run.merged_sha }} went live, but the soak ended with health
+          unconfirmed: ${{ nodes.soak.summary }}
+          This timeout did not trigger a rollback or source revert. Check production.
       next: { done: $fail }
     rollback_unconfirmed_report:
       type: action
