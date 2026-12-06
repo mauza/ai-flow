@@ -39,6 +39,10 @@ func TestMetricsScrapeContract(t *testing.T) {
 		"ai_flow_run_tokens_total":            {"counter", []string{"project"}},
 		"ai_flow_run_uncached_tokens_total":   {"counter", []string{"project"}},
 		"ai_flow_schedule_limit_skip_seconds": {"gauge", []string{"project", "schedule"}},
+		schedulerHeartbeat:                    {"gauge", nil},
+		visitsStarted:                         {"counter", []string{"project"}},
+		visitsFinished:                        {"counter", []string{"project"}},
+		dispatchableWork:                      {"gauge", []string{"project"}},
 	}
 	for name, contract := range want {
 		if got := m.types[name]; got != contract.typ {
