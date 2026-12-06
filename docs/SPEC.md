@@ -227,8 +227,23 @@ give a free local model a larger token budget than the catalog-wide default;
 `limits` merge field by field (raising `tokens` keeps the default `turns`).
 Agent nodes can opt in to a separate model-call cap with `llm.limits.model_calls`
 (a positive integer, for example `model_calls: 20`). If no layer sets it,
-existing limits are unchanged. The effective value is pinned in the run snapshot
-and sent to the runner; this configuration does not yet change enforcement.
+existing limits are unchanged. The run snapshot pins the effective cap, and
+only agent harnesses that route calls through the runner's shim can use it:
+pi, codex, and opencode without custom harness settings (which can override
+model routing). Direct-upstream Antigravity is rejected.
+
+The shim charges one slot before each dispatch to the control-plane LLM proxy,
+including retries, fallbacks, failed attempts, and calls that stream. Stream
+chunks, model listings, and tool executions do not count. Concurrent requests
+share the same slots, as do finish nudges and token/turn grace within the visit.
+A new visit starts with a fresh cap. This counts dispatch attempts by the runner,
+not any internal calls made by an upstream gateway.
+
+The last allowed call can still complete the step. If another is needed, the
+runner stops without dispatching it or granting grace. The result has
+`outputs.limit: budget_exceeded` and a message identifying the model-call cap.
+By default it fails the step with a `budget_exceeded` error; to route the stop,
+use `on_limit.budget_exceeded: {action: outcome}` and the `limit` transition.
 
 Actions: `retry` (exponential backoff, honours `Retry-After`), `wait` (until the
 upstream's reset time, capped by `max_wait`), `fallback` (next model), `outcome`
@@ -248,7 +263,7 @@ with another format, it drops the thinking parameters (that model's default
 applies) and lowers the reply cap to the fallback's `max_output_tokens`.
 
 Two enforcement points: the **limit shim** in the pod (behaviour: retries,
-waits, fallbacks, token/turn limits) and the **LLM proxy** in the control plane
+waits, fallbacks, token/turn/model-call limits) and the **LLM proxy** in the control plane
 (security: model allowlist from the grant, node `limits.usd`, flow `budget.usd`,
 project per-run and per-month caps, usage accounting, and each catalog model's
 `max_concurrency`: calls beyond it wait for a slot, across all pods and parallel

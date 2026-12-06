@@ -38,6 +38,7 @@ type Shim struct {
 	mu           sync.Mutex
 	current      int
 	calls        int
+	dispatches   int // upstream attempts, including retries and fallbacks
 	tokensIn     int64
 	tokensOut    int64
 	tokensCached int64
@@ -55,6 +56,7 @@ type LimitStop struct {
 	Kind    string // rate_limited | quota_exhausted | context_exceeded | budget_exceeded
 	Action  string // outcome | fail
 	Message string
+	hard    bool // model-call exhaustion cannot be cleared by grace
 }
 
 func (st *LimitStop) result() *protocol.Result {
@@ -69,7 +71,7 @@ func (st *LimitStop) result() *protocol.Result {
 }
 
 func NewShim(access *protocol.LLMAccess, grant string) *Shim {
-	return &Shim{
+	s := &Shim{
 		upstream: strings.TrimSuffix(access.BaseURL, "/"),
 		grant:    grant,
 		models:   access.Models,
@@ -78,6 +80,11 @@ func NewShim(access *protocol.LLMAccess, grant string) *Shim {
 		sleep:    sleepCtx,
 		stop:     make(chan struct{}),
 	}
+	if l := s.limits(); l != nil && l.ModelCalls != nil {
+		// Do not replay a POST on redirect outside the admission loop.
+		s.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	}
+	return s
 }
 
 func sleepCtx(ctx context.Context, d time.Duration) error {
@@ -132,7 +139,10 @@ func (s *Shim) Done() <-chan struct{} {
 func (s *Shim) Grace(extra int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.stopped == nil || s.stopped.Kind != flow.LimitBudgetExceeded || s.grace > 0 {
+	if s.stopped == nil || s.stopped.Kind != flow.LimitBudgetExceeded || s.stopped.hard || s.grace > 0 {
+		return false
+	}
+	if s.modelCallStopLocked() != nil {
 		return false
 	}
 	s.stopped, s.stop, s.grace, s.graceTurns = nil, make(chan struct{}), extra, graceTurnCalls
@@ -180,14 +190,21 @@ func (s *Shim) advanceModel() bool {
 
 func (s *Shim) signal(st LimitStop) {
 	s.mu.Lock()
-	if s.stopped != nil {
-		s.mu.Unlock()
+	defer s.mu.Unlock()
+	s.signalLocked(st)
+}
+
+func (s *Shim) signalLocked(st LimitStop) {
+	previous := s.stopped
+	// A denied model call is terminal even if a concurrent soft stop won first.
+	if previous != nil && (!st.hard || previous.hard) {
 		return
 	}
 	s.stopped = &st
-	s.mu.Unlock()
+	if previous == nil {
+		close(s.stop)
+	}
 	slog.Warn("llm limit ends node", "kind", st.Kind, "action", st.Action, "msg", st.Message)
-	close(s.stop)
 }
 
 func (s *Shim) onLimit(kind string) *flow.OnLimit {
@@ -321,10 +338,15 @@ func (s *Shim) proxy(w http.ResponseWriter, r *http.Request, path string) {
 // the node is stopped. A non-nil *upstreamErr is a final error to pass back.
 func (s *Shim) do(ctx context.Context, body map[string]any, path string) (*http.Response, *upstreamErr, error) {
 	s.mu.Lock()
+	if ue := s.modelCallStopLocked(); ue != nil {
+		s.mu.Unlock()
+		return nil, ue, nil
+	}
 	if s.stopped != nil {
 		st := *s.stopped
 		s.mu.Unlock()
-		return nil, &upstreamErr{status: 429, body: errBody(st.Kind, "node stopped: "+st.Message), kind: st.Kind, message: st.Message}, nil
+		st.Message = "node stopped: " + st.Message
+		return nil, stoppedError(&st), nil
 	}
 	s.calls++
 	calls, graceTurns := s.calls, s.graceTurns
@@ -357,6 +379,9 @@ outer:
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+s.grant)
+		if ue := s.checkModelCall(true); ue != nil {
+			return nil, ue, nil
+		}
 		resp, err := s.client.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -366,6 +391,10 @@ outer:
 			resp = &http.Response{StatusCode: 503, Body: io.NopCloser(strings.NewReader(err.Error())), Header: http.Header{}}
 		}
 		if resp.StatusCode < 400 {
+			if resp.StatusCode >= 300 && s.client.CheckRedirect != nil {
+				resp.Body.Close()
+				return nil, nil, fmt.Errorf("LLM proxy returned unexpected status %d", resp.StatusCode)
+			}
 			return resp, nil, nil
 		}
 		errRaw, _ := io.ReadAll(resp.Body)
@@ -388,8 +417,8 @@ outer:
 				if attempts[ue.kind] < max {
 					attempts[ue.kind]++
 					d := retryAfter(ue.header, backoff(ol, attempts[ue.kind]))
-					if err := s.sleep(ctx, d); err != nil {
-						return nil, nil, err
+					if stop, err := s.waitForModelCall(ctx, d); stop != nil || err != nil {
+						return nil, stop, err
 					}
 					continue outer
 				}
@@ -403,8 +432,8 @@ outer:
 				}
 				if waited+d <= maxWait {
 					waited += d
-					if err := s.sleep(ctx, d); err != nil {
-						return nil, nil, err
+					if stop, err := s.waitForModelCall(ctx, d); stop != nil || err != nil {
+						return nil, stop, err
 					}
 					continue outer
 				}
@@ -442,14 +471,68 @@ func (s *Shim) limits() *flow.Limits {
 	return s.cfg.Limits
 }
 
+func stoppedError(st *LimitStop) *upstreamErr {
+	return &upstreamErr{status: 429, body: errBody(st.Kind, st.Message), kind: st.Kind, message: st.Message}
+}
+
 func (s *Shim) budgetStop(msg string) *upstreamErr {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.budgetStopLocked(msg, false)
+}
+
+func (s *Shim) budgetStopLocked(msg string, hard bool) *upstreamErr {
 	ol := s.onLimit(flow.LimitBudgetExceeded)
 	action := flow.ActFail
 	if ol.Action == flow.ActOutcome || ol.Then == flow.ActOutcome {
 		action = flow.ActOutcome
 	}
-	s.signal(LimitStop{Kind: flow.LimitBudgetExceeded, Action: action, Message: msg})
-	return &upstreamErr{status: 429, body: errBody(flow.LimitBudgetExceeded, msg), kind: flow.LimitBudgetExceeded, message: msg}
+	st := LimitStop{Kind: flow.LimitBudgetExceeded, Action: action, Message: msg, hard: hard}
+	s.signalLocked(st)
+	return stoppedError(&st)
+}
+
+func (s *Shim) modelCallStopLocked() *upstreamErr {
+	if l := s.limits(); l != nil && l.ModelCalls != nil && s.dispatches >= *l.ModelCalls {
+		if s.stopped != nil && s.stopped.hard {
+			return stoppedError(s.stopped)
+		}
+		return s.budgetStopLocked(fmt.Sprintf("model-call limit %d reached", *l.ModelCalls), true)
+	}
+	return nil
+}
+
+func (s *Shim) waitForModelCall(ctx context.Context, d time.Duration) (*upstreamErr, error) {
+	if stop := s.checkModelCall(false); stop != nil {
+		return stop, nil
+	}
+	if err := s.sleep(ctx, d); err != nil {
+		// Another request may have used the last slot during backoff.
+		if stop := s.checkModelCall(false); stop != nil {
+			return stop, nil
+		}
+		return nil, err
+	}
+	return nil, nil
+}
+
+// Check before backoff too, but reserve a slot only at dispatch.
+func (s *Shim) checkModelCall(dispatch bool) *upstreamErr {
+	if l := s.limits(); l == nil || l.ModelCalls == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ue := s.modelCallStopLocked(); ue != nil {
+		return ue
+	}
+	if s.stopped != nil {
+		return stoppedError(s.stopped)
+	}
+	if dispatch {
+		s.dispatches++
+	}
+	return nil
 }
 
 func (s *Shim) checkBudget() {

@@ -549,6 +549,8 @@ func TestAgentModelCallBudget(t *testing.T) {
 	}{
 		{"exhausted", `{"limits":{"model_calls":2}}`, 3, 2, true},
 		{"below_cap", `{"limits":{"model_calls":2}}`, 1, 1, false},
+		{"exact_cap", `{"limits":{"model_calls":2}}`, 2, 2, false},
+		{"no_room_for_nudge", `{"limits":{"model_calls":2}}`, 2, 2, true},
 		{"omitted", `{}`, 3, 3, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -557,6 +559,10 @@ func TestAgentModelCallBudget(t *testing.T) {
 			defer srv.Close()
 
 			// The fake harness only finishes after every required model call succeeds.
+			finish := 1
+			if tc.name == "no_room_for_nudge" {
+				finish = 0
+			}
 			pi := filepath.Join(t.TempDir(), "fake-pi")
 			if err := os.WriteFile(pi, []byte(fmt.Sprintf(`#!/usr/bin/env python3
 import json, os, urllib.request
@@ -568,9 +574,10 @@ request = urllib.request.Request(url + '/chat/completions',
 for _ in range(%d):
     with urllib.request.urlopen(request, timeout=5) as response:
         response.read()
-with open(os.environ['AI_FLOW_RESULT'], 'w') as f:
-    json.dump({'outcome': 'done', 'summary': 'work completed'}, f)
-`, tc.work)), 0o700); err != nil {
+if %d:
+    with open(os.environ['AI_FLOW_RESULT'], 'w') as f:
+        json.dump({'outcome': 'done', 'summary': 'work completed'}, f)
+`, tc.work, finish)), 0o700); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("AI_FLOW_PI", pi)
@@ -638,5 +645,20 @@ sleep 30
 	}
 	if time.Since(start) > 20*time.Second {
 		t.Fatal("the budget stop did not end the first session")
+	}
+}
+
+func TestAgentModelCallCapRejectsUnsupportedHarness(t *testing.T) {
+	for _, name := range []string{"antigravity", "opencode"} {
+		t.Run(name, func(t *testing.T) {
+			r := runtimeRunner(t)
+			r.b.Harness = name
+			r.b.Agent = &protocol.AgentSetup{Settings: map[string]any{"provider": map[string]any{}}}
+			r.b.LLM = &protocol.LLMAccess{Models: []protocol.ModelInfo{{Name: "m"}},
+				Config: &flow.LLMConfig{Limits: &flow.Limits{ModelCalls: new(2)}}}
+			if res := r.runAgent(context.Background()); !strings.Contains(res.Error, "model_calls") || !strings.Contains(res.Error, name) {
+				t.Fatalf("expected model_calls configuration error, got %+v", res)
+			}
+		})
 	}
 }

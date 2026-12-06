@@ -162,6 +162,22 @@ type Limits struct {
 	ModelCalls *int    `json:"model_calls,omitempty"` // nil means unset, not zero
 }
 
+// ValidateModelCallHarness checks that the configured harness uses the shim
+// for model calls. Custom opencode settings can replace the generated routing.
+func ValidateModelCallHarness(name string, settings map[string]any) error {
+	switch name {
+	case "pi", "codex":
+		return nil
+	case "opencode":
+		if len(settings) == 0 {
+			return nil
+		}
+		return fmt.Errorf("model_calls requires opencode without custom harness settings")
+	default:
+		return fmt.Errorf("harness %q cannot enforce model_calls", name)
+	}
+}
+
 // Limit kinds understood by on_limit.
 const (
 	LimitRateLimited     = "rate_limited"

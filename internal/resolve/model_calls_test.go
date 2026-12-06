@@ -65,3 +65,31 @@ spec:
 		})
 	}
 }
+
+func TestModelCallCapRejectsAutoSelectedDirectHarness(t *testing.T) {
+	cfg := antigravityTestConfig(t)
+	cfg.Catalog.Models["gemini-4-neon-high"].LLM = &flow.LLMConfig{Limits: &flow.Limits{ModelCalls: new(3)}}
+	f, err := flow.Parse([]byte(`apiVersion: ai-flow/v1alpha1
+kind: Flow
+metadata: {name: model-cap, project: sandbox}
+spec:
+  start: work
+  nodes:
+    work:
+      type: agent
+      model: gemini-4-neon-high
+      prompt: Work
+      outcomes: [done]
+      next: {done: $success}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	issues := Validate(Resolve(f, cfg), cfg)
+	for _, i := range issues {
+		if i.Severity == Error && i.Node == "work" && i.Field == "llm.limits.model_calls" && strings.Contains(i.Message, "antigravity") {
+			return
+		}
+	}
+	t.Fatalf("expected a model_calls issue for antigravity, got %v", issues)
+}
