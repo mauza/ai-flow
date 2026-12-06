@@ -36,7 +36,8 @@ type fakeWorld struct {
 	checksError   int
 	secondVersion string
 	version       string
-	metric        string // value returned by every PromQL query; "" = query error
+	metric        string           // value returned by every PromQL query; "" = query error
+	metrics       http.HandlerFunc // optional query-aware metrics backend
 	appStatus     int
 	down          bool             // every GitHub/metrics/app request fails with 502
 	noVersion     bool             // the version endpoint drops the connection (no HTTP answer)
@@ -139,6 +140,10 @@ func (w *fakeWorld) handler(t *testing.T) http.Handler {
 		case p == "/page":
 			io.WriteString(rw, w.page)
 		case p == "/api/v1/query":
+			if w.metrics != nil {
+				w.metrics(rw, r)
+				return
+			}
 			if w.metric == "" {
 				reply(map[string]any{"status": "error", "error": "vmsingle unavailable"})
 				return

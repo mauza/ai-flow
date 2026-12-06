@@ -1,0 +1,17 @@
+# Test-only deploy.health fragment for the self-deploying project.
+# job="self" is a synthetic scrape label, not an installation default.
+spec:
+  deploy:
+    health:
+      - name: scheduler heartbeat
+        max: 0
+        query: >-
+          1 - ((max(last_over_time(ai_flow_scheduler_heartbeat_timestamp_seconds{job="self"}[5m]))
+          > bool (time() - 300)) or vector(0))
+      - name: queued runs without visit progress
+        max: 0
+        query: >-
+          (min_over_time((sum(ai_flow_runs{job="self",project="ai-flow",outcome="queued"})
+          or vector(0))[5m:30s]) > bool 0)
+          * (((sum(increase(ai_flow_visits_started_total{job="self",project="ai-flow"}[5m])) or vector(0))
+          + (sum(increase(ai_flow_visits_finished_total{job="self",project="ai-flow"}[5m])) or vector(0))) == bool 0)

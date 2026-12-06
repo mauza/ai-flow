@@ -1,0 +1,317 @@
+package engine_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mauza/ai-flow/internal/config"
+	"github.com/mauza/ai-flow/internal/store"
+	"github.com/prometheus/prometheus/model/labels"
+	"github.com/prometheus/prometheus/promql"
+	"github.com/prometheus/prometheus/promql/parser"
+	"github.com/prometheus/prometheus/storage"
+	"github.com/prometheus/prometheus/tsdb/chunkenc"
+	"sigs.k8s.io/yaml"
+)
+
+func selfSoakHealth(t *testing.T) []config.HealthQuery {
+	t.Helper()
+	raw, err := os.ReadFile("../../examples/self-soak/health.yaml")
+	must(t, err)
+	var p config.Project
+	must(t, yaml.UnmarshalStrict(raw, &p))
+	if p.Spec.Deploy == nil || len(p.Spec.Deploy.Health) != 2 {
+		t.Fatal("operator example must define both self-soak checks")
+	}
+	for _, check := range p.Spec.Deploy.Health {
+		if check.Max != 0 || check.Query == "" {
+			t.Fatalf("want a query and max 0: %+v", check)
+		}
+	}
+	return p.Spec.Deploy.Health
+}
+
+const (
+	heartbeatMetric = `ai_flow_scheduler_heartbeat_timestamp_seconds{job="self",instance="target"}`
+	backlogMetric   = `ai_flow_dispatchable_work{job="self",instance="target",project="ai-flow"}`
+	startsMetric    = `ai_flow_visits_started_total{job="self",instance="target",project="ai-flow"}`
+	finishesMetric  = `ai_flow_visits_finished_total{job="self",instance="target",project="ai-flow"}`
+	freshTicks      = "0+30x16"
+	idleWork        = "0+0x16"
+	heldWork        = "1+0x16"
+	flatCounter     = "9+0x16"
+	movingCounter   = "9+1x16"
+)
+
+type soakSamples struct{ heartbeat, backlog, starts, finishes string }
+
+func (s soakSamples) load() string {
+	var b strings.Builder
+	for _, entry := range [][2]string{
+		{heartbeatMetric, s.heartbeat}, {backlogMetric, s.backlog},
+		{startsMetric, s.starts}, {finishesMetric, s.finishes},
+	} {
+		if entry[1] != "" {
+			fmt.Fprintf(&b, "  %s %s\n", entry[0], entry[1])
+		}
+	}
+	return b.String()
+}
+
+type soakSeriesSet struct {
+	storage.SeriesSet
+	remaining []storage.Series
+	current   storage.Series
+}
+
+func (s *soakSeriesSet) Next() bool {
+	if len(s.remaining) == 0 {
+		return false
+	}
+	s.current, s.remaining = s.remaining[0], s.remaining[1:]
+	return true
+}
+
+func (s *soakSeriesSet) At() storage.Series { return s.current }
+
+// Only the sample storage is fake; Prometheus parses and evaluates every query.
+func selfSoakEvaluator(t *testing.T, load string) func(context.Context, string, time.Duration) (promql.Vector, error) {
+	t.Helper()
+	var series []storage.Series
+	for _, line := range strings.Split(strings.TrimSpace(load), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		ls, points, err := parser.ParseSeriesDesc(strings.TrimSpace(line))
+		must(t, err)
+		chunk := chunkenc.NewXORChunk()
+		app, err := chunk.Appender()
+		must(t, err)
+		for i, p := range points {
+			if !p.Omitted {
+				app.Append(int64(i)*30_000, p.Value)
+			}
+		}
+		series = append(series, &storage.SeriesEntry{Lset: ls, SampleIteratorFn: chunk.Iterator})
+	}
+	db := &storage.MockQueryable{MockQuerier: &storage.MockQuerier{
+		SelectMockFunction: func(sorted bool, _ *storage.SelectHints, matchers ...*labels.Matcher) storage.SeriesSet {
+			var matches []storage.Series
+			for _, s := range series {
+				ok := true
+				for _, m := range matchers {
+					ok = ok && m.Matches(s.Labels().Get(m.Name))
+				}
+				if ok {
+					matches = append(matches, s)
+				}
+			}
+			if sorted {
+				slices.SortFunc(matches, func(a, b storage.Series) int { return labels.Compare(a.Labels(), b.Labels()) })
+			}
+			return &soakSeriesSet{SeriesSet: storage.EmptySeriesSet(), remaining: matches}
+		},
+	}}
+	e := promql.NewEngine(promql.EngineOpts{MaxSamples: 10_000, Timeout: 5 * time.Second, LookbackDelta: 5 * time.Minute})
+	t.Cleanup(func() { must(t, e.Close()) })
+	return func(ctx context.Context, expr string, at time.Duration) (promql.Vector, error) {
+		q, err := e.NewInstantQuery(ctx, db, nil, expr, time.Unix(0, 0).Add(at))
+		if err != nil {
+			return nil, err
+		}
+		defer q.Close()
+		return q.Exec(ctx).Vector()
+	}
+}
+
+func TestSelfSoakPromQL(t *testing.T) {
+	health := selfSoakHealth(t)
+	for _, tc := range []struct {
+		name    string
+		samples soakSamples
+		extra   string
+		at      time.Duration
+		want    [2]float64
+	}{
+		{name: "idle", samples: soakSamples{freshTicks, idleWork, flatCounter, flatCounter}},
+		{name: "just shy of five minutes", samples: soakSamples{heartbeat: "60+0x16"}, at: 5*time.Minute + 59*time.Second},
+		{name: "exactly five minutes", samples: soakSamples{heartbeat: "60+0x16"}, want: [2]float64{1, 0}},
+		{name: "brief scrape gap", samples: soakSamples{heartbeat: "0 30 60 90 stale"}},
+		{name: "expired scrape", samples: soakSamples{heartbeat: "0 30 60 stale"}, want: [2]float64{1, 0}},
+		{name: "both selectors missing", want: [2]float64{1, 0}},
+		{name: "queued but not dispatchable", samples: soakSamples{freshTicks, idleWork, flatCounter, flatCounter},
+			extra: `ai_flow_runs{job="self",instance="target",project="ai-flow",outcome="queued"} ` + heldWork},
+		{name: "backlog younger than window", samples: soakSamples{freshTicks, "0 0 0 1+0x13", flatCounter, flatCounter}},
+		{name: "brief drain breaks sustained backlog", samples: soakSamples{freshTicks, "1 1 1 1 1 0 1+0x10", flatCounter, flatCounter}},
+		{name: "sustained backlog", samples: soakSamples{freshTicks, heldWork, flatCounter, flatCounter}, want: [2]float64{0, 1}},
+		{name: "starts advance", samples: soakSamples{freshTicks, heldWork, movingCounter, flatCounter}},
+		{name: "finishes advance", samples: soakSamples{freshTicks, heldWork, flatCounter, movingCounter}},
+		{name: "reset alone is not progress", samples: soakSamples{freshTicks, heldWork, "9 9 9 9 0+0x12", "9 9 9 9 0+0x12"}, want: [2]float64{0, 1}},
+		{name: "progress after reset", samples: soakSamples{freshTicks, heldWork, "9 9 9 9 0+1x12", flatCounter}},
+		{name: "both counters missing", samples: soakSamples{freshTicks, heldWork, "", ""}, want: [2]float64{0, 1}},
+		{name: "start missing and finish flat", samples: soakSamples{freshTicks, heldWork, "", flatCounter}, want: [2]float64{0, 1}},
+		{name: "finish missing but starts advance", samples: soakSamples{freshTicks, heldWork, movingCounter, ""}},
+		{name: "heartbeat cannot borrow another target's tick", extra: `ai_flow_scheduler_heartbeat_timestamp_seconds{job="self",instance="other"} ` + freshTicks + "\n" +
+			`ai_flow_scheduler_heartbeat_timestamp_seconds{job="other",instance="target"} ` + freshTicks, want: [2]float64{1, 0}},
+		{name: "unrelated backlog cannot implicate idle target", samples: soakSamples{freshTicks, idleWork, flatCounter, flatCounter}, extra: `ai_flow_dispatchable_work{job="self",instance="other",project="ai-flow"} ` + heldWork + "\n" +
+			`ai_flow_dispatchable_work{job="self",instance="target",project="other"} ` + heldWork + "\n" +
+			`ai_flow_dispatchable_work{job="other",instance="target",project="ai-flow"} ` + heldWork},
+		{name: "unrelated progress cannot hide a stall", samples: soakSamples{freshTicks, heldWork, flatCounter, flatCounter}, extra: `ai_flow_visits_started_total{job="self",instance="other",project="ai-flow"} ` + movingCounter + "\n" +
+			`ai_flow_visits_finished_total{job="self",instance="target",project="other"} ` + movingCounter + "\n" +
+			`ai_flow_visits_started_total{job="other",instance="target",project="ai-flow"} ` + movingCounter, want: [2]float64{0, 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at := tc.at
+			if at == 0 {
+				at = 6 * time.Minute
+			}
+			eval := selfSoakEvaluator(t, tc.samples.load()+tc.extra+"\n")
+			for i, check := range health {
+				v, err := eval(t.Context(), check.Query, at)
+				must(t, err)
+				if len(v) != 1 || !v[0].Metric.IsEmpty() || v[0].H != nil || v[0].F != tc.want[i] {
+					t.Errorf("%s at %s: want one unlabeled %g, got %v", check.Name, at, tc.want[i], v)
+				}
+			}
+		})
+	}
+}
+
+const selfSoakReleaseNodes = `    ship:
+      type: action
+      action: merge_pull_request
+      next: { merged: live, conflict: $fail, blocked: $fail, timeout: $fail }
+    live:
+      type: action
+      action: wait_for_deploy
+      next: { deployed: soak, timeout: $fail }
+    soak:
+      uses: preset/monitor-deploy
+      with: { duration: 1ms, sustain: 100ms }
+      next: { healthy: $success, degraded: rollback, timeout: $fail }
+    rollback:
+      uses: preset/rollback-release
+      next: { rolled_back: $fail, failed: $fail, timeout: $fail }
+`
+
+func TestSelfSoakReleaseRouting(t *testing.T) {
+	health := selfSoakHealth(t)
+	for _, tc := range []struct {
+		name              string
+		samples           soakSamples
+		response, outcome string
+		violated          int
+	}{
+		{name: "zero is healthy", samples: soakSamples{freshTicks, idleWork, flatCounter, flatCounter}, outcome: "healthy"},
+		{name: "stale heartbeat dispatches rollback", samples: soakSamples{"60+0x16", idleWork, flatCounter, flatCounter}, outcome: "degraded"},
+		{name: "dispatchable stall dispatches rollback", samples: soakSamples{freshTicks, heldWork, flatCounter, flatCounter}, outcome: "degraded", violated: 1},
+		{name: "empty vector preserves legacy healthy behavior", response: "empty", outcome: "healthy"},
+		{name: "backend error is inconclusive", response: "error", outcome: "timeout"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eval := selfSoakEvaluator(t, tc.samples.load())
+			calls := make(map[string]int)
+			w := &fakeWorld{state: "clean", mergeable: true, version: "mergedsha0000001", appStatus: 200,
+				checks: []map[string]any{{"name": "test", "status": "completed", "conclusion": "success"}}}
+			w.metrics = func(rw http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query().Get("query")
+				if q != health[0].Query && q != health[1].Query {
+					t.Errorf("unexpected health query: %q", q)
+					rw.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				calls[q]++
+				v := promql.Vector{}
+				if tc.response == "error" {
+					rw.WriteHeader(http.StatusServiceUnavailable)
+					fmt.Fprint(rw, `{"status":"error","error":"backend unavailable"}`)
+					return
+				}
+				if tc.response != "empty" {
+					var err error
+					v, err = eval(r.Context(), q, 6*time.Minute+time.Duration(calls[q]-1)*30*time.Second)
+					if err != nil {
+						t.Errorf("evaluate %q: %v", q, err)
+						rw.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+				}
+				json.NewEncoder(rw).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "vector", "result": v}})
+			}
+			h, id := releaseFlow(t, w, func(d *config.Deploy) {
+				d.Health = health
+				d.Rollback = &config.RollbackSpec{Workflow: "rollback.yml"}
+			}, selfSoakReleaseNodes)
+
+			for i := 0; i < 5; i++ {
+				h.e.Tick(h.ctx)
+				if h.current(id).Node == "soak" {
+					break
+				}
+			}
+			v := h.current(id)
+			if v.Node != "soak" || v.Status != store.VisitRunning {
+				t.Fatalf("first poll must keep soaking: %s (%+v)", h.path(id), v)
+			}
+			w.set(func(w *fakeWorld) {
+				if len(w.dispatches) != 0 || calls[health[0].Query] != 1 || calls[health[1].Query] != 1 {
+					t.Errorf("first poll: queries %v, dispatches %v", calls, w.dispatches)
+				}
+			})
+			time.Sleep(100 * time.Millisecond)
+			h.e.Tick(h.ctx)
+			if tc.outcome == "timeout" {
+				v = h.current(id)
+				if v.Node != "soak" || v.Status != store.VisitRunning || !strings.Contains(v.Progress, "inconclusive "+health[0].Name+": backend unavailable") {
+					t.Fatalf("backend error must keep soaking after the nominal duration: %+v", v)
+				}
+				must(t, h.st.UpdateVisit(h.ctx, id, v.Seq, map[string]any{"deadline": store.Now() - 1}))
+				h.e.Tick(h.ctx)
+			}
+			visits, err := h.st.Visits(h.ctx, id)
+			must(t, err)
+			var soak *store.Visit
+			for _, visit := range visits {
+				if visit.Node == "soak" {
+					soak = visit
+				}
+			}
+			if soak == nil || soak.Outcome != tc.outcome {
+				t.Fatalf("want soak:%s, got %s", tc.outcome, h.path(id))
+			}
+			if tc.outcome == "healthy" && h.run(id).Status != store.RunSucceeded {
+				t.Errorf("healthy soak must finish the release: %s", h.path(id))
+			}
+			if tc.outcome == "degraded" {
+				want := health[tc.violated].Name + ": 1 (max 0)"
+				if !strings.Contains(string(soak.Outputs), want) || h.current(id).Node != "rollback" {
+					t.Errorf("want named violation %q routed to rollback: %s, outputs %s", want, h.path(id), soak.Outputs)
+				}
+			}
+			w.set(func(w *fakeWorld) {
+				if tc.outcome != "degraded" {
+					if len(w.dispatches) != 0 {
+						t.Errorf("unexpected rollback dispatch: %v", w.dispatches)
+					}
+					return
+				}
+				if len(w.dispatches) != 1 {
+					t.Errorf("want one workflow dispatch, got %v", w.dispatches)
+					return
+				}
+				dispatch := w.dispatches[0]
+				inputs, _ := dispatch["inputs"].(map[string]any)
+				if dispatch["ref"] != "main" || inputs["sha"] != "mergedsha0000001" {
+					t.Errorf("rollback targeted the wrong release: %v", dispatch)
+				}
+			})
+		})
+	}
+}
