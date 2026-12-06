@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/mauza/ai-flow/internal/config"
 	"github.com/mauza/ai-flow/internal/engine"
@@ -54,17 +55,19 @@ type App struct {
 	northStarReadFile     func(string) ([]byte, error) // nil uses os.ReadFile
 	beforeApplyConfigLock func()                       // test barrier before proposal apply takes configMu
 
-	northStar  northstar.Cache // project → product north star text
-	notifiers  []Notifier
-	planning   sync.Map   // task id → struct{}
-	planningMu sync.Mutex // serialize starting a planner with manual status repair
-	configMu   sync.Mutex // serialize config edits
-	grading    sync.Map   // run id → struct{}
-	gradeSem   chan struct{}
-	gradeOnce  sync.Once
-	improverMu sync.Mutex // serialize improver passes
-	schedMu    sync.Mutex // serialize schedule triggers and queued-run starts
-	fleetMu    sync.Mutex // one fleet schedule worker, acquired only with TryLock
+	northStar          northstar.Cache // project → product north star text
+	notifiers          []Notifier
+	planning           sync.Map   // task id → struct{}
+	planningMu         sync.Mutex // serialize starting a planner with manual status repair
+	configMu           sync.Mutex // serialize config edits
+	grading            sync.Map   // run id → struct{}
+	gradeSem           chan struct{}
+	gradeOnce          sync.Once
+	improverMu         sync.Mutex   // serialize improver passes
+	schedMu            sync.Mutex   // serialize schedule triggers and queued-run starts
+	fleetMu            sync.Mutex   // one fleet schedule worker, acquired only with TryLock
+	schedulerHeartbeat atomic.Int64 // Unix seconds of the last completed schedule tick
+
 	// changelogMu is held by the one running changelog worker.
 	changelogMu sync.Mutex
 }

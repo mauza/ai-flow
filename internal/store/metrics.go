@@ -5,6 +5,29 @@ import (
 	"database/sql"
 )
 
+// Count the first committed start and finish of each visit. These timestamps
+// cover broker updates and bulk cancellation as well as engine transitions.
+// The totals survive flow deletion and do not increment on transition replay.
+const visitMetricsSchema = `
+CREATE TABLE IF NOT EXISTS project_visit_counts (
+ project TEXT PRIMARY KEY,
+ started INTEGER NOT NULL,
+ finished INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS count_visit_progress
+AFTER UPDATE OF started_at, finished_at ON visits
+WHEN (OLD.started_at = 0 AND NEW.started_at > 0)
+  OR (OLD.finished_at = 0 AND NEW.finished_at > 0)
+BEGIN
+ INSERT INTO project_visit_counts(project, started, finished)
+ SELECT project, OLD.started_at = 0 AND NEW.started_at > 0,
+                 OLD.finished_at = 0 AND NEW.finished_at > 0
+ FROM runs WHERE id = NEW.run_id
+ ON CONFLICT(project) DO UPDATE SET started = started + excluded.started,
+                                  finished = finished + excluded.finished;
+END;
+`
+
 // Seed only what survives from before instrumentation. Prior resumed attempts
 // cannot be reconstructed from the current lifecycle row.
 func seedRunMetrics(db *sql.DB) error {
@@ -44,6 +67,7 @@ type RunMetric struct {
 type RunMetrics struct {
 	Finishes, Statuses []RunMetric
 	Tokens             map[string][2]int64 // gross, uncached
+	Visits             map[string][2]int64 // started, finished
 }
 
 // ReadSnapshot runs read-only queries on one SQLite transaction. The reader
@@ -73,7 +97,7 @@ func (s *Store) RunMetrics(ctx context.Context) (RunMetrics, error) {
 }
 
 func (r *Reader) RunMetrics(ctx context.Context) (RunMetrics, error) {
-	out := RunMetrics{Tokens: map[string][2]int64{}}
+	var out RunMetrics
 	for _, q := range []struct {
 		sql string
 		dst *[]RunMetric
@@ -98,18 +122,29 @@ func (r *Reader) RunMetrics(ctx context.Context) (RunMetrics, error) {
 			return out, err
 		}
 	}
-	rows, err := r.q.QueryContext(ctx, `SELECT project,gross,uncached FROM project_run_tokens`)
+	var err error
+	out.Tokens, err = r.projectMetricPairs(ctx, `SELECT project,gross,uncached FROM project_run_tokens`)
 	if err != nil {
 		return out, err
 	}
+	out.Visits, err = r.projectMetricPairs(ctx, `SELECT project,started,finished FROM project_visit_counts`)
+	return out, err
+}
+
+func (r *Reader) projectMetricPairs(ctx context.Context, query string) (map[string][2]int64, error) {
+	rows, err := r.q.QueryContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
 	defer rows.Close()
+	out := map[string][2]int64{}
 	for rows.Next() {
 		var p string
 		var v [2]int64
 		if err := rows.Scan(&p, &v[0], &v[1]); err != nil {
 			return out, err
 		}
-		out.Tokens[p] = v
+		out[p] = v
 	}
 	return out, rows.Err()
 }

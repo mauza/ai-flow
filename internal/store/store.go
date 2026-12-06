@@ -162,7 +162,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // SQLite: one writer; keeps busy errors away
-	if _, err := db.Exec(schema + comparisonSchema); err != nil {
+	if _, err := db.Exec(schema + comparisonSchema + visitMetricsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}

@@ -39,6 +39,8 @@ func (s *Server) collectMetrics(ctx context.Context, b *bytes.Buffer) error {
 		return err
 	}
 	runs, releases, holds := m.Runs, m.Releases, m.Holds
+	fmt.Fprintln(b, "# TYPE ai_flow_scheduler_heartbeat_timestamp_seconds gauge")
+	fmt.Fprintf(b, "ai_flow_scheduler_heartbeat_timestamp_seconds %d\n", m.SchedulerHeartbeat)
 	fmt.Fprintln(b, "# TYPE ai_flow_finished_runs_total counter")
 	for _, v := range runs.Finishes {
 		if cfg.Projects[v.Project] != nil {
@@ -67,6 +69,9 @@ func (s *Server) collectMetrics(ctx context.Context, b *bytes.Buffer) error {
 		{"shipped_changes_7d", "gauge", func(p string) int64 { return releases[p].Live7d }},
 		{"run_tokens_total", "counter", func(p string) int64 { return runs.Tokens[p][0] }},
 		{"run_uncached_tokens_total", "counter", func(p string) int64 { return runs.Tokens[p][1] }},
+		{"visits_started_total", "counter", func(p string) int64 { return runs.Visits[p][0] }},
+		{"visits_finished_total", "counter", func(p string) int64 { return runs.Visits[p][1] }},
+		{"dispatchable_work", "gauge", func(p string) int64 { return m.DispatchableWork[p] }},
 	} {
 		fmt.Fprintf(b, "# TYPE ai_flow_%s %s\n", f.name, f.typ)
 		for _, p := range projects {
