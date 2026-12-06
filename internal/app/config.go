@@ -21,16 +21,9 @@ import (
 	"github.com/mauza/ai-flow/internal/store"
 )
 
-// The catalog and projects live in the database (kv) once the server has
-// started: the first start seeds them from the config files, and the UI edits
-// them from then on. The environment always comes from the files.
-//
-// The config files still matter after that: a release bumps runtime images
-// there, and sync-catalog brings in new presets. So the files as last read are
-// kept too, and on each start every entry the files changed since then (a
-// model, preset, runtime, harness, grant, skill, planner setting or project)
-// replaces the database's version of that entry. Entries the files did not
-// change keep their UI edits.
+// The catalog and projects are served from SQLite and edited in Settings.
+// Startup reconciles the release and deployment baselines against those live
+// documents. Environment always comes from files.
 const (
 	kvCatalog      = "config/catalog"
 	kvProject      = "config/project/"
@@ -49,160 +42,184 @@ var CatalogSettings = []string{"planner", "defaults", "improvement"}
 
 // StoredConfig says how LoadStoredConfig arrived at the config it returned.
 type StoredConfig struct {
-	Seeded    bool     // first start: the database was filled from the files
-	FromFiles []string // entries the files changed since the last start, now in the database
+	Seeded    bool     // first start: the database was filled from the release and files
+	FromFiles []string // entries updated from the release or files since the last start
 	Protected []string // fields of applied improvement proposals kept over a file change to the same field
 	Error     string   // the file changes could not be applied; the database version is served
 }
 
-// LoadStoredConfig returns the config to serve: the files' environment with
-// the catalog and projects stored in the database, after taking in what
-// changed in the files since the last start.
+// LoadStoredConfig reconciles and validates all documents before committing
+// the live config and its baselines together.
 func LoadStoredConfig(ctx context.Context, st *store.Store, files *config.Config) (*config.Config, *StoredConfig, error) {
 	fileCat, fileProjects := files.Docs()
-	baseline := map[string]string{kvFilesCatalog: string(fileCat)}
+	release := files.EmbeddedCatalogYAML()
+	releases, err := readReleaseCatalogs(ctx, st, release)
+	if err != nil {
+		return nil, nil, err
+	}
+	set := map[string]string{kvFilesCatalog: string(fileCat)}
 	for name, d := range fileProjects {
-		baseline[kvFilesProject+name] = string(d)
+		set[kvFilesProject+name] = string(d)
 	}
 	if _, err := st.GetKV(ctx, kvRevisionsSince); errors.Is(err, store.ErrNotFound) {
-		if err := st.SetKV(ctx, kvRevisionsSince, strconv.FormatInt(store.Now(), 10)); err != nil {
-			return nil, nil, err
-		}
+		set[kvRevisionsSince] = strconv.FormatInt(store.Now(), 10)
 	} else if err != nil {
 		return nil, nil, err
 	}
 	cat, err := st.GetKV(ctx, kvCatalog)
 	if errors.Is(err, store.ErrNotFound) {
-		set := map[string]string{kvCatalog: string(fileCat), kvSeededAt: strconv.FormatInt(store.Now(), 10)}
+		next, err := seedConfig(files, releases)
+		if err != nil {
+			return nil, nil, err
+		}
+		doc, _ := next.Docs()
+		set[kvCatalog], set[kvSeededAt] = string(doc), strconv.FormatInt(store.Now(), 10)
 		for name, d := range fileProjects {
 			set[kvProject+name] = string(d)
 		}
-		maps.Copy(set, baseline)
-		if err := st.WriteKV(ctx, set, nil); err != nil {
+		releases.save(set, release)
+		if err := st.WriteKV(ctx, set, []string{kvFilesError}); err != nil {
 			return nil, nil, err
 		}
-		return files, &StoredConfig{Seeded: true}, nil
+		files.Publish(next)
+		return next, &StoredConfig{Seeded: true}, nil
 	}
 	if err != nil {
 		return nil, nil, err
 	}
-	projects, err := st.ListKV(ctx, kvProject)
+	dbProjects, err := readProjectDocs(ctx, st, kvProject)
 	if err != nil {
 		return nil, nil, err
 	}
-	dbProjects := map[string]string{}
-	for k, v := range projects {
-		dbProjects[strings.TrimPrefix(k, kvProject)] = v
+	prevCat, err := st.GetKV(ctx, kvFilesCatalog)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, nil, err
+	}
+	noFileBaseline := errors.Is(err, store.ErrNotFound)
+	prev, err := readProjectDocs(ctx, st, kvFilesProject)
+	if err != nil {
+		return nil, nil, err
+	}
+	if noFileBaseline {
+		// No history of file edits: track them from here, not as new edits.
+		prevCat = string(fileCat)
+		for name, d := range fileProjects {
+			prev[name] = string(d)
+		}
+	}
+	appliedKV, err := st.ListKV(ctx, kvImpApplied)
+	if err != nil {
+		return nil, nil, err
+	}
+	protected := map[string]*appliedFields{}
+	for k, raw := range appliedKV {
+		var f *appliedFields
+		if err := json.Unmarshal([]byte(raw), &f); err != nil || f == nil {
+			return nil, nil, fmt.Errorf("invalid applied improvement %s: %q", k, raw)
+		}
+		for _, path := range f.Fields {
+			if len(path) == 0 {
+				return nil, nil, fmt.Errorf("invalid applied improvement %s: empty field path", k)
+			}
+		}
+		protected[strings.TrimPrefix(k, kvImpApplied)] = f
+	}
+
+	merged, mergedProjects, changed, err := mergeFileChanges(cat, dbProjects, prevCat, prev, string(fileCat), fileProjects, protected, releases)
+	var next *config.Config
+	if err == nil {
+		next, err = files.WithDocs([]byte(merged), docList(mergedProjects))
 	}
 	report := &StoredConfig{}
-	prevDocs, prevProjectDocs := cat, dbProjects
-	prevCat, err := st.GetKV(ctx, kvFilesCatalog)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		// No record of the files yet: start tracking them from here.
-		if err := st.WriteKV(ctx, baseline, nil); err != nil {
-			return nil, nil, err
-		}
-	case err != nil:
-		return nil, nil, err
-	default:
-		prevProjects, err := st.ListKV(ctx, kvFilesProject)
-		if err != nil {
-			return nil, nil, err
-		}
-		prev := map[string]string{}
-		for k, v := range prevProjects {
-			prev[strings.TrimPrefix(k, kvFilesProject)] = v
-		}
-		appliedKV, _ := st.ListKV(ctx, kvImpApplied)
-		protected := map[string]*appliedFields{}
-		for k, raw := range appliedKV {
-			var f appliedFields
-			if err := json.Unmarshal([]byte(raw), &f); err != nil {
-				return nil, nil, fmt.Errorf("applied improvement %s: %w", k, err)
-			}
-			protected[strings.TrimPrefix(k, kvImpApplied)] = &f
-		}
-		merged, mergedProjects, changed, err := mergeFileChanges(cat, dbProjects, prevCat, prev, string(fileCat), fileProjects, protected)
-		var mergedConfig *config.Config
-		if err == nil && len(changed) > 0 {
-			mergedConfig, err = files.WithDocs([]byte(merged), docList(mergedProjects))
-		}
-		if err != nil {
-			// Keep serving the database version, and retry on the next start.
-			report.Error = fmt.Sprintf("changes in the config files (%s) were not applied: %v", strings.Join(changed, ", "), err)
-			st.SetKV(ctx, kvFilesError, report.Error)
-			break
-		}
-		set := maps.Clone(baseline)
-		var del []string
-		for _, k := range slices.Sorted(maps.Keys(protected)) {
-			f := protected[k]
-			if len(f.Fields) == 0 {
-				del = append(del, kvImpApplied+k) // the files caught up
-				continue
-			}
-			for _, path := range f.Conflicts {
-				report.Protected = append(report.Protected, k+" "+strings.Join(path, "."))
-			}
-			set[kvImpApplied+k] = f.json()
-		}
-		if len(changed) > 0 {
-			set[kvCatalog] = merged
-			for name := range dbProjects {
-				if _, ok := mergedProjects[name]; !ok {
-					del = append(del, kvProject+name)
-				}
-			}
-			for name, d := range mergedProjects {
-				set[kvProject+name] = d
-			}
-			cat, dbProjects = merged, mergedProjects
-			report.FromFiles = changed
-		}
-		for name := range prev {
-			if _, ok := fileProjects[name]; !ok {
-				del = append(del, kvFilesProject+name)
-			}
-		}
-		del = append(del, kvFilesError)
-		var superseded []string
-		var revisions []*store.PromptRevision
-		if mergedConfig != nil {
-			if before, err := files.WithDocs([]byte(prevDocs), docList(prevProjectDocs)); err == nil {
-				superseded = comparisonTargetsChanged(before, mergedConfig)
-				revisions = promptRevisions(before, mergedConfig, "config files", "", "")
-			} else {
-				// A file update can repair an invalid stored config. Don't
-				// trust comparisons for entries the merge had to replace.
-				for _, entry := range changed {
-					if name, ok := strings.CutPrefix(entry, "presets "); ok {
-						superseded = append(superseded, TargetKey(TargetPreset, name))
-					} else if entry == "settings planner" {
-						superseded = append(superseded, TargetKey(TargetPlanner, "guidance"))
-					}
-				}
-			}
-		}
-		if err := st.WriteConfig(ctx, set, del, superseded, revisions); err != nil {
-			return nil, nil, err
-		}
-	}
-	next, err := files.WithDocs([]byte(cat), docList(dbProjects))
 	if err != nil {
-		return nil, nil, fmt.Errorf("stored catalog and projects (edit them in the UI or clear the config/ keys to reseed from files): %w", err)
+		// Keep serving the database version, and retry on the next start.
+		report.Error = fmt.Sprintf("changes in the catalog or config files (%s) were not applied: %v", strings.Join(changed, ", "), err)
+		next, err = files.WithDocs([]byte(cat), docList(dbProjects))
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s; stored config is also invalid: %w", report.Error, err)
+		}
+		if err := st.SetKV(ctx, kvFilesError, report.Error); err != nil {
+			return nil, nil, err
+		}
+		files.Publish(next)
+		return next, report, nil
 	}
-	delHolds, err := inactiveLimitHoldKeys(ctx, st, next)
+
+	del, err := inactiveLimitHoldKeys(ctx, st, next)
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(delHolds) > 0 {
-		if err := st.WriteKV(ctx, nil, delHolds); err != nil {
-			return nil, nil, err
+	del = append(del, kvFilesError)
+	for _, k := range slices.Sorted(maps.Keys(protected)) {
+		f := protected[k]
+		if len(f.Fields) == 0 {
+			del = append(del, kvImpApplied+k)
+			continue
 		}
+		for _, path := range f.Conflicts {
+			report.Protected = append(report.Protected, k+" "+strings.Join(path, "."))
+		}
+		set[kvImpApplied+k] = f.json()
+	}
+	for name := range prev {
+		if _, ok := fileProjects[name]; !ok {
+			del = append(del, kvFilesProject+name)
+		}
+	}
+	var superseded []string
+	var revisions []*store.PromptRevision
+	if len(changed) > 0 {
+		set[kvCatalog] = merged
+		for name := range dbProjects {
+			if _, ok := mergedProjects[name]; !ok {
+				del = append(del, kvProject+name)
+			}
+		}
+		for name, d := range mergedProjects {
+			set[kvProject+name] = d
+		}
+		report.FromFiles = changed
+		if before, err := files.WithDocs([]byte(cat), docList(dbProjects)); err == nil {
+			superseded = comparisonTargetsChanged(before, next)
+			revisions = promptRevisions(before, next, "config files", "", "")
+		} else {
+			// A change can repair invalid stored references. Don't trust
+			// comparisons for entries the merge had to replace.
+			for _, entry := range changed {
+				if name, ok := strings.CutPrefix(entry, "presets "); ok {
+					superseded = append(superseded, TargetKey(TargetPreset, name))
+				} else if entry == "settings planner" {
+					superseded = append(superseded, TargetKey(TargetPlanner, "guidance"))
+				}
+			}
+		}
+	}
+	releases.save(set, release)
+	if err := st.WriteConfig(ctx, set, del, superseded, revisions); err != nil {
+		return nil, nil, err
 	}
 	files.Publish(next)
 	return next, report, nil
+}
+
+func readProjectDocs(ctx context.Context, st *store.Store, prefix string) (map[string]string, error) {
+	rows, err := st.ListKV(ctx, prefix)
+	if err != nil {
+		return nil, err
+	}
+	docs := make(map[string]string, len(rows))
+	for key, doc := range rows {
+		name := strings.TrimPrefix(key, prefix)
+		var project config.Project
+		if err := yaml.UnmarshalStrict([]byte(doc), &project); err != nil {
+			return nil, fmt.Errorf("decode %s: %w", key, err)
+		}
+		if name == "" || project.Metadata.Name != name {
+			return nil, fmt.Errorf("decode %s: project metadata.name does not match the key", key)
+		}
+		docs[name] = doc
+	}
+	return docs, nil
 }
 
 // appliedFields marks the fields of a config entry that applied improvement
@@ -317,16 +334,23 @@ func keepHarnessInstructions(db, file any) any {
 	return next
 }
 
-// mergeFileChanges applies to the database's documents every entry the files
-// changed between prev and now, except the protected fields (by
-// "section/name"). It returns the merged documents and the changed entries
+// mergeFileChanges reconciles changed file and release entries into the live
+// documents, retaining protected fields (by "section/name"). It returns the
+// merged documents and the changed entries
 // ("models gpt-6-luna", "projects web-games").
-func mergeFileChanges(dbCat string, dbProjects map[string]string, prevCat string, prevProjects map[string]string, fileCat string, fileProjects map[string][]byte, protected map[string]*appliedFields) (string, map[string]string, []string, error) {
+func mergeFileChanges(dbCat string, dbProjects map[string]string, prevCat string, prevProjects map[string]string, fileCat string, fileProjects map[string][]byte, protected map[string]*appliedFields, releases *releaseCatalogs) (string, map[string]string, []string, error) {
 	var db, prev, now map[string]any
 	for _, x := range []struct {
 		src string
 		dst *map[string]any
 	}{{dbCat, &db}, {prevCat, &prev}, {fileCat, &now}} {
+		var typed config.Catalog
+		if err := yaml.UnmarshalStrict([]byte(x.src), &typed); err != nil {
+			return "", nil, nil, err
+		}
+		if typed.Kind != "Catalog" {
+			return "", nil, nil, fmt.Errorf("expected kind Catalog, got %q", typed.Kind)
+		}
 		if err := yaml.Unmarshal([]byte(x.src), x.dst); err != nil {
 			return "", nil, nil, err
 		}
@@ -340,6 +364,33 @@ func mergeFileChanges(dbCat string, dbProjects map[string]string, prevCat string
 			f.Fields, f.Conflicts = nil, nil
 		}
 	}
+	merge := func(section, name string, d map[string]any) {
+		v, ok := d[name]
+		before, after, take := releases.sources(section, name, catalogValue{v, ok},
+			catalogEntry(prev, section, name), catalogEntry(now, section, name))
+		key := section + "/" + name
+		f := protected[key]
+		if !take {
+			f.reconcile(v, before.value, after.value)
+			return
+		}
+		changed = append(changed, section+" "+name)
+		if !after.set {
+			dropped(key)
+			delete(d, name)
+			return
+		}
+		// The protection overlay mutates mappings; don't change either source.
+		value := after.value
+		if m, ok := value.(map[string]any); ok && (f != nil || section == "harnesses") {
+			value = cloneCatalogMap(m)
+		}
+		value = f.keep(v, before.value, value)
+		if section == "harnesses" {
+			value = keepHarnessInstructions(v, value)
+		}
+		d[name] = value
+	}
 	for _, section := range CatalogSections {
 		d, _ := db[section].(map[string]any)
 		if d == nil {
@@ -347,45 +398,23 @@ func mergeFileChanges(dbCat string, dbProjects map[string]string, prevCat string
 		}
 		p, _ := prev[section].(map[string]any)
 		n, _ := now[section].(map[string]any)
-		for _, name := range unionKeys(p, n) {
-			pv, inPrev := p[name]
-			nv, inNow := n[name]
-			f := protected[section+"/"+name]
-			if inPrev == inNow && sameJSON(pv, nv) {
-				f.reconcile(d[name], pv, nv)
-				continue
-			}
-			changed = append(changed, section+" "+name)
-			if inNow {
-				merged := f.keep(d[name], pv, nv)
-				if section == "harnesses" {
-					merged = keepHarnessInstructions(d[name], merged)
-				}
-				d[name] = merged
-			} else {
-				dropped(section + "/" + name)
-				delete(d, name)
-			}
+		keys := unionKeys(p, n)
+		if releases != nil {
+			old, _ := releases.previous[section].(map[string]any)
+			cur, _ := releases.current[section].(map[string]any)
+			keys = append(keys, unionKeys(old, cur)...)
+			slices.Sort(keys)
+			keys = slices.Compact(keys)
+		}
+		for _, name := range keys {
+			merge(section, name, d)
 		}
 		if len(d) > 0 {
 			db[section] = d
 		}
 	}
 	for _, key := range CatalogSettings {
-		pv, inPrev := prev[key]
-		nv, inNow := now[key]
-		f := protected["settings/"+key]
-		if inPrev == inNow && sameJSON(pv, nv) {
-			f.reconcile(db[key], pv, nv)
-			continue
-		}
-		changed = append(changed, "settings "+key)
-		if inNow {
-			db[key] = f.keep(db[key], pv, nv)
-		} else {
-			dropped("settings/" + key)
-			delete(db, key)
-		}
+		merge("settings", key, db)
 	}
 	merged := maps.Clone(dbProjects)
 	names := map[string]bool{}
@@ -440,6 +469,16 @@ func mergeFileChanges(dbCat string, dbProjects map[string]string, prevCat string
 	}
 	out, err := yaml.Marshal(db)
 	return string(out), merged, changed, err
+}
+
+func cloneCatalogMap(m map[string]any) map[string]any {
+	out := maps.Clone(m)
+	for key, value := range m {
+		if child, ok := value.(map[string]any); ok {
+			out[key] = cloneCatalogMap(child)
+		}
+	}
+	return out
 }
 
 func unionKeys(a, b map[string]any) []string {

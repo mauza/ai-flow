@@ -317,17 +317,24 @@ This reporting is read-only and includes existing drafts even when
 `spec.review.drafts: false`. The changelog uses PR state when the entry is written,
 not at the end of the reporting period.
 
-**Where it lives at runtime.** On its first start the server copies the
-catalog and projects into its database and serves them from there; the UI's
-Settings page edits them, each change checked against the whole config and
-applied live. On later starts, every entry that changed in the files since the
-previous start (a release bumping a runtime image, a synced preset) replaces
-that entry in the database. The exception is a field that an applied improvement
-proposal set: it keeps the applied value, and if the files change that field too,
-Settings reports it until both agree. The environment always comes from the files.
+**Where it lives at runtime.** The server seeds the database with the binary's
+catalog defaults, the deployment overrides, and the file-defined projects. Settings
+edits the stored documents live. On restart, a changed file entry replaces its stored
+entry; removing a catalog override restores the binary's default if one exists. An
+unchanged override keeps its value, and a binary update changes only entries that
+still match their previous defaults, not deliberate Settings edits or deletions.
+Applied improvement fields keep their existing protection against file edits;
+Settings reports conflicting changes until the values agree. Environment always
+comes from files.
 
 The kind setup lives in `deploy/config`; `deploy/local/environment.yaml` layers
-local-process mode on top.
+local-process mode on top. The server validates its embedded `deploy/config/catalog.yaml`
+before opening the database. The embedded document must be self-contained: use inline
+preset prompts and skill files. A deployment Catalog is optional; if supplied, the last
+Catalog document supplies the overrides, by named entry or whole setting (not a deep
+merge). The effective config must still have the upstreams and MCP servers used by its
+models and grants. Standalone `validate` and `plan` continue to use the supplied files,
+not the server's database or embedded defaults. See [catalog adoption and rollback](LOOPS.md#catalog-adoption-and-rollback).
 
 The checked-in catalog offers `gpt-6.1-sol` (the streaming default planner),
 `gpt-6-luna` and `gpt-6-astra` on the `home` upstream, which points at OpenAI

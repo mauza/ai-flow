@@ -413,8 +413,8 @@ variable `IMAGE_REGISTRY` and the secrets `REGISTRY_USERNAME` and `REGISTRY_PASS
 the deployment follows the newest timestamp tag (for example Argo CD Image Updater with
 the newest-build strategy), and `rollback.yml` (variables `HARBOR_API` and
 `HARBOR_PROJECT`) untags a bad release so the deployment falls back. Runtime images that
-end in `${AI_FLOW_IMAGE_TAG}` move with the control plane; catalog changes still reach the
-deployment through its config files. For scheduler and visit-progress checks,
+end in `${AI_FLOW_IMAGE_TAG}` move with the control plane, and catalog defaults ship in
+that same binary. For scheduler and visit-progress checks,
 see the [self-soak example](../examples/self-soak/) for the tested queries and
 how to bootstrap, activate, verify, and reverse them.
 
@@ -429,3 +429,30 @@ What to expect:
   or `/api/version` failing) for N minutes after a new tag appeared, untag that tag (the
   same call as `rollback.yml`) so the deployment falls back to the previous release. It
   must run outside the cluster's control plane, and N must exceed a normal restart.
+
+### Catalog adoption and rollback
+
+- Before adopting, take a verified database backup and keep the deployment config
+  revision. Start the first catalog-aware binary with the existing files. With no
+  `config/embedded/catalog` key, it records the running release as its first baseline.
+  File entries identical to that release are tracked as copies. Older copies it cannot
+  identify are kept as overrides; review them before removing any. Existing Settings
+  edits and deliberate file overrides do not have to be re-entered.
+- Once the first baseline is recorded and entries meant to follow releases are either
+  recognized copies or absent from the deployment Catalog, stop syncing the repository
+  catalog into the deployment for those entries. Keep environment, projects,
+  site-specific overrides, and any image pins that do not follow the release tag under
+  deployment management. Check startup logs and Settings (`files_error`) after adoption.
+  Fix invalid config or restore unreadable ownership metadata from backup rather than
+  deleting the keys to force adoption. A rejected merge leaves the last good baselines
+  available for retry.
+- Rolling back between catalog-aware binaries restores the target binary's defaults
+  for release-owned entries, even with unchanged copies in the files. It does not
+  undo deployment edits or Settings edits. A pre-adoption binary cannot reconcile the
+  embedded baseline: keep its complete deployment Catalog available and explicitly
+  restore the intended catalog values (or use the pre-adoption backup, which also
+  reverts newer database state). Do not assume switching only the image restores the
+  catalog on that older binary.
+- Saved flow and snapshot formats are unchanged; real changes to live dependencies can
+  still cause configuration drift for active runs. Check those dependencies before a
+  release or rollback.

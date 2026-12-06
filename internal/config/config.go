@@ -37,6 +37,8 @@ type Config struct {
 	// The YAML documents this version was built from (see Docs).
 	catalogDoc  []byte
 	projectDocs map[string][]byte
+	// The release input is separate from the deployment documents.
+	embeddedCatalogDoc string
 }
 
 // Current returns the latest published version of this config. The UI edits
@@ -959,7 +961,11 @@ type AgentGuide struct {
 // earlier one, so a local override file can follow the shared directory.
 // Relative skill paths and prompt files resolve against the catalog's directory.
 func Load(paths ...string) (*Config, error) {
-	cfg := &Config{Projects: map[string]*Project{}, projectDocs: map[string][]byte{}}
+	return load("", paths...)
+}
+
+func load(release string, paths ...string) (*Config, error) {
+	cfg := &Config{Projects: map[string]*Project{}, projectDocs: map[string][]byte{}, embeddedCatalogDoc: release}
 	var files []string
 	for _, p := range paths {
 		st, err := os.Stat(p)
@@ -1031,7 +1037,10 @@ func Load(paths ...string) (*Config, error) {
 		}
 	}
 	if !haveCatalog {
-		return nil, fmt.Errorf("no Catalog document found in %s", strings.Join(paths, ", "))
+		if release == "" {
+			return nil, fmt.Errorf("no Catalog document found in %s", strings.Join(paths, ", "))
+		}
+		cfg.catalogDoc = []byte("kind: Catalog\n")
 	}
 	if !haveEnv {
 		cfg.Env = Environment{}
@@ -1040,8 +1049,10 @@ func Load(paths ...string) (*Config, error) {
 	if err := cfg.loadFiles(); err != nil {
 		return nil, err
 	}
-	if err := cfg.check(); err != nil {
-		return nil, err
+	if release == "" {
+		if err := cfg.check(); err != nil {
+			return nil, err
+		}
 	}
 	inlined, err := inlineFiles(cfg.catalogDoc, &cfg.Catalog)
 	if err != nil {
@@ -1058,7 +1069,7 @@ func Load(paths ...string) (*Config, error) {
 // the result.
 func (c *Config) WithDocs(catalog []byte, projects [][]byte) (*Config, error) {
 	next := &Config{Env: c.Env, Dir: c.Dir, Projects: map[string]*Project{}, current: c.current,
-		catalogDoc: catalog, projectDocs: map[string][]byte{}}
+		catalogDoc: catalog, projectDocs: map[string][]byte{}, embeddedCatalogDoc: c.embeddedCatalogDoc}
 	if err := yaml.UnmarshalStrict(catalog, &next.Catalog); err != nil {
 		return nil, fmt.Errorf("catalog: %w", err)
 	}
@@ -1242,7 +1253,7 @@ func (c *Config) applyDefaults() {
 // loadFiles reads skill directories and preset prompt files into memory.
 func (c *Config) loadFiles() error {
 	for name, s := range c.Catalog.Skills {
-		if s.Path == "" {
+		if s == nil || s.Path == "" {
 			continue
 		}
 		root := filepath.Join(c.Dir, s.Path)
@@ -1266,7 +1277,7 @@ func (c *Config) loadFiles() error {
 		}
 	}
 	for name, p := range c.Catalog.Presets {
-		if p.PromptFile == "" || p.Prompt != "" {
+		if p == nil || p.PromptFile == "" || p.Prompt != "" {
 			continue
 		}
 		b, err := os.ReadFile(filepath.Join(c.Dir, p.PromptFile))
@@ -1342,88 +1353,23 @@ func (c *Config) check() error {
 			errs = append(errs, "llm.pacing.maxBoostConcurrency: must be non-negative")
 		}
 	}
+	errs = append(errs, c.Catalog.validationErrors()...)
 	for name, m := range c.Catalog.Models {
-		if _, ok := c.Env.LLM.Upstreams[m.Upstream]; !ok {
-			errs = append(errs, fmt.Sprintf("model %s: unknown upstream %q", name, m.Upstream))
-		}
-		if m.Model == "" {
-			errs = append(errs, fmt.Sprintf("model %s: model is required", name))
-		}
-		if m.ThinkingFormat != "" {
-			if !slices.Contains(ThinkingFormats, m.ThinkingFormat) {
-				errs = append(errs, fmt.Sprintf("model %s: thinking_format must be one of %s", name, strings.Join(ThinkingFormats, ", ")))
-			} else if !m.Reasoning {
-				errs = append(errs, fmt.Sprintf("model %s: thinking_format needs reasoning: true", name))
-			}
-		}
-		if m.MaxOutputTokens < 0 {
-			errs = append(errs, fmt.Sprintf("model %s: max_output_tokens must be positive", name))
-		}
-	}
-	if c.Catalog.Planner.Model != "" {
-		if _, ok := c.Catalog.Models[c.Catalog.Planner.Model]; !ok {
-			errs = append(errs, fmt.Sprintf("planner.model: unknown model %q", c.Catalog.Planner.Model))
-		}
-	}
-	if im := c.Catalog.Improvement; true {
-		if im.Model != "" {
-			if _, ok := c.Catalog.Models[im.Model]; !ok {
-				errs = append(errs, fmt.Sprintf("improvement.model: unknown model %q", im.Model))
-			}
-		}
-		if im.ImproverModel != "" {
-			if _, ok := c.Catalog.Models[im.ImproverModel]; !ok {
-				errs = append(errs, fmt.Sprintf("improvement.improver_model: unknown model %q", im.ImproverModel))
-			}
-		}
-		if im.SamplePct < 0 || im.SamplePct > 100 {
-			errs = append(errs, "improvement.sample_pct: must be between 0 and 100")
-		}
-		if im.MinFailures < 0 || im.MinFailures > 100 {
-			errs = append(errs, "improvement.min_failures: must be between 0 and 100")
-		}
-		if im.AutoApplyMaxPerDay < 0 {
-			errs = append(errs, "improvement.auto_apply_max_per_day: must not be negative")
-		}
-		seenRubric := map[string]bool{}
-		for i, rb := range im.Rubrics {
-			name := strings.TrimSpace(rb.Name)
-			if name == "" {
-				errs = append(errs, fmt.Sprintf("improvement.rubrics[%d]: name is required", i))
-				continue
-			}
-			if seenRubric[name] {
-				errs = append(errs, fmt.Sprintf("improvement.rubrics: duplicate rubric %q", name))
-			}
-			seenRubric[name] = true
-			if rb.Enabled == nil || *rb.Enabled {
-				if strings.TrimSpace(rb.Criteria) == "" {
-					errs = append(errs, fmt.Sprintf("improvement.rubrics[%s]: criteria is required", name))
-				}
+		if m != nil {
+			if _, ok := c.Env.LLM.Upstreams[m.Upstream]; !ok {
+				errs = append(errs, fmt.Sprintf("model %s: unknown upstream %q", name, m.Upstream))
 			}
 		}
 	}
 	for name, g := range c.Catalog.Grants {
-		switch g.Kind {
-		case GrantGit:
-			if g.URL == "" {
-				errs = append(errs, fmt.Sprintf("grant %s: url is required", name))
-			}
-		case GrantMCP:
+		if g != nil && g.Kind == GrantMCP {
 			if _, ok := c.Env.MCP.Servers[g.Server]; !ok {
 				errs = append(errs, fmt.Sprintf("grant %s: unknown mcp server %q", name, g.Server))
 			}
-		case GrantSecret:
-			if g.SecretRef == nil || (g.Env == "" && g.File == "") {
-				errs = append(errs, fmt.Sprintf("grant %s: secretRef and env are required", name))
-			}
-		case GrantEgress:
-		default:
-			errs = append(errs, fmt.Sprintf("grant %s: unknown kind %q", name, g.Kind))
 		}
 	}
 	for name, p := range c.Projects {
-		if g, ok := c.Catalog.Grants[p.Spec.Repo]; !ok || g.Kind != GrantGit {
+		if g, ok := c.Catalog.Grants[p.Spec.Repo]; !ok || g == nil || g.Kind != GrantGit {
 			errs = append(errs, fmt.Sprintf("project %s: repo %q is not a git grant", name, p.Spec.Repo))
 		}
 		if p.Spec.Start != "manual" && p.Spec.Start != "auto" {
@@ -1529,7 +1475,128 @@ func (c *Config) check() error {
 			}
 		}
 	}
-	for name, tpl := range c.Catalog.Templates {
+	if n := c.Env.Notify.Ntfy; n != nil && (n.URL == "" || n.Topic == "") {
+		errs = append(errs, "notify.ntfy: url and topic are required")
+	}
+	for _, ev := range c.Env.Notify.Events {
+		if !slices.Contains([]string{NotifyGate, NotifyStuck, NotifyFailed, NotifySucceeded}, ev) {
+			errs = append(errs, fmt.Sprintf("notify.events: unknown event %q (gate, stuck, failed, succeeded)", ev))
+		}
+	}
+	if c.Env.Notify.Digest != nil {
+		if _, _, err := c.Env.Notify.Digest.parse(); err != nil {
+			errs = append(errs, fmt.Sprintf("notify.digest: %v", err))
+		}
+	}
+	if len(errs) > 0 {
+		sort.Strings(errs)
+		return fmt.Errorf("config: %s", strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// validationErrors checks the catalog independently of deployment endpoints.
+func (cat *Catalog) validationErrors() []string {
+	var errs []string
+	for name, p := range cat.Presets {
+		if p == nil {
+			errs = append(errs, fmt.Sprintf("preset %s: entry is empty", name))
+		}
+	}
+	for name, s := range cat.Skills {
+		if s == nil {
+			errs = append(errs, fmt.Sprintf("skill %s: entry is empty", name))
+		}
+	}
+	for name, m := range cat.Models {
+		if m == nil {
+			errs = append(errs, fmt.Sprintf("model %s: entry is empty", name))
+			continue
+		}
+		if m.Upstream == "" {
+			errs = append(errs, fmt.Sprintf("model %s: upstream is required", name))
+		}
+		if m.Model == "" {
+			errs = append(errs, fmt.Sprintf("model %s: model is required", name))
+		}
+		if m.ThinkingFormat != "" {
+			if !slices.Contains(ThinkingFormats, m.ThinkingFormat) {
+				errs = append(errs, fmt.Sprintf("model %s: thinking_format must be one of %s", name, strings.Join(ThinkingFormats, ", ")))
+			} else if !m.Reasoning {
+				errs = append(errs, fmt.Sprintf("model %s: thinking_format needs reasoning: true", name))
+			}
+		}
+		if m.MaxOutputTokens < 0 {
+			errs = append(errs, fmt.Sprintf("model %s: max_output_tokens must be positive", name))
+		}
+	}
+	if cat.Planner.Model != "" {
+		if _, ok := cat.Models[cat.Planner.Model]; !ok {
+			errs = append(errs, fmt.Sprintf("planner.model: unknown model %q", cat.Planner.Model))
+		}
+	}
+	if im := cat.Improvement; true {
+		if im.Model != "" {
+			if _, ok := cat.Models[im.Model]; !ok {
+				errs = append(errs, fmt.Sprintf("improvement.model: unknown model %q", im.Model))
+			}
+		}
+		if im.ImproverModel != "" {
+			if _, ok := cat.Models[im.ImproverModel]; !ok {
+				errs = append(errs, fmt.Sprintf("improvement.improver_model: unknown model %q", im.ImproverModel))
+			}
+		}
+		if im.SamplePct < 0 || im.SamplePct > 100 {
+			errs = append(errs, "improvement.sample_pct: must be between 0 and 100")
+		}
+		if im.MinFailures < 0 || im.MinFailures > 100 {
+			errs = append(errs, "improvement.min_failures: must be between 0 and 100")
+		}
+		if im.AutoApplyMaxPerDay < 0 {
+			errs = append(errs, "improvement.auto_apply_max_per_day: must not be negative")
+		}
+		seenRubric := map[string]bool{}
+		for i, rb := range im.Rubrics {
+			name := strings.TrimSpace(rb.Name)
+			if name == "" {
+				errs = append(errs, fmt.Sprintf("improvement.rubrics[%d]: name is required", i))
+				continue
+			}
+			if seenRubric[name] {
+				errs = append(errs, fmt.Sprintf("improvement.rubrics: duplicate rubric %q", name))
+			}
+			seenRubric[name] = true
+			if rb.Enabled == nil || *rb.Enabled {
+				if strings.TrimSpace(rb.Criteria) == "" {
+					errs = append(errs, fmt.Sprintf("improvement.rubrics[%s]: criteria is required", name))
+				}
+			}
+		}
+	}
+	for name, g := range cat.Grants {
+		if g == nil {
+			errs = append(errs, fmt.Sprintf("grant %s: entry is empty", name))
+			continue
+		}
+		switch g.Kind {
+		case GrantGit:
+			if g.URL == "" {
+				errs = append(errs, fmt.Sprintf("grant %s: url is required", name))
+			}
+		case GrantMCP:
+			if g.Server == "" {
+				errs = append(errs, fmt.Sprintf("grant %s: server is required", name))
+			}
+		case GrantSecret:
+			if g.SecretRef == nil || (g.Env == "" && g.File == "") {
+				errs = append(errs, fmt.Sprintf("grant %s: secretRef and env are required", name))
+			}
+		case GrantEgress:
+		default:
+			errs = append(errs, fmt.Sprintf("grant %s: unknown kind %q", name, g.Kind))
+		}
+	}
+	for name, tpl := range cat.Templates {
 		if tpl == nil || strings.TrimSpace(tpl.Start) == "" || len(tpl.Nodes) == 0 {
 			errs = append(errs, fmt.Sprintf("template %s: start and nodes are required", name))
 			continue
@@ -1556,24 +1623,7 @@ func (c *Config) check() error {
 			}
 		}
 	}
-	if n := c.Env.Notify.Ntfy; n != nil && (n.URL == "" || n.Topic == "") {
-		errs = append(errs, "notify.ntfy: url and topic are required")
-	}
-	for _, ev := range c.Env.Notify.Events {
-		if !slices.Contains([]string{NotifyGate, NotifyStuck, NotifyFailed, NotifySucceeded}, ev) {
-			errs = append(errs, fmt.Sprintf("notify.events: unknown event %q (gate, stuck, failed, succeeded)", ev))
-		}
-	}
-	if c.Env.Notify.Digest != nil {
-		if _, _, err := c.Env.Notify.Digest.parse(); err != nil {
-			errs = append(errs, fmt.Sprintf("notify.digest: %v", err))
-		}
-	}
-	if len(errs) > 0 {
-		sort.Strings(errs)
-		return fmt.Errorf("config: %s", strings.Join(errs, "; "))
-	}
-	return nil
+	return errs
 }
 
 func orName(s, fallback string) string {

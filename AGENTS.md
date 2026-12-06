@@ -32,8 +32,9 @@ Autonomous path (preferred): merge to `main` and CI (`release` job) pushes the f
 as `<IMAGE_REGISTRY>/<image>:YYYYMMDD-HHMMSS` and `:sha-<full sha>` (skipped for
 `product/`-only pushes and when repo variable `IMAGE_REGISTRY` is unset). Argo CD Image
 Updater follows the newest timestamp tag; runtime images in the catalog use
-`:${AI_FLOW_IMAGE_TAG}` so they follow the control plane. Preset/template/skill changes in
-`deploy/config/catalog.yaml` still need `sync-catalog.py` in home-k8s (step 4). ai-flow's own
+`:${AI_FLOW_IMAGE_TAG}` so they follow the control plane. After
+[catalog adoption](docs/LOOPS.md#catalog-adoption-and-rollback), shipped defaults follow the
+binary without `sync-catalog.py`; keep deliberate deployment overrides. ai-flow's own
 release flow (project `deploy.versions: [{url: http://ai-flow:8080/api/version, field: commit}]`)
 waits for `/api/version` to report the merged sha, then soaks. Bad build: run the
 `rollback.yml` workflow with the full sha; it untags the timestamp tags so Image Updater
@@ -54,9 +55,9 @@ sha, so these pins are the only thing that deploys them):
    A restart interrupts in-flight planning; a change to the snapshot fingerprint format
    fails active runs, so ship that only with no queued/running/waiting runs. Agent steps
    survive a restart.
-4. If presets, skills, harnesses or defaults changed: in home-k8s
-   `apps/ai-flow/sync-catalog.py ~/Projects/ai-flow-release`, review `git diff`, ship it in
-   the same commit as the pins.
+4. Only for a binary that predates catalog adoption: if presets, skills, harnesses or
+   defaults changed, run `apps/ai-flow/sync-catalog.py ~/Projects/ai-flow-release` in
+   home-k8s, review `git diff`, and ship it in the same commit as the pins.
 5. Bump pins in home-k8s, all in ONE commit (config needing a new binary must not land
    before it). Read the current pins first, never reuse the sha you last deployed:
    ```sh
@@ -76,7 +77,8 @@ sha, so these pins are the only thing that deploys them):
 - `ship-pin` ends with `argo-wait ai-flow` (Synced+Healthy, running images); then
   `curl -s http://ai-flow:8080/healthz` → `ok`, `curl -s http://ai-flow:8080/api/version` shows the commit, and
   `k -n ai-flow get deploy ai-flow -o jsonpath='{..image}'` shows the new tag.
-- Config merge: pod log `took entries ...` lists applied config.yaml entries; conflicts show as `files_error`.
+- Config merge: the pod log `took catalog or project changes ...` lists applied entries;
+  conflicts show as `files_error`.
 - A sealed-secret change can land after the pin bump restarted the pod: compare times,
   then `k -n ai-flow rollout restart deploy/ai-flow`.
 
