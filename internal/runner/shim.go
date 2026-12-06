@@ -35,6 +35,9 @@ type Shim struct {
 	client   *http.Client
 	sleep    func(context.Context, time.Duration) error
 
+	modelCallsUsed     context.Context
+	markModelCallsUsed context.CancelFunc
+
 	mu           sync.Mutex
 	current      int
 	calls        int
@@ -81,6 +84,7 @@ func NewShim(access *protocol.LLMAccess, grant string) *Shim {
 		stop:     make(chan struct{}),
 	}
 	if l := s.limits(); l != nil && l.ModelCalls != nil {
+		s.modelCallsUsed, s.markModelCallsUsed = context.WithCancel(context.Background())
 		// Do not replay a POST on redirect outside the admission loop.
 		s.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
@@ -506,19 +510,26 @@ func (s *Shim) waitForModelCall(ctx context.Context, d time.Duration) (*upstream
 	if stop := s.checkModelCall(false); stop != nil {
 		return stop, nil
 	}
-	if err := s.sleep(ctx, d); err != nil {
-		// Another request may have used the last slot during backoff.
-		if stop := s.checkModelCall(false); stop != nil {
-			return stop, nil
-		}
-		return nil, err
+	if s.modelCallsUsed == nil {
+		return nil, s.sleep(ctx, d)
 	}
-	return nil, nil
+	// Wake pending retries when another dispatch spends the final slot.
+	// That dispatch itself can still finish without a stop.
+	waitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopWake := context.AfterFunc(s.modelCallsUsed, cancel)
+	defer stopWake()
+	err := s.sleep(waitCtx, d)
+	if stop := s.checkModelCall(false); stop != nil {
+		return stop, nil
+	}
+	return nil, err
 }
 
 // Check before backoff too, but reserve a slot only at dispatch.
 func (s *Shim) checkModelCall(dispatch bool) *upstreamErr {
-	if l := s.limits(); l == nil || l.ModelCalls == nil {
+	l := s.limits()
+	if l == nil || l.ModelCalls == nil {
 		return nil
 	}
 	s.mu.Lock()
@@ -531,6 +542,9 @@ func (s *Shim) checkModelCall(dispatch bool) *upstreamErr {
 	}
 	if dispatch {
 		s.dispatches++
+		if s.dispatches == *l.ModelCalls {
+			s.markModelCallsUsed()
+		}
 	}
 	return nil
 }

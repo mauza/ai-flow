@@ -287,6 +287,45 @@ func TestShimModelCallCapCountsLimitAttempts(t *testing.T) {
 	}
 }
 
+func TestShimModelCallCapInterruptsBackoff(t *testing.T) {
+	for _, action := range []string{flow.ActRetry, flow.ActWait} {
+		t.Run(action, func(t *testing.T) {
+			u := &upstream{script: []func(http.ResponseWriter){fail(429, "", "slow down")}}
+			s, _ := newTestShim(t, u, &flow.LLMConfig{
+				Limits: &flow.Limits{ModelCalls: new(2)},
+				OnLimit: map[string]*flow.OnLimit{
+					flow.LimitRateLimited: {Action: action},
+				},
+			}, "a")
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			waiting := make(chan struct{})
+			s.sleep = func(ctx context.Context, _ time.Duration) error {
+				close(waiting)
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			result := make(chan error, 1)
+			go func() {
+				_, err := s.Complete(ctx, map[string]any{"messages": []any{}})
+				result <- err
+			}()
+			select {
+			case <-waiting:
+			case <-ctx.Done():
+				t.Fatal("first request did not enter backoff")
+			}
+			if err := call(s); err != nil {
+				t.Fatalf("concurrent request could not use the final slot: %v", err)
+			}
+			err := <-result
+			if ctx.Err() != nil || err == nil || err.Error() != "llm budget_exceeded: model-call limit 2 reached" || len(u.models) != 2 {
+				t.Fatalf("want immediate model-call exhaustion with two dispatches, got %v (context: %v, dispatches: %v)", err, ctx.Err(), u.models)
+			}
+		})
+	}
+}
+
 func TestShimModelCallCapSurvivesTokenGrace(t *testing.T) {
 	u := &upstream{}
 	s, _ := newTestShim(t, u, &flow.LLMConfig{Limits: &flow.Limits{Tokens: 10, ModelCalls: new(2)}}, "a")

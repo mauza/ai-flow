@@ -565,7 +565,9 @@ func TestAgentModelCallBudget(t *testing.T) {
 			}
 			pi := filepath.Join(t.TempDir(), "fake-pi")
 			if err := os.WriteFile(pi, []byte(fmt.Sprintf(`#!/usr/bin/env python3
-import json, os, urllib.request
+import json, os, sys, urllib.request
+if '-c' in sys.argv:
+    open(os.environ['AI_FLOW_RESULT'] + '.nudged', 'w').close()
 with open(os.path.join(os.environ['PI_CODING_AGENT_DIR'], 'models.json')) as f:
     url = json.load(f)['providers']['ai-flow']['baseUrl']
 request = urllib.request.Request(url + '/chat/completions',
@@ -601,8 +603,13 @@ if %d:
 			if calls != tc.calls {
 				t.Errorf("provider received %d model calls, want %d", calls, tc.calls)
 			}
+			if tc.name == "no_room_for_nudge" {
+				if _, err := os.Stat(filepath.Join(r.work, "flow", "result.json.nudged")); !os.IsNotExist(err) {
+					t.Errorf("finish nudge must not start after the final slot: marker stat error %v", err)
+				}
+			}
 			if tc.exhausted {
-				if res.Outcome != "" || res.Outputs["limit"] != flow.LimitBudgetExceeded || !strings.HasPrefix(res.Error, flow.LimitBudgetExceeded+": ") {
+				if res.Outcome != "" || res.Outputs["limit"] != flow.LimitBudgetExceeded || res.Error != "budget_exceeded: model-call limit 2 reached" {
 					t.Errorf("want terminal budget_exceeded result, got %+v", res)
 				}
 			} else if res.Error != "" || res.Outcome != "done" || res.Summary != "work completed" || res.Outputs["limit"] != nil {
