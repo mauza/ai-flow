@@ -156,9 +156,26 @@ type LLMConfig struct {
 }
 
 type Limits struct {
-	Tokens int     `json:"tokens,omitempty"`
-	USD    float64 `json:"usd,omitempty"`
-	Turns  int     `json:"turns,omitempty"`
+	Tokens     int     `json:"tokens,omitempty"`
+	USD        float64 `json:"usd,omitempty"`
+	Turns      int     `json:"turns,omitempty"`
+	ModelCalls *int    `json:"model_calls,omitempty"` // nil means unset, not zero
+}
+
+// ValidateModelCallHarness checks that the configured harness uses the shim
+// for model calls. Custom opencode settings can replace the generated routing.
+func ValidateModelCallHarness(name string, settings map[string]any) error {
+	switch name {
+	case "pi", "codex":
+		return nil
+	case "opencode":
+		if len(settings) == 0 {
+			return nil
+		}
+		return fmt.Errorf("model_calls requires opencode without custom harness settings")
+	default:
+		return fmt.Errorf("harness %q cannot enforce model_calls", name)
+	}
 }
 
 // Limit kinds understood by on_limit.

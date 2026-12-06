@@ -185,6 +185,9 @@ func cloneNode(n *flow.Node) *flow.Node {
 	c := *n
 	if n.LLM != nil {
 		l := *n.LLM
+		if l.Limits != nil {
+			l.Limits = cloneLimits(l.Limits)
+		}
 		c.LLM = &l
 	}
 	return &c
@@ -285,8 +288,7 @@ func fillLLM(dst, src *flow.LLMConfig) {
 		dst.Thinking = src.Thinking
 	}
 	if dst.Limits == nil && src.Limits != nil {
-		l := *src.Limits
-		dst.Limits = &l
+		dst.Limits = cloneLimits(src.Limits)
 	} else if dst.Limits != nil && src.Limits != nil {
 		// Limits merge per field: raising tokens keeps the default turn cap.
 		if dst.Limits.Tokens == 0 {
@@ -297,6 +299,9 @@ func fillLLM(dst, src *flow.LLMConfig) {
 		}
 		if dst.Limits.Turns == 0 {
 			dst.Limits.Turns = src.Limits.Turns
+		}
+		if dst.Limits.ModelCalls == nil && src.Limits.ModelCalls != nil {
+			dst.Limits.ModelCalls = new(*src.Limits.ModelCalls)
 		}
 	}
 	if len(src.OnLimit) > 0 {
@@ -428,14 +433,21 @@ func cloneLLM(src *flow.LLMConfig) *flow.LLMConfig {
 	l := *src
 	l.Fallbacks = append([]string(nil), src.Fallbacks...)
 	if src.Limits != nil {
-		limits := *src.Limits
-		l.Limits = &limits
+		l.Limits = cloneLimits(src.Limits)
 	}
 	if src.OnLimit != nil {
 		l.OnLimit = map[string]*flow.OnLimit{}
 		for k, v := range src.OnLimit {
 			l.OnLimit[k] = v
 		}
+	}
+	return &l
+}
+
+func cloneLimits(src *flow.Limits) *flow.Limits {
+	l := *src
+	if src.ModelCalls != nil {
+		l.ModelCalls = new(*src.ModelCalls)
 	}
 	return &l
 }

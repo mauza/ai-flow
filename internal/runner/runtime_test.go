@@ -541,6 +541,84 @@ func TestPushRetriesWhileTheProxyIsDown(t *testing.T) {
 	}
 }
 
+func TestAgentModelCallBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+		work, calls  int
+		exhausted    bool
+	}{
+		{"exhausted", `{"limits":{"model_calls":2}}`, 3, 2, true},
+		{"below_cap", `{"limits":{"model_calls":2}}`, 1, 1, false},
+		{"exact_cap", `{"limits":{"model_calls":2}}`, 2, 2, false},
+		{"no_room_for_nudge", `{"limits":{"model_calls":2}}`, 2, 2, true},
+		{"omitted", `{}`, 3, 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := &upstream{}
+			srv := httptest.NewServer(u)
+			defer srv.Close()
+
+			// The fake harness only finishes after every required model call succeeds.
+			finish := 1
+			if tc.name == "no_room_for_nudge" {
+				finish = 0
+			}
+			pi := filepath.Join(t.TempDir(), "fake-pi")
+			if err := os.WriteFile(pi, []byte(fmt.Sprintf(`#!/usr/bin/env python3
+import json, os, sys, urllib.request
+if '-c' in sys.argv:
+    open(os.environ['AI_FLOW_RESULT'] + '.nudged', 'w').close()
+with open(os.path.join(os.environ['PI_CODING_AGENT_DIR'], 'models.json')) as f:
+    url = json.load(f)['providers']['ai-flow']['baseUrl']
+request = urllib.request.Request(url + '/chat/completions',
+    data=b'{"model":"m","messages":[{"role":"user","content":"continue"}]}',
+    headers={'Content-Type': 'application/json'})
+for _ in range(%d):
+    with urllib.request.urlopen(request, timeout=5) as response:
+        response.read()
+if %d:
+    with open(os.environ['AI_FLOW_RESULT'], 'w') as f:
+        json.dump({'outcome': 'done', 'summary': 'work completed'}, f)
+`, tc.work, finish)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("AI_FLOW_PI", pi)
+
+			// Decode the runner's wire config so this regression builds before the
+			// opt-in field exists in flow.Limits.
+			var cfg flow.LLMConfig
+			if err := json.Unmarshal([]byte(tc.config), &cfg); err != nil {
+				t.Fatal(err)
+			}
+			r := runtimeRunner(t)
+			r.b.Type = flow.TypeAgent
+			r.b.Outcomes = []string{"done"}
+			r.b.LLM = &protocol.LLMAccess{BaseURL: srv.URL, Models: []protocol.ModelInfo{{Name: "m"}}, Config: &cfg}
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			res := r.runAgent(ctx)
+			u.mu.Lock()
+			calls := len(u.models)
+			u.mu.Unlock()
+			if calls != tc.calls {
+				t.Errorf("provider received %d model calls, want %d", calls, tc.calls)
+			}
+			if tc.name == "no_room_for_nudge" {
+				if _, err := os.Stat(filepath.Join(r.work, "flow", "result.json.nudged")); !os.IsNotExist(err) {
+					t.Errorf("finish nudge must not start after the final slot: marker stat error %v", err)
+				}
+			}
+			if tc.exhausted {
+				if res.Outcome != "" || res.Outputs["limit"] != flow.LimitBudgetExceeded || res.Error != "budget_exceeded: model-call limit 2 reached" {
+					t.Errorf("want terminal budget_exceeded result, got %+v", res)
+				}
+			} else if res.Error != "" || res.Outcome != "done" || res.Summary != "work completed" || res.Outputs["limit"] != nil {
+				t.Errorf("want normal completion, got %+v", res)
+			}
+		})
+	}
+}
+
 // An agent out of token budget gets one short turn to report what it has
 // instead of failing with nothing.
 func TestAgentReportsAfterBudgetStop(t *testing.T) {
@@ -574,5 +652,20 @@ sleep 30
 	}
 	if time.Since(start) > 20*time.Second {
 		t.Fatal("the budget stop did not end the first session")
+	}
+}
+
+func TestAgentModelCallCapRejectsUnsupportedHarness(t *testing.T) {
+	for _, name := range []string{"antigravity", "opencode"} {
+		t.Run(name, func(t *testing.T) {
+			r := runtimeRunner(t)
+			r.b.Harness = name
+			r.b.Agent = &protocol.AgentSetup{Settings: map[string]any{"provider": map[string]any{}}}
+			r.b.LLM = &protocol.LLMAccess{Models: []protocol.ModelInfo{{Name: "m"}},
+				Config: &flow.LLMConfig{Limits: &flow.Limits{ModelCalls: new(2)}}}
+			if res := r.runAgent(context.Background()); !strings.Contains(res.Error, "model_calls") || !strings.Contains(res.Error, name) {
+				t.Fatalf("expected model_calls configuration error, got %+v", res)
+			}
+		})
 	}
 }

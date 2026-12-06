@@ -48,6 +48,18 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 	if b.LLM == nil || len(b.LLM.Models) == 0 {
 		return &protocol.Result{Error: "agent node has no model"}
 	}
+	if cfg := b.LLM.Config; cfg != nil && cfg.Limits != nil && cfg.Limits.ModelCalls != nil {
+		if *cfg.Limits.ModelCalls <= 0 {
+			return &protocol.Result{Error: "model_calls must be a positive integer"}
+		}
+		var settings map[string]any
+		if b.Agent != nil {
+			settings = b.Agent.Settings
+		}
+		if err := flow.ValidateModelCallHarness(name, settings); err != nil {
+			return &protocol.Result{Error: err.Error()}
+		}
+	}
 	shim := NewShim(b.LLM, b.Grant)
 	shimURL, err := shim.Start()
 	if err != nil {
@@ -125,6 +137,9 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 	limitTries, limitWaited := map[string]int{}, time.Duration(0)
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
+			if shim.checkModelCall(false) != nil {
+				break
+			}
 			prompt = fmt.Sprintf("You have not called %s yet. Call %s now with the outcome (one of: %s), a short summary, and the outputs.", finish, finish, strings.Join(b.Outcomes, ", "))
 			r.progress("Asking the agent to finish")
 		}
@@ -172,7 +187,7 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 	// Out of token or turn budget: one short last turn to report what it has. A
 	// read-only web-games investigation hit its 3M cap after mapping most of
 	// the repo and returned nothing at all.
-	if st := stop(); st != nil && st.Kind == flow.LimitBudgetExceeded && st.Action == flow.ActFail && ctx.Err() == nil {
+	if st := stop(); st != nil && st.Kind == flow.LimitBudgetExceeded && !st.hard && st.Action == flow.ActFail && ctx.Err() == nil {
 		if _, err := os.Stat(resultPath); err != nil {
 			limit := 0 // the run's own budget stops steps without limits too
 			if b.LLM.Config != nil && b.LLM.Config.Limits != nil {

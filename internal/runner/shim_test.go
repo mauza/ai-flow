@@ -257,3 +257,110 @@ func TestShimCacheAwareTokenLimit(t *testing.T) {
 		t.Fatalf("4th call should trip effective token cap: %+v", st)
 	}
 }
+
+func TestShimModelCallCapCountsLimitAttempts(t *testing.T) {
+	for _, action := range []string{flow.ActRetry, flow.ActWait, flow.ActFallback} {
+		t.Run(action, func(t *testing.T) {
+			rejected := fail(429, "", "slow down")
+			u := &upstream{script: []func(http.ResponseWriter){rejected, rejected}}
+			s, slept := newTestShim(t, u, &flow.LLMConfig{
+				Limits: &flow.Limits{ModelCalls: new(2)},
+				OnLimit: map[string]*flow.OnLimit{
+					flow.LimitRateLimited:    {Action: action},
+					flow.LimitBudgetExceeded: {Action: flow.ActOutcome},
+				},
+			}, "first", "second", "third")
+			if err := call(s); err == nil {
+				t.Fatal("expected budget exhaustion")
+			}
+			st := s.StopInfo()
+			if st == nil || st.Kind != flow.LimitBudgetExceeded || st.result().Outcome != flow.OutcomeLimit || s.Grace(1000) {
+				t.Fatalf("expected hard, routable budget exhaustion, got %+v", st)
+			}
+			if len(u.models) != 2 || (action == flow.ActFallback && u.models[1] != "second") {
+				t.Fatalf("dispatched to %v", u.models)
+			}
+			if action != flow.ActFallback && len(*slept) != 1 {
+				t.Fatalf("must not wait for a request that cannot be dispatched: %v", *slept)
+			}
+		})
+	}
+}
+
+func TestShimModelCallCapInterruptsBackoff(t *testing.T) {
+	for _, action := range []string{flow.ActRetry, flow.ActWait} {
+		t.Run(action, func(t *testing.T) {
+			u := &upstream{script: []func(http.ResponseWriter){fail(429, "", "slow down")}}
+			s, _ := newTestShim(t, u, &flow.LLMConfig{
+				Limits: &flow.Limits{ModelCalls: new(2)},
+				OnLimit: map[string]*flow.OnLimit{
+					flow.LimitRateLimited: {Action: action},
+				},
+			}, "a")
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			waiting := make(chan struct{})
+			s.sleep = func(ctx context.Context, _ time.Duration) error {
+				close(waiting)
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			result := make(chan error, 1)
+			go func() {
+				_, err := s.Complete(ctx, map[string]any{"messages": []any{}})
+				result <- err
+			}()
+			select {
+			case <-waiting:
+			case <-ctx.Done():
+				t.Fatal("first request did not enter backoff")
+			}
+			if err := call(s); err != nil {
+				t.Fatalf("concurrent request could not use the final slot: %v", err)
+			}
+			err := <-result
+			if ctx.Err() != nil || err == nil || err.Error() != "llm budget_exceeded: model-call limit 2 reached" || len(u.models) != 2 {
+				t.Fatalf("want immediate model-call exhaustion with two dispatches, got %v (context: %v, dispatches: %v)", err, ctx.Err(), u.models)
+			}
+		})
+	}
+}
+
+func TestShimModelCallCapSurvivesTokenGrace(t *testing.T) {
+	u := &upstream{}
+	s, _ := newTestShim(t, u, &flow.LLMConfig{Limits: &flow.Limits{Tokens: 10, ModelCalls: new(2)}}, "a")
+	if err := call(s); err != nil || !s.Grace(1000) {
+		t.Fatalf("expected token grace with one slot left: call error %v, stop %+v", err, s.StopInfo())
+	}
+	if err := call(s); err != nil {
+		t.Fatalf("the last slot should be usable during grace: %v", err)
+	}
+	if err := call(s); err == nil || s.StopInfo() == nil || !s.StopInfo().hard || len(u.models) != 2 {
+		t.Fatalf("grace must not reset or raise the model-call cap: call error %v, stop %+v, dispatched %v", err, s.StopInfo(), u.models)
+	}
+}
+
+func TestShimModelCallCapConcurrentAdmission(t *testing.T) {
+	release := make(chan struct{})
+	entered := make(chan struct{})
+	u := &upstream{script: []func(http.ResponseWriter){func(w http.ResponseWriter) {
+		close(entered)
+		<-release
+		ok(10)(w)
+	}}}
+	s, _ := newTestShim(t, u, &flow.LLMConfig{Limits: &flow.Limits{ModelCalls: new(1)}}, "a")
+	first := make(chan error, 1)
+	go func() { first <- call(s) }()
+	<-entered
+	// The first request is still running. Its slot must already be spent.
+	if err := call(s); err == nil || s.StopInfo() == nil || s.StopInfo().Kind != flow.LimitBudgetExceeded {
+		t.Errorf("second request should exhaust the cap: %v", err)
+	}
+	close(release)
+	if err := <-first; err != nil {
+		t.Errorf("first request did not complete: %v", err)
+	}
+	if len(u.models) != 1 {
+		t.Fatalf("dispatched %d times, want one", len(u.models))
+	}
+}
