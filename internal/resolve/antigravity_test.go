@@ -100,6 +100,63 @@ spec:
 	}
 }
 
+func TestValidateEffectiveHarnessEffort(t *testing.T) {
+	cfg := antigravityTestConfig(t)
+	cfg.Env.LLM.Upstreams["test-proxy"] = config.Upstream{}
+	cfg.Catalog.Models["gemini-4-neon-proxied"] = &config.Model{
+		Upstream: "test-proxy", Model: "gemini-4-neon-high", Reasoning: true, ThinkingFormat: "reasoning_effort",
+	}
+	for _, tc := range []struct {
+		name, model, harness, thinking string
+		invalid                        bool
+	}{
+		{"supported_antigravity_pair", "gemini-4-neon-high", "antigravity", "high", false},
+		{"unsupported_antigravity_effort", "gemini-4-neon-high", "antigravity", "xhigh", true},
+		{"same_slug_and_effort_on_pi", "gemini-4-neon-proxied", "pi", "xhigh", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The selection is inherited, and the direct model selects its harness automatically.
+			f, err := flow.Parse([]byte(`apiVersion: ai-flow/v1alpha1
+kind: Flow
+metadata: {name: harness-effort, project: sandbox}
+spec:
+  start: review
+  defaults:
+    model: ` + tc.model + `
+    llm: {thinking: ` + tc.thinking + `}
+  nodes:
+    review:
+      type: agent
+      prompt: Review the result.
+      outcomes: [ok]
+      next: {ok: $success}
+`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := Resolve(f, cfg)
+			n := r.Nodes["review"]
+			if n.Harness != tc.harness || n.LLM.Model != tc.model || n.LLM.Thinking != tc.thinking {
+				t.Fatalf("fixture resolved to harness=%q model=%q thinking=%q", n.Harness, n.LLM.Model, n.LLM.Thinking)
+			}
+			issues := Validate(r, cfg)
+			if !tc.invalid {
+				if HasErrors(issues) {
+					t.Errorf("valid selection rejected: %v", issues)
+				}
+				return
+			}
+			for _, issue := range issues {
+				if issue.Severity == Error && issue.Node == "review" && strings.Contains(issue.Message, tc.harness) &&
+					strings.Contains(issue.Message, tc.model) && strings.Contains(issue.Message, tc.thinking) {
+					return
+				}
+			}
+			t.Errorf("want validation error identifying review, %s and %s/%s; got %v", tc.harness, tc.model, tc.thinking, issues)
+		})
+	}
+}
+
 func TestAntigravityAgentAllowsPiFallback(t *testing.T) {
 	cfg := antigravityTestConfig(t)
 	proxy := cfg.Catalog.Planner.Model
