@@ -1,9 +1,12 @@
 package resolve
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/mauza/ai-flow/internal/antigravity"
 	"github.com/mauza/ai-flow/internal/config"
 	"github.com/mauza/ai-flow/internal/flow"
 )
@@ -102,6 +105,7 @@ spec:
 
 func TestValidateEffectiveHarnessEffort(t *testing.T) {
 	cfg := antigravityTestConfig(t)
+	cache := selectionTestCache(t, "gemini-4-neon-high Gemini 4 Neon (High)")
 	cfg.Env.LLM.Upstreams["test-proxy"] = config.Upstream{}
 	cfg.Catalog.Models["gemini-4-neon-proxied"] = &config.Model{
 		Upstream: "test-proxy", Model: "gemini-4-neon-high", Reasoning: true, ThinkingFormat: "reasoning_effort",
@@ -139,7 +143,7 @@ spec:
 			if n.Harness != tc.harness || n.LLM.Model != tc.model || n.LLM.Thinking != tc.thinking {
 				t.Fatalf("fixture resolved to harness=%q model=%q thinking=%q", n.Harness, n.LLM.Model, n.LLM.Thinking)
 			}
-			issues := Validate(r, cfg)
+			issues := append(Validate(r, cfg), ModelSelectionIssues(r, cfg, cache)...)
 			if !tc.invalid {
 				if HasErrors(issues) {
 					t.Errorf("valid selection rejected: %v", issues)
@@ -195,6 +199,74 @@ spec:
 			}
 			if tc.wantError != "" && (!HasErrors(issues) || !strings.Contains(issues[0].String(), tc.wantError)) {
 				t.Fatalf("expected %q, got %v", tc.wantError, issues)
+			}
+		})
+	}
+}
+
+func selectionTestCache(t *testing.T, listing string) *antigravity.ModelCache {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "agy")
+	script := "#!/bin/sh\n[ \"$1\" = models ] || exit 1\ncat <<'MODELS'\n" + listing + "\nMODELS\n"
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_SELECTION_RESOLVE_AUTH", `{"token":"dummy"}`)
+	cache := antigravity.NewModelCache()
+	cache.Refresh(t.Context(), []antigravity.UpstreamProbe{{Name: "antigravity", Binary: bin, AuthEnv: "TEST_SELECTION_RESOLVE_AUTH"}}, nil)
+	return cache
+}
+
+func TestValidateHarnessFallbackSelection(t *testing.T) {
+	cfg := antigravityTestConfig(t)
+	const direct = "gemini-4-neon-high"
+	cfg.Catalog.Models["gemini-primary-alias"] = &config.Model{
+		Upstream: "antigravity", Model: "gemini-other-max", Reasoning: true, ThinkingFormat: "reasoning_effort",
+	}
+	cfg.Catalog.Models["gemini-proxy-alias"] = &config.Model{
+		Upstream: "home", Model: direct, Reasoning: true, ThinkingFormat: "reasoning_effort",
+	}
+	cfg.Catalog.Presets["selection-test"] = &config.Preset{Node: flow.Node{
+		Type: flow.TypeAgent, Model: "gemini-primary-alias", Prompt: "Review the result.",
+		LLM: &flow.LLMConfig{Thinking: "high"}, Outcomes: []string{"done"},
+	}}
+	cache := selectionTestCache(t, "gemini-other-max Other (Max)\n"+direct+" Neon (High)")
+	cfg.Catalog.Models["gemini-no-effort"] = &config.Model{Upstream: "antigravity", Model: direct}
+	for _, tc := range []struct {
+		name, fallback string
+		invalid        bool
+	}{
+		{"direct", direct, true},
+		{"direct without an effort flag", "gemini-no-effort", false},
+		{"pi handoff", "gemini-proxy-alias", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := flow.Parse([]byte(`apiVersion: ai-flow/v1alpha1
+kind: Flow
+metadata: {name: harness-fallback, project: sandbox}
+spec:
+  start: review
+  nodes:
+    review:
+      uses: preset/selection-test
+      llm: {thinking: max, fallbacks: [` + tc.fallback + `]}
+      next: {done: $success}
+`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := Resolve(f, cfg)
+			if issues := Validate(r, cfg); HasErrors(issues) {
+				t.Fatalf("fixture failed static validation: %v", issues)
+			}
+			issues := ModelSelectionIssues(r, cfg, cache)
+			if !tc.invalid && len(issues) == 0 {
+				return
+			}
+			if !tc.invalid || len(issues) != 1 || issues[0].Node != "review" || issues[0].Field != "llm.fallbacks" ||
+				!strings.Contains(issues[0].Message, `harness "antigravity"`) || !strings.Contains(issues[0].Message, tc.fallback) ||
+				!strings.Contains(issues[0].Message, `effort "max"`) {
+				t.Fatalf("unexpected selection issues: %v", issues)
 			}
 		})
 	}

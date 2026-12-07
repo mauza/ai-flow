@@ -132,7 +132,7 @@ func (c *ModelCache) Refresh(ctx context.Context, upstreams []UpstreamProbe, con
 
 		var missing []string
 		for _, slug := range configured[up.Name] {
-			if !avail[slug] {
+			if _, out := selectionUnavailable(avail, up.Name, slug, ""); out {
 				missing = append(missing, slug)
 			}
 		}
@@ -145,14 +145,58 @@ func (c *ModelCache) Refresh(ctx context.Context, upstreams []UpstreamProbe, con
 	}
 }
 
-// Unavailable reports whether slug is absent from the cached `agy models` set
-// for upstream. Returns false when upstream has no cached set yet (fail-open).
+// Unavailable checks a model selection with no explicit effort.
 func (c *ModelCache) Unavailable(upstream, slug string) (string, bool) {
+	return c.SelectionUnavailable(upstream, slug, "")
+}
+
+// SelectionUnavailable checks the last successful listing for this upstream.
+// Agy accepts family names as well as concrete variant slugs. With --effort,
+// it selects an advertised variant in that family.
+func (c *ModelCache) SelectionUnavailable(upstream, slug, effort string) (string, bool) {
 	c.mu.RLock()
 	avail := c.models[upstream]
 	c.mu.RUnlock()
-	if len(avail) == 0 || avail[slug] {
+	return selectionUnavailable(avail, upstream, slug, effort)
+}
+
+// Effort names from agy --help. The listing, not this vocabulary, decides
+// which efforts a particular model supports.
+var effortLevels = []string{"low", "medium", "high", "xhigh", "max"}
+
+func selectionUnavailable(avail map[string]bool, upstream, slug, effort string) (string, bool) {
+	// Provider URLs describe custom models outside the account listing.
+	if len(avail) == 0 || strings.Contains(slug, "://") {
 		return "", false
 	}
-	return fmt.Sprintf("model %q is not offered by `agy models` on upstream %q", slug, upstream), true
+	base := slug
+	if avail[slug] {
+		for _, level := range effortLevels {
+			if family, ok := strings.CutSuffix(slug, "-"+level); ok {
+				base = family
+				break
+			}
+		}
+	}
+	var offered []string
+	for _, level := range effortLevels {
+		if avail[base+"-"+level] {
+			offered = append(offered, level)
+		}
+	}
+	if !avail[slug] && len(offered) == 0 {
+		return fmt.Sprintf("model slug %q is not offered by `agy models` on upstream %q; choose a listed model", slug, upstream), true
+	}
+	if effort != "" && len(offered) > 0 && !slices.Contains(offered, effort) {
+		return fmt.Sprintf("`agy models` on upstream %q offers effort %s for %q; set llm.thinking to an offered level or omit it", upstream, strings.Join(offered, ", "), base), true
+	}
+	return "", false
+}
+
+// AgentEffort is the value the direct agent harness passes to --effort.
+func AgentEffort(thinking string, reasoning bool, format string) string {
+	if reasoning && format == "reasoning_effort" {
+		return thinking
+	}
+	return ""
 }

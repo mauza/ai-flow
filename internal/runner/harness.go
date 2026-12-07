@@ -507,8 +507,10 @@ func (antigravityHarness) args(s *agentSession, prompt string, resume bool) []st
 		slug = m.Name
 	}
 	args := []string{"-p", prompt, "--model", slug, "--output-format", "stream-json", "--disable-slash-commands"}
-	if th := s.thinking(); th != "" {
-		args = append(args, "--effort", th)
+	if cfg := s.b.LLM.Config; cfg != nil {
+		if th := antigravity.AgentEffort(cfg.Thinking, m.Reasoning, m.ThinkingFormat); th != "" {
+			args = append(args, "--effort", th)
+		}
 	}
 	if resume {
 		args = append(args, "--continue")

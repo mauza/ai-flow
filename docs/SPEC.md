@@ -262,6 +262,15 @@ its default level in its own `llm` block. When the shim falls back to a model
 with another format, it drops the thinking parameters (that model's default
 applies) and lowers the reply cap to the fallback's `max_output_tokens`.
 
+Antigravity agent steps pass `thinking` as `--effort` for models with
+`reasoning: true` and `thinking_format: reasoning_effort`. Selection validation
+uses the upstream's last successful `agy models` listing, including advertised
+effort variants. It checks the catalog model's upstream slug and the effort
+actually sent, including for direct fallbacks. It does not run a completion or
+apply Antigravity's model restrictions to Pi after a fallback handoff. An
+unprobed upstream or a selection outside the listing's scope (such as custom
+agent models) is not rejected on that basis.
+
 Two enforcement points: the **limit shim** in the pod (behaviour: retries,
 waits, fallbacks, token/turn/model-call limits) and the **LLM proxy** in the control plane
 (security: model allowlist from the grant, node `limits.usd`, flow `budget.usd`,

@@ -43,3 +43,28 @@ func TestModelCacheFlagsRetiredSlugAndFailsOpenOnError(t *testing.T) {
 		t.Fatal("offered slug should stay available")
 	}
 }
+
+func TestModelCacheChecksAdvertisedEffortVariants(t *testing.T) {
+	c := NewModelCache()
+	c.models["first"] = map[string]bool{"model-a-low": true, "model-a-high": true, "model-b-max": true}
+	c.models["second"] = map[string]bool{"model-a-xhigh": true}
+	for _, tc := range []struct {
+		upstream, slug, effort string
+		unavailable            bool
+	}{
+		{"first", "model-a", "", false},
+		{"first", "model-a", "low", false},
+		{"first", "model-a-high", "low", false},
+		{"first", "model-a-high", "xhigh", true},
+		{"first", "model-a-xhigh", "", true},
+		{"first", "model-b-max", "max", false},
+		{"second", "model-a", "xhigh", false},
+		{"second", "model-a", "low", true},
+		{"unprobed", "model-a", "xhigh", false},
+		{"first", "gemini-api://some-model", "xhigh", false},
+	} {
+		if reason, out := c.SelectionUnavailable(tc.upstream, tc.slug, tc.effort); out != tc.unavailable || (out && reason == "") {
+			t.Errorf("%s %s/%s: unavailable=%v (%s), want %v", tc.upstream, tc.slug, tc.effort, out, reason, tc.unavailable)
+		}
+	}
+}

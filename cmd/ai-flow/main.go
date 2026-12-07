@@ -258,6 +258,7 @@ func serverCmd(ctx context.Context, args []string) error {
 	pl.SetQuotaSummary(qt.PlannerSummary)
 	pl.SetUpstreamUnavailable(qt.Unavailable)
 	agyModels := antigravity.NewModelCache()
+	pl.SetModelSelections(agyModels)
 	refreshAgyModels := func(rctx context.Context) {
 		cur := cfg.Current()
 		var probes []antigravity.UpstreamProbe

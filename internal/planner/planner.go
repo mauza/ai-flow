@@ -16,6 +16,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
+	"github.com/mauza/ai-flow/internal/antigravity"
 	"github.com/mauza/ai-flow/internal/config"
 	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/github"
@@ -32,6 +33,7 @@ type Planner struct {
 	northStar        func(ctx context.Context, project string) string
 	unavailable      func(upstream string) (time.Time, bool)
 	modelUnavailable resolve.CheckModelAvailable
+	modelSelections  *antigravity.ModelCache
 }
 
 func New(cfg *config.Config, c *llm.Client, gh *github.Client) *Planner {
@@ -61,6 +63,11 @@ func (p *Planner) SetUpstreamUnavailable(fn func(upstream string) (time.Time, bo
 // the menu and rejected in generated flows.
 func (p *Planner) SetModelUnavailable(fn resolve.CheckModelAvailable) {
 	p.modelUnavailable = fn
+}
+
+// SetModelSelections attaches the cached capabilities for harness-aware validation.
+func (p *Planner) SetModelSelections(cache *antigravity.ModelCache) {
+	p.modelSelections = cache
 }
 
 type Request struct {
@@ -229,6 +236,9 @@ func (p *Planner) validate(src string, generated bool) []resolve.Issue {
 	}
 	issues := resolve.ValidatePlanned(resolved, cfg)
 	issues = append(issues, resolve.ModelQuotaIssues(resolved, cfg, p.unavailable)...)
+	if p.modelSelections != nil {
+		return append(issues, resolve.ModelSelectionIssues(resolved, cfg, p.modelSelections)...)
+	}
 	return append(issues, resolve.ModelAvailabilityIssues(resolved, cfg, p.modelUnavailable)...)
 }
 
