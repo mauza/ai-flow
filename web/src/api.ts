@@ -663,7 +663,7 @@ export interface Schedule {
   pacing_mode?: QuotaMode;
   pacing_reason?: string;
   next_due_at?: number;
-  state: { last_run_at?: number; retry_at?: number; last_status?: string; last_reason?: string; last_run_id?: string; last_task_id?: string };
+  state: { last_run_at?: number; retry_at?: number; last_status?: string; last_reason?: string; last_run_id?: string; last_task_id?: string; selection_blocked?: boolean };
 }
 
 // ---- improvement loop ----

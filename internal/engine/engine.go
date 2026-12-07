@@ -109,6 +109,7 @@ type Engine struct {
 	ledgerMu    sync.Mutex
 	northStar   func(ctx context.Context, project string) string
 	unavailable resolve.CheckUpstreamQuota
+	selections  *antigravity.ModelCache
 	taskCreator func(ctx context.Context, t ChildTask) (taskID string, created bool, err error)
 
 	polls    map[string]time.Time            // run/seq → last poll of a waiting action
@@ -135,6 +136,9 @@ func (e *Engine) SetHooks(h Hooks) { e.hooks = h }
 func (e *Engine) SetUpstreamUnavailable(check resolve.CheckUpstreamQuota) {
 	e.unavailable = check
 }
+
+// SetModelSelections attaches cached harness capabilities before serving run requests.
+func (e *Engine) SetModelSelections(cache *antigravity.ModelCache) { e.selections = cache }
 
 // SetNorthStar attaches a callback returning a project's product north star
 // (see internal/northstar), shown to every agent and llm step.
@@ -254,8 +258,13 @@ func permanent(err error) bool {
 
 func (e *Engine) handleError(ctx context.Context, r *store.Run, err error) {
 	slog.Error("reconcile run", "run", r.ID, "err", err)
-	if permanent(err) {
-		if finishErr := e.finish(ctx, r, store.RunFailed, err.Error()); finishErr != nil {
+	_, invalidSelection := errors.AsType[*ModelSelectionError](err)
+	if invalidSelection || permanent(err) {
+		cause := "other"
+		if invalidSelection {
+			cause = "validation"
+		}
+		if finishErr := e.finishWithCause(ctx, r, store.RunFailed, err.Error(), cause); finishErr != nil {
 			slog.Error("persist run failure", "run", r.ID, "err", finishErr)
 		}
 	}
@@ -287,8 +296,8 @@ func (e *Engine) CreateRun(ctx context.Context, flowName string, version int, ta
 		}
 		return nil, fmt.Errorf("flow has errors: %s", strings.Join(msgs, "; "))
 	}
-	if issues, _ := resolve.AdmitModels(res, cfg, e.unavailable); len(issues) > 0 {
-		return nil, &QuotaHoldError{Issues: issues}
+	if _, err := e.admitRunModels(res, cfg); err != nil {
+		return nil, err
 	}
 	if taskID == "" {
 		taskID = fv.TaskID
@@ -347,9 +356,9 @@ func (e *Engine) begin(ctx context.Context, r *store.Run) error {
 	if r.Resumes == 0 {
 		// Quota can change while the run waits for a slot. Only change the
 		// pinned bindings if every node can be admitted and the run starts.
-		issues, changed := resolve.AdmitModels(res, cfg, e.unavailable)
-		if len(issues) > 0 {
-			msg := (&QuotaHoldError{Issues: issues}).Error()
+		changed, err := e.admitRunModels(res, cfg)
+		if hold, ok := errors.AsType[*QuotaHoldError](err); ok {
+			msg := hold.Error()
 			if r.Error != msg {
 				if err := e.store.UpdateRun(ctx, r.ID, map[string]any{"error": msg}); err != nil {
 					return err
@@ -357,6 +366,9 @@ func (e *Engine) begin(ctx context.Context, r *store.Run) error {
 				e.publishRun(r)
 			}
 			return nil
+		}
+		if err != nil {
+			return err
 		}
 		if changed {
 			// Keep the pinned images and fingerprint version; only the set
@@ -371,6 +383,9 @@ func (e *Engine) begin(ctx context.Context, r *store.Run) error {
 			}
 		}
 	} else {
+		if err := e.validateModelSelections(res, cfg); err != nil {
+			return err
+		}
 		// A resume queued for a slot: its pending visit is where it goes on.
 		if v, err := e.store.LastVisit(ctx, r.ID); err == nil && v.Seq > r.ResumeSeq && v.Status == store.VisitPending {
 			if err := e.store.SetRunState(ctx, r, store.RunRunning, "", store.Now()); err != nil {
@@ -1342,6 +1357,7 @@ func (e *Engine) ResumeOn(ctx context.Context, runID string, version int, refres
 	}
 	var res *resolve.Resolved
 	var repin *store.Repin
+	cfg := e.cfg.Current()
 	if version == 0 && refresh {
 		version = r.FlowVersion
 	}
@@ -1350,12 +1366,11 @@ func (e *Engine) ResumeOn(ctx context.Context, runID string, version int, refres
 		if err != nil {
 			return nil, fmt.Errorf("%s v%d: %w", r.FlowName, version, err)
 		}
-		cfg := e.cfg.Current()
 		if res, err = resolveVersion(fv, cfg); err != nil {
 			return nil, fmt.Errorf("cannot resume on v%d: %w", version, err)
 		}
 		res.Base = r.Base // the run's branch was cut from it
-		if issues := resolve.Validate(res, e.cfg.Current()); resolve.HasErrors(issues) {
+		if issues := resolve.Validate(res, cfg); resolve.HasErrors(issues) {
 			return nil, fmt.Errorf("cannot resume on v%d: %v", version, issues)
 		}
 		snap, err := snapshot(res, cfg, 0)
@@ -1365,6 +1380,9 @@ func (e *Engine) ResumeOn(ctx context.Context, runID string, version int, refres
 		repin = &store.Repin{FlowVersion: version, Snapshot: snap}
 	} else if res, err = e.Resolved(ctx, r); err != nil {
 		return nil, fmt.Errorf("cannot resume: %w", err)
+	}
+	if err := e.validateModelSelections(res, cfg); err != nil {
+		return nil, err
 	}
 	if node == "" {
 		last, err := e.store.LastVisit(ctx, runID)

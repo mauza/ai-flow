@@ -39,6 +39,10 @@ func (l *selectionLauncher) Launch(ctx context.Context, spec engine.LaunchSpec) 
 		Binary: up.Binary, Model: m.Model, AuthEnv: up.AuthEnv,
 		Messages: []antigravity.Message{{Role: "user", Content: "Review the result."}},
 	})
+	if err == nil {
+		l.result = engine.JobStatus{State: engine.JobRunning}
+		return job, nil
+	}
 	if agyErr, ok := errors.AsType[*antigravity.Error](err); !ok || !agyErr.BadRequest {
 		return "", fmt.Errorf("fake model should reject the selection: %v", err)
 	}
@@ -118,7 +122,7 @@ printf '%%s\n' '{"status":"SUCCESS","response":"ok"}'
 		}
 
 		// Represent a flow saved before the provider retired the slug.
-		_, err := a.Store.SaveFlow(ctx, &store.FlowVersion{Name: name, Project: "sandbox", YAML: `apiVersion: ai-flow/v1alpha1
+		const src = `apiVersion: ai-flow/v1alpha1
 kind: Flow
 metadata: {name: harness-audit, project: sandbox}
 spec:
@@ -130,9 +134,24 @@ spec:
       prompt: Review the result.
       outcomes: [ok]
       next: {ok: $success}
-`})
+`
+		if _, err := a.Store.SaveFlow(ctx, &store.FlowVersion{Name: name, Project: "sandbox", YAML: src}); err != nil {
+			t.Fatal(err)
+		}
+
+		// A run admitted before discovery must also be checked when it gets a slot.
+		queued, err := a.Engine.CreateRun(ctx, name, 0, "")
 		if err != nil {
 			t.Fatal(err)
+		}
+		a.Engine.SetModelSelections(cache)
+		if _, err := a.Engine.CreateRun(ctx, name, 0, ""); !errors.As(err, new(*engine.ModelSelectionError)) {
+			t.Fatalf("manual start: want a model selection error, got %v", err)
+		}
+		a.Engine.Tick(ctx)
+		rejected, err := a.Store.GetRun(ctx, queued.ID)
+		if err != nil || rejected.Status != store.RunFailed || rejected.TerminalCause != "validation" || rejected.StartedAt != 0 {
+			t.Fatalf("queued run should fail validation before starting: %+v, %v", rejected, err)
 		}
 
 		tick := func(when string) ScheduleState {
@@ -146,8 +165,8 @@ spec:
 			if !strings.Contains(st.LastReason, "review") || !strings.Contains(st.LastReason, upstream) || !strings.Contains(st.LastReason, retired) {
 				t.Errorf("%s: want schedule diagnostic naming review, %s and %s, got %q (%s)", when, upstream, retired, st.LastReason, st.LastStatus)
 			}
-			if st.RetryAt != 0 {
-				t.Errorf("%s: invalid selection got a timed retry at %d", when, st.RetryAt)
+			if st.LastStatus != "error" || !st.SelectionBlocked || st.RetryAt != 0 {
+				t.Errorf("%s: want a configuration error without a timed retry, got %+v", when, st)
 			}
 			if st.LastRunID != "" {
 				t.Errorf("%s: invalid selection queued run %s", when, st.LastRunID)
@@ -167,8 +186,22 @@ spec:
 		first := tick("initial tick")
 		time.Sleep(time.Hour) // Past both the transient retry delay and the normal interval.
 		later := tick("later tick with unchanged configuration")
-		if first.LastReason != later.LastReason {
-			t.Errorf("later tick changed the selection diagnostic: %q -> %q", first.LastReason, later.LastReason)
+		if first != later {
+			t.Errorf("later tick changed blocked schedule state: %+v -> %+v", first, later)
+		}
+
+		if _, _, err := a.SaveFlow(ctx, name, strings.Replace(src, retired, offered, 1), "test", ""); err != nil {
+			t.Fatal(err)
+		}
+		a.tickSchedules(ctx)
+		a.Engine.Tick(ctx)
+		a.tickSchedules(ctx)
+		st := a.loadScheduleState(ctx, "sandbox", name)
+		if st.LastStatus != "started" || st.SelectionBlocked || st.LastRunID == "" || st.RetryAt != 0 {
+			t.Fatalf("corrected selection did not start: %+v", st)
+		}
+		if len(l.launches) != 1 || l.launches[0].model != offered {
+			t.Fatalf("want one launch on %q after correction, got %+v", offered, l.launches)
 		}
 	})
 }

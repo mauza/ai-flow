@@ -19,6 +19,7 @@ function fmtEvery(s: string): string {
 function due(s: Schedule): string {
   if (!s.enabled) return "disabled in config";
   if (s.paused) return "paused";
+  if (s.state.selection_blocked) return "blocked by model selection";
   if (s.pacing_mode === "hold") return "held by quota";
   const min = Math.round(((s.next_due_at ?? 0) - Date.now()) / 60_000);
   if (min < 1) return "due now";

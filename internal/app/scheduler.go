@@ -58,12 +58,13 @@ const scheduleRetry = 10 * time.Minute
 
 // ScheduleState tracks the last execution of one project schedule in KV.
 type ScheduleState struct {
-	LastRunAt  int64  `json:"last_run_at,omitempty"`
-	RetryAt    int64  `json:"retry_at,omitempty"`    // set while a skipped or failed trigger waits to be tried again
-	LastStatus string `json:"last_status,omitempty"` // started | skipped | error
-	LastReason string `json:"last_reason,omitempty"`
-	LastRunID  string `json:"last_run_id,omitempty"`
-	LastTaskID string `json:"last_task_id,omitempty"`
+	LastRunAt        int64  `json:"last_run_at,omitempty"`
+	RetryAt          int64  `json:"retry_at,omitempty"`    // set while a skipped or failed trigger waits to be tried again
+	LastStatus       string `json:"last_status,omitempty"` // started | skipped | error
+	LastReason       string `json:"last_reason,omitempty"`
+	LastRunID        string `json:"last_run_id,omitempty"`
+	LastTaskID       string `json:"last_task_id,omitempty"`
+	SelectionBlocked bool   `json:"selection_blocked,omitempty"` // recheck the selection, not the trigger
 }
 
 // ScheduleView combines a configured ProjectSchedule with its live runtime state.
@@ -225,7 +226,7 @@ func (a *App) ListSchedules(ctx context.Context, project string) []ScheduleView 
 			if sc.Task != nil {
 				view.TaskTitle = sc.Task.Title
 			}
-			if view.Enabled && !view.Paused && !dec.Hold {
+			if view.Enabled && !view.Paused && !dec.Hold && !st.SelectionBlocked {
 				view.NextDueAt = max(st.nextDue(effEvery), store.Now())
 			}
 			out = append(out, view)
@@ -281,6 +282,17 @@ func (a *App) triggerSchedule(ctx context.Context, project, name string, force, 
 		return a.runFleetSchedule(ctx, cfg, project, *sc, prev, force, tick)
 	}
 	defer a.schedMu.Unlock()
+	if tick && prev.SelectionBlocked && strings.TrimSpace(sc.Flow) != "" && a.Engine != nil {
+		// A blocked schedule revalidates against the latest saved flow,
+		// config and cached capabilities, but does not retry the trigger.
+		err := a.Engine.CheckRunModelSelections(ctx, sc.Flow)
+		if blocked, ok := errors.AsType[*engine.ModelSelectionError](err); ok {
+			if blocked.Error() == prev.LastReason {
+				return &prev, nil
+			}
+			return a.finishSchedule(ctx, project, *sc, prev, ScheduleState{}, err)
+		}
+	}
 	st, err := a.runSchedule(ctx, project, *sc, force, nil)
 	return a.finishSchedule(ctx, project, *sc, prev, st, err)
 }
@@ -351,7 +363,10 @@ func (a *App) finishSchedule(ctx context.Context, project string, sc config.Proj
 	}
 	if st.LastRunAt == 0 {
 		st.LastRunAt = prev.LastRunAt
-		st.RetryAt = store.Now() + min(scheduleRetry, sc.Every.Duration).Milliseconds()
+		_, st.SelectionBlocked = errors.AsType[*engine.ModelSelectionError](err)
+		if !st.SelectionBlocked {
+			st.RetryAt = store.Now() + min(scheduleRetry, sc.Every.Duration).Milliseconds()
+		}
 	}
 	if st.LastRunID == "" && st.LastTaskID == "" {
 		st.LastRunID, st.LastTaskID = prev.LastRunID, prev.LastTaskID
@@ -947,7 +962,7 @@ func (a *App) tickSchedules(ctx context.Context) {
 		for _, sc := range scheds {
 			st := a.loadScheduleState(ctx, pname, sc.Name)
 			effEvery, _, _ := a.schedulePacing(ctx, pname, sc)
-			if !a.scheduleLive(ctx, pname, &sc) || now < st.nextDue(effEvery) {
+			if !a.scheduleLive(ctx, pname, &sc) || (!st.SelectionBlocked && now < st.nextDue(effEvery)) {
 				continue
 			}
 			last[sc.Name] = st.LastRunAt

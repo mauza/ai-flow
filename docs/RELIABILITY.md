@@ -50,6 +50,13 @@ usable declared fallback, the run stays queued with the hold reason and does not
 occupy a slot. If a fallback is selected, its bindings are persisted with the
 start; the saved flow and pinned runtime images are unchanged.
 
+Run admission checks resolved model and effort selections against cached harness
+capabilities, including when a queued run gets a slot. An unsupported selection
+is a validation error, not a quota hold. A saved-flow schedule reports the error
+without a timed retry; subsequent ticks recheck the selection without attempting
+another start until it is valid. Saving a corrected flow or refreshing the
+capabilities can unblock it. Quota holds still use the normal retry delay.
+
 Existing databases migrate automatically. Legacy runs adopt the current
 configuration once, recording a `snapshot_adopted` event; their original
 configuration cannot be reconstructed. Image references and model identities
