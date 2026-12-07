@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"sigs.k8s.io/yaml"
+
 	"github.com/mauza/ai-flow/internal/antigravity"
 	"github.com/mauza/ai-flow/internal/config"
 	"github.com/mauza/ai-flow/internal/flow"
@@ -157,6 +159,61 @@ spec:
 				}
 			}
 			t.Errorf("want validation error identifying review, %s and %s/%s; got %v", tc.harness, tc.model, tc.thinking, issues)
+		})
+	}
+}
+
+func TestCustomModelsDoNotBypassBuiltInSelectionValidation(t *testing.T) {
+	cfg := antigravityTestConfig(t)
+	cache := selectionTestCache(t, "gemini-4-neon-high Neon (High)")
+	cfg.Catalog.Models["gemini-test-alias"] = &config.Model{
+		Upstream: "antigravity", Reasoning: true, ThinkingFormat: "reasoning_effort",
+	}
+	f, err := flow.Parse([]byte(`apiVersion: ai-flow/v1alpha1
+kind: Flow
+metadata: {name: custom-selection, project: sandbox}
+spec:
+  start: review
+  nodes:
+    review:
+      type: agent
+      model: gemini-test-alias
+      llm: {thinking: xhigh}
+      prompt: Review the result.
+      outcomes: [done]
+      next: {done: $success}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, slug, settings string
+		wantError            bool
+	}{
+		{"empty list, retired model", "gemini-retired", `customModels: []`, true},
+		{"empty list, unsupported effort", "gemini-4-neon-high", `customModels: []`, true},
+		{"unrelated entry, retired model", "gemini-retired", `customModels: [{modelId: custom-id}]`, true},
+		{"unrelated entry, unsupported effort", "gemini-4-neon-high", `customModels: [{modelId: custom-id}]`, true},
+		{"configured custom ID", "custom-id", `customModelsConfig: {customModels: {entry: {modelId: custom-id}}}`, false},
+		{"configured custom label", "Custom Label", `customModelsConfig: {customModels: {entry: {label: Custom Label}}}`, false},
+		{"unrelated configured model", "gemini-retired", `customModelsConfig: {customModels: {entry: {modelId: custom-id}}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var settings map[string]any
+			if err := yaml.Unmarshal([]byte(tc.settings), &settings); err != nil {
+				t.Fatal(err)
+			}
+			h := cfg.Catalog.Harnesses["antigravity"]
+			h.Settings = settings
+			cfg.Catalog.Harnesses["antigravity"] = h
+			cfg.Catalog.Models["gemini-test-alias"].Model = tc.slug
+			r := Resolve(f, cfg)
+			if issues := Validate(r, cfg); HasErrors(issues) {
+				t.Fatalf("fixture failed static validation: %v", issues)
+			}
+			if issues := ModelSelectionIssues(r, cfg, cache); HasErrors(issues) != tc.wantError {
+				t.Fatalf("want error=%v for %q, got %v", tc.wantError, tc.slug, issues)
+			}
 		})
 	}
 }

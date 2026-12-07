@@ -55,7 +55,9 @@ capabilities, including when a queued run gets a slot. An unsupported selection
 is a validation error, not a quota hold. A saved-flow schedule reports the error
 without a timed retry; subsequent ticks recheck the selection without attempting
 another start until it is valid. Saving a corrected flow or refreshing the
-capabilities can unblock it. Quota holds still use the normal retry delay.
+capabilities can unblock it. A capability refresh does not change active runs'
+pinned settings or revalidate their running jobs. Quota holds still use the
+normal retry delay.
 
 Existing databases migrate automatically. Legacy runs adopt the current
 configuration once, recording a `snapshot_adopted` event; their original

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -202,6 +203,25 @@ spec:
 		}
 		if len(l.launches) != 1 || l.launches[0].model != offered {
 			t.Fatalf("want one launch on %q after correction, got %+v", offered, l.launches)
+		}
+
+		// A later discovery refresh affects new admissions, not an active job
+		// or the run snapshot already pinned for it.
+		active, err := a.Store.GetRun(ctx, st.LastRunID)
+		if err != nil || active.Status != store.RunRunning || len(active.Snapshot) == 0 {
+			t.Fatalf("want a running job with a pinned snapshot: %+v, %v", active, err)
+		}
+		if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf '%s\\n' 'another-model  Another Model'\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cache.Refresh(ctx, []antigravity.UpstreamProbe{{Name: upstream, Binary: binary, AuthEnv: up.AuthEnv}}, nil)
+		if _, err := a.Engine.CreateRun(ctx, name, 0, ""); !errors.As(err, new(*engine.ModelSelectionError)) {
+			t.Fatalf("new run after refresh: want a model selection error, got %v", err)
+		}
+		a.Engine.Tick(ctx)
+		after, err := a.Store.GetRun(ctx, active.ID)
+		if err != nil || after.Status != store.RunRunning || !bytes.Equal(after.Snapshot, active.Snapshot) || len(l.launches) != 1 {
+			t.Fatalf("refresh disturbed the active run: %+v, launches=%v, err=%v", after, l.launches, err)
 		}
 	})
 }

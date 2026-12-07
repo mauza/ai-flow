@@ -40,8 +40,7 @@ func ModelSelectionIssues(r *Resolved, cfg *config.Config, models *antigravity.M
 			}
 			effort := ""
 			if n.Type == flow.TypeAgent {
-				// The listing does not include models supplied by agent settings.
-				if cfg.Catalog.Harnesses[harness].Settings["customModels"] != nil {
+				if isConfiguredCustomModel(cfg.Catalog.Harnesses[harness].Settings, m.Model) {
 					continue
 				}
 				effort = antigravity.AgentEffort(n.LLM.Thinking, m.Reasoning, m.ThinkingFormat)
@@ -57,4 +56,21 @@ func ModelSelectionIssues(r *Resolved, cfg *config.Config, models *antigravity.M
 		}
 	}
 	return issues
+}
+
+// The account listing does not include custom models defined in the agent's
+// settings.json. Only exempt a slug that names one of those entries.
+func isConfiguredCustomModel(settings map[string]any, slug string) bool {
+	if slug == "" {
+		return false
+	}
+	custom, _ := settings["customModelsConfig"].(map[string]any)
+	entries, _ := custom["customModels"].(map[string]any)
+	for _, value := range entries {
+		entry, _ := value.(map[string]any)
+		if entry["modelId"] == slug || entry["label"] == slug {
+			return true
+		}
+	}
+	return false
 }
