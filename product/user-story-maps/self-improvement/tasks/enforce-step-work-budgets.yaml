@@ -4,11 +4,11 @@ release: r1-measure-and-stop-waste
 order: 17
 persona: ai-flow
 story: As a product owner I want focused implementation and verification steps to stop at explicit work budgets so that avoidable model-call and token overruns do not consume the budget for shippable work.
-description: Recent grades found excessive token use across several focused changes, including more than 13 million tokens for an improvement evaluation and 5.8 million tokens for a self-soak task. A separate browser-QA investigation exceeded its timeout after 35 calls. The ledger already records a shipped improvement for bounding investigation scope; this card addresses enforceable per-step work limits rather than repeating investigation guidance.
+description: Recent grades found excessive token use across scoped changes, including more than 13 million tokens for an improvement evaluation and 5.8 million tokens for a self-soak task. PR #86 implemented per-visit model-call caps for agent steps, including stopping backoff when the cap is spent; it did not establish a general token budget or bound every model-backed step type.
 acceptance:
-  - Agent-step configuration supports an explicit bounded model-call or token budget, and execution stops with a distinct budget-exhausted result when that limit is reached.
-  - Existing saved flows without the new option retain their current behavior; configured limits are validated and propagated to the runner.
-  - Regression tests cover stopping at the limit, reporting the result, and preserving normal completion below the limit.
+  - Agent-step configuration supports an explicit maximum model-call count, validated and propagated to the runner.
+  - Execution stops dispatching calls when the configured cap is reached and reports a distinct budget-exhausted result.
+  - Regression tests cover stopping at the cap and normal completion below it; saved flows without the option retain existing behavior.
 metrics:
   - self-r1-done
 status: done
@@ -16,4 +16,4 @@ hypothesis: Enforced per-step work limits will cap avoidable spend on focused ta
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: Recent run grades document repeated excessive model usage, but no per-step enforcement change or measured reduction is verified yet.
+outcome_note: Shipped in PR #86: agent steps enforce model-call caps. The recent grades still report excessive usage, and no measured reduction or general token budget is verified; llm-step call limits remain a separate follow-up.

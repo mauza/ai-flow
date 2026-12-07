@@ -4,11 +4,12 @@ release: r1-measure-and-stop-waste
 order: 18
 persona: ai-flow
 story: As ai-flow I want model selections checked against the configured harness before a run starts so that invalid model and effort combinations do not fail later work.
-description: Recent runs repeatedly failed with Antigravity rejecting the selected model gemini-3.8-flash-low. The existing action-step validation checks whether a model name is in the configured catalog, but the run errors show that catalog membership alone may not establish that the configured harness accepts the selection.
+description: Recent runs repeatedly failed when Antigravity rejected a selected model. Catalog membership alone may not establish that the configured harness accepts a model and its options. The latest attempt failed in repair after a review finding could not be reproduced against the actual PR base, so the fix must begin with a minimal reproducible harness-level case rather than repeating broad checks.
 acceptance:
-  - Before dispatch, model selections are validated against the configured harness's supported model and option combinations, or rejected with an actionable validation error identifying the step, harness, and selection.
-  - Regression tests cover a catalog model rejected by a harness and a valid selection; validation does not reject valid model names solely because another harness does not support them.
+  - Before dispatch, model selections are validated against the configured harness's supported model and option combinations, or rejected with an actionable error identifying the step, harness, and selection.
+  - A regression test reproduces a catalog model rejected by a harness and covers a valid selection; validation does not reject valid model names solely because another harness does not support them.
   - Scheduled runs with invalid selections fail before launching model work and report a clear cause rather than retrying the same invalid selection.
+  - The implementation review is based on a reproducible test against the actual PR base; an unverified review concern does not trigger repeated repair cycles.
 metrics:
   - self-r1-done
 status: todo
@@ -17,4 +18,4 @@ open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: Recent run records show repeated invalid model selections, but the configured harness catalog and validation behavior have not been verified here.
+outcome_note: Recent run records show repeated invalid model selections, but the latest attempt ended in a non-reproducible review dispute; configured harness support and validation behavior remain unverified.
