@@ -10,12 +10,10 @@ acceptance:
   - Unit tests document each PromQL health query, including absent-series and backend-error behavior.
   - The live ai-flow project deploy.health is configured to use the signals after a binary exporting them is deployed; verification demonstrates that a self-release soak evaluates those queries against the intended project configuration.
   - A failed health query causes the existing release pipeline to report unhealthy and exercise rollback rather than silently passing.
-depends_on: []
 metrics:
   - self-r2-done
-status: todo
+status: done
 hypothesis: Scheduler and run-progress health checks will detect control-plane releases that boot but stop doing useful work, allowing the self-release pipeline to roll them back.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive

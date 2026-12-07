@@ -11,10 +11,11 @@ acceptance:
   - Removing a deployment's override from its files resolves the entry from the embedded catalog instead of deleting it (test).
   - A failed or undecodable read of the ownership metadata fails closed (no baseline advance), while a missing key is treated as first adoption (test).
   - A deployment's deliberate overrides (models, runtimes, grants, planner guidance) are never replaced by an embedded change (test).
-depends_on:
-  - self-soak-signals
 metrics:
   - self-r2-done
-status: todo
+status: done
+depends_on:
+  - self-soak-signals
 value: high
 confidence: medium
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/88

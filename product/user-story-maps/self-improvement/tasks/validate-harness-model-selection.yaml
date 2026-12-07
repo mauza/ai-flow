@@ -1,0 +1,20 @@
+title: Validate model selections against the configured harness
+activity: limits-and-models
+release: r1-measure-and-stop-waste
+order: 18
+persona: ai-flow
+story: As ai-flow I want model selections checked against the configured harness before a run starts so that invalid model and effort combinations do not fail later work.
+description: Recent runs repeatedly failed with Antigravity rejecting the selected model gemini-3.8-flash-low. The existing action-step validation checks whether a model name is in the configured catalog, but the run errors show that catalog membership alone may not establish that the configured harness accepts the selection.
+acceptance:
+  - Before dispatch, model selections are validated against the configured harness's supported model and option combinations, or rejected with an actionable validation error identifying the step, harness, and selection.
+  - Regression tests cover a catalog model rejected by a harness and a valid selection; validation does not reject valid model names solely because another harness does not support them.
+  - Scheduled runs with invalid selections fail before launching model work and report a clear cause rather than retrying the same invalid selection.
+metrics:
+  - self-r1-done
+status: todo
+hypothesis: Harness-aware validation will prevent recurring late run failures from invalid model selections and reduce wasted calls and stalled work.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: Recent run records show repeated invalid model selections, but the configured harness catalog and validation behavior have not been verified here.
