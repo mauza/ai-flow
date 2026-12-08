@@ -18,7 +18,13 @@ func TestModelCallCapValidation(t *testing.T) {
 		{name: "negative", kind: "agent", value: "-1", wantIssue: "must be a positive integer"},
 		{name: "fractional", kind: "agent", value: "1.5", wantParseError: true},
 		{name: "string", kind: "agent", value: `"2"`, wantParseError: true},
-		{name: "non_agent", kind: "llm", value: "2", wantIssue: "only supported on agent nodes"},
+		{name: "llm_omitted", kind: "llm"},
+		{name: "llm_positive", kind: "llm", value: "1"},
+		{name: "llm_zero", kind: "llm", value: "0", wantIssue: "must be a positive integer"},
+		{name: "llm_negative", kind: "llm", value: "-1", wantIssue: "must be a positive integer"},
+		{name: "llm_fractional", kind: "llm", value: "1.5", wantParseError: true},
+		{name: "llm_string", kind: "llm", value: `"2"`, wantParseError: true},
+		{name: "gate_unsupported", kind: "gate", value: "1", wantIssue: "only supported on llm and agent nodes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := loadCfg(t)

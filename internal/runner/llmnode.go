@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/mauza/ai-flow/internal/llm"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/mauza/ai-flow/internal/flow"
+	"github.com/mauza/ai-flow/internal/llm"
 	"github.com/mauza/ai-flow/internal/protocol"
 	"github.com/mauza/ai-flow/internal/resolve"
 )
@@ -79,9 +79,12 @@ Reply with a single JSON object and nothing else. It must match this JSON Schema
 		}
 		resp, err := shim.Complete(ctx, body)
 		if st := shim.StopInfo(); st != nil {
-			return st.result()
+			return st.result(b.Node)
 		}
 		if errors.Is(err, llm.ErrStreamInterrupted) && interrupted < 3 {
+			if shim.checkModelCall(false) != nil {
+				return shim.StopInfo().result(b.Node)
+			}
 			// A control-plane restart cuts streams through the LLM proxy; the
 			// proxy is back within a minute. Not the model's fault, so this
 			// does not use up a reply attempt.

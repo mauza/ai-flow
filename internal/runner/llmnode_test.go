@@ -152,6 +152,103 @@ func TestRunLLMStreamsStructuredResults(t *testing.T) {
 	}
 }
 
+func TestRunLLMModelCallCap(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cap       *int
+		wantCalls int32
+		wantLimit bool
+		failStop  bool
+		fallback  bool
+	}{
+		{name: "blocks repair beyond cap", cap: new(1), wantCalls: 1, wantLimit: true},
+		{name: "retry and fallback spend the same cap", cap: new(3), wantCalls: 3, wantLimit: true, fallback: true},
+		{name: "does not retry exhausted budget", cap: new(1), wantCalls: 1, wantLimit: true, failStop: true},
+		{name: "completes at cap", cap: new(2), wantCalls: 2},
+		{name: "completes below cap", cap: new(3), wantCalls: 2},
+		{name: "no cap", wantCalls: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodPost || req.URL.Path != "/v1/chat/completions" {
+					t.Errorf("unexpected provider request: %s %s", req.Method, req.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				call := calls.Add(1)
+				if tc.fallback {
+					var body struct{ Model string }
+					if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+						t.Error(err)
+					}
+					wantModel := "test"
+					if call >= 3 {
+						wantModel = "fallback"
+					}
+					if body.Model != wantModel {
+						t.Errorf("call %d used %q, want %q", call, body.Model, wantModel)
+					}
+					switch call {
+					case 1:
+						fail(429, "", "slow down")(w)
+						return
+					case 2:
+						fail(429, "", "quota exceeded")(w)
+						return
+					}
+				}
+				content := structuredReply
+				if call == 1 || (tc.fallback && call == 3) {
+					// A complete stream with an invalid outcome forces a repair call.
+					content = `{"outcome":"unknown"}`
+				}
+				writeCompletionStream(w, content, streamStopUsage+"data: [DONE]\r\n\r\n")
+			}))
+			defer server.Close()
+
+			r := runtimeRunner(t)
+			r.b.Node, r.b.Prompt = "verify", "Check the result"
+			r.b.Outcomes = []string{"done", flow.OutcomeLimit}
+			r.b.ResultSchema = map[string]any{"type": "object"}
+			r.b.LLM = &protocol.LLMAccess{
+				BaseURL: server.URL + "/v1",
+				Models:  []protocol.ModelInfo{{Name: "test"}},
+				Config: &flow.LLMConfig{
+					Limits:  &flow.Limits{ModelCalls: tc.cap},
+					OnLimit: map[string]*flow.OnLimit{flow.LimitBudgetExceeded: {Action: flow.ActOutcome}},
+				},
+			}
+			if tc.fallback {
+				r.b.LLM.Models = append(r.b.LLM.Models, protocol.ModelInfo{Name: "fallback"})
+				r.b.LLM.Config.OnLimit[flow.LimitRateLimited] = &flow.OnLimit{Action: flow.ActRetry, Backoff: flow.Duration{Duration: time.Millisecond}}
+				r.b.LLM.Config.OnLimit[flow.LimitQuotaExhausted] = &flow.OnLimit{Action: flow.ActFallback}
+			}
+			if tc.failStop {
+				r.b.LLM.Config.OnLimit[flow.LimitBudgetExceeded] = &flow.OnLimit{Action: flow.ActRetry, Then: flow.ActFail}
+			}
+			res := r.runLLM(context.Background())
+			if got := calls.Load(); got != tc.wantCalls {
+				t.Fatalf("provider received %d calls, want %d; result: %+v", got, tc.wantCalls, res)
+			}
+			if tc.wantLimit {
+				if res.Outputs["limit"] != flow.LimitBudgetExceeded || res.Outputs["step_id"] != "verify" || res.Outputs["model_call_limit"] != *tc.cap {
+					t.Fatalf("missing model-call budget details: %+v", res)
+				}
+				if tc.failStop {
+					if res.Outcome != "" || res.Error != "budget_exceeded: model-call limit 1 reached" {
+						t.Fatalf("expected a terminal budget error, got %+v", res)
+					}
+				} else if res.Error != "" || res.Outcome != flow.OutcomeLimit || !strings.Contains(res.Summary, fmt.Sprintf("model-call limit %d", *tc.cap)) {
+					t.Fatalf("expected a routable model-call budget stop, got %+v", res)
+				}
+			} else if res.Error != "" || res.Outcome != "done" || res.Outputs["verified"] != true {
+				t.Fatalf("expected a valid repaired result, got %+v", res)
+			}
+		})
+	}
+}
+
 func TestRunLLMRejectsFailedStreams(t *testing.T) {
 	for _, tc := range []struct {
 		name, ending, want string
@@ -219,5 +316,15 @@ func TestRunLLMRetriesInterruptedStream(t *testing.T) {
 	r.b.LLM = &protocol.LLMAccess{BaseURL: server.URL + "/v1", Models: []protocol.ModelInfo{{Name: "gpt-6.1-sol"}}}
 	if res := r.runLLM(context.Background()); res.Error != "" || res.Outcome != "done" || calls.Load() != 4 {
 		t.Fatalf("after %d calls: %+v", calls.Load(), res)
+	}
+
+	calls.Store(0)
+	r.b.LLM.Config = &flow.LLMConfig{Limits: &flow.Limits{ModelCalls: new(1)}}
+	streamRetryDelay = func(int) time.Duration {
+		t.Error("scheduled stream retry after exhausting the cap")
+		return time.Millisecond
+	}
+	if res := r.runLLM(context.Background()); res.Outputs["limit"] != flow.LimitBudgetExceeded || calls.Load() != 1 {
+		t.Fatalf("after %d calls: expected budget exhaustion, got %+v", calls.Load(), res)
 	}
 }

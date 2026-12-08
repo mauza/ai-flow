@@ -226,10 +226,15 @@ func (v *validator) checkNode(n *Node, raw *flow.Node) {
 		if *n.LLM.Limits.ModelCalls <= 0 {
 			v.errf(id, "llm.limits.model_calls", "must be a positive integer")
 		}
-		if n.Type != flow.TypeAgent {
-			v.errf(id, "llm.limits.model_calls", "only supported on agent nodes")
-		} else if err := flow.ValidateModelCallHarness(n.Harness, cat.Harnesses[n.Harness].Settings); err != nil {
-			v.errf(id, "llm.limits.model_calls", "%s", err)
+		switch n.Type {
+		case flow.TypeAgent:
+			if err := flow.ValidateModelCallHarness(n.Harness, cat.Harnesses[n.Harness].Settings); err != nil {
+				v.errf(id, "llm.limits.model_calls", "%s", err)
+			}
+		case flow.TypeLLM:
+			// LLM nodes use the limit shim directly, without an agent harness.
+		default:
+			v.errf(id, "llm.limits.model_calls", "only supported on llm and agent nodes")
 		}
 	}
 

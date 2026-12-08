@@ -56,14 +56,20 @@ type Shim struct {
 
 // LimitStop tells the runner to end the node: Outcome "limit" or a failure.
 type LimitStop struct {
-	Kind    string // rate_limited | quota_exhausted | context_exceeded | budget_exceeded
-	Action  string // outcome | fail
-	Message string
-	hard    bool // model-call exhaustion cannot be cleared by grace
+	Kind           string // rate_limited | quota_exhausted | context_exceeded | budget_exceeded
+	Action         string // outcome | fail
+	Message        string
+	modelCallLimit int // nonzero for model-call exhaustion, which cannot be cleared by grace
 }
 
-func (st *LimitStop) result() *protocol.Result {
+func (st *LimitStop) hard() bool { return st.modelCallLimit > 0 }
+
+func (st *LimitStop) result(stepID string) *protocol.Result {
 	res := &protocol.Result{Outputs: map[string]any{"limit": st.Kind}}
+	if st.hard() {
+		res.Outputs["step_id"] = stepID
+		res.Outputs["model_call_limit"] = st.modelCallLimit
+	}
 	if st.Action == flow.ActOutcome {
 		res.Outcome = flow.OutcomeLimit
 		res.Summary = fmt.Sprintf("Stopped by %s: %s", st.Kind, st.Message)
@@ -143,7 +149,7 @@ func (s *Shim) Done() <-chan struct{} {
 func (s *Shim) Grace(extra int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.stopped == nil || s.stopped.Kind != flow.LimitBudgetExceeded || s.stopped.hard || s.grace > 0 {
+	if s.stopped == nil || s.stopped.Kind != flow.LimitBudgetExceeded || s.stopped.hard() || s.grace > 0 {
 		return false
 	}
 	if s.modelCallStopLocked() != nil {
@@ -201,7 +207,7 @@ func (s *Shim) signal(st LimitStop) {
 func (s *Shim) signalLocked(st LimitStop) {
 	previous := s.stopped
 	// A denied model call is terminal even if a concurrent soft stop won first.
-	if previous != nil && (!st.hard || previous.hard) {
+	if previous != nil && (!st.hard() || previous.hard()) {
 		return
 	}
 	s.stopped = &st
@@ -482,26 +488,26 @@ func stoppedError(st *LimitStop) *upstreamErr {
 func (s *Shim) budgetStop(msg string) *upstreamErr {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.budgetStopLocked(msg, false)
+	return s.budgetStopLocked(msg, 0)
 }
 
-func (s *Shim) budgetStopLocked(msg string, hard bool) *upstreamErr {
+func (s *Shim) budgetStopLocked(msg string, modelCallLimit int) *upstreamErr {
 	ol := s.onLimit(flow.LimitBudgetExceeded)
 	action := flow.ActFail
 	if ol.Action == flow.ActOutcome || ol.Then == flow.ActOutcome {
 		action = flow.ActOutcome
 	}
-	st := LimitStop{Kind: flow.LimitBudgetExceeded, Action: action, Message: msg, hard: hard}
+	st := LimitStop{Kind: flow.LimitBudgetExceeded, Action: action, Message: msg, modelCallLimit: modelCallLimit}
 	s.signalLocked(st)
 	return stoppedError(&st)
 }
 
 func (s *Shim) modelCallStopLocked() *upstreamErr {
 	if l := s.limits(); l != nil && l.ModelCalls != nil && s.dispatches >= *l.ModelCalls {
-		if s.stopped != nil && s.stopped.hard {
+		if s.stopped != nil && s.stopped.hard() {
 			return stoppedError(s.stopped)
 		}
-		return s.budgetStopLocked(fmt.Sprintf("model-call limit %d reached", *l.ModelCalls), true)
+		return s.budgetStopLocked(fmt.Sprintf("model-call limit %d reached", *l.ModelCalls), *l.ModelCalls)
 	}
 	return nil
 }
