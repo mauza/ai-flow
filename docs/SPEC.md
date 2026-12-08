@@ -225,10 +225,11 @@ Precedence: node → preset → flow defaults → project defaults → the catal
 model's own `llm` → catalog defaults → built-ins. A model entry can therefore
 give a free local model a larger token budget than the catalog-wide default;
 `limits` merge field by field (raising `tokens` keeps the default `turns`).
-Agent nodes can opt in to a separate model-call cap with `llm.limits.model_calls`
-(a positive integer, for example `model_calls: 20`). If no layer sets it,
-existing limits are unchanged. The run snapshot pins the effective cap, and
-only agent harnesses that route calls through the runner's shim can use it:
+LLM and agent nodes can opt in to a separate model-call cap with
+`llm.limits.model_calls` (a positive integer, for example `model_calls: 20`).
+If no layer sets it, existing limits are unchanged. The run snapshot pins the
+effective cap. For agent nodes, only harnesses that route calls through the
+runner's shim can use it:
 pi, codex, and opencode without custom harness settings (which can override
 model routing). Direct-upstream Antigravity is rejected.
 

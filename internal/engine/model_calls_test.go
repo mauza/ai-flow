@@ -16,16 +16,19 @@ import (
 
 func TestSavedFlowModelCallCapReachesRunner(t *testing.T) {
 	for _, tc := range []struct {
-		name, limits string
-		want         *int
+		name, kind, limits string
+		want               *int
 	}{
-		{"legacy", "tokens: 12345, turns: 10", nil},
-		{"opted_in", "tokens: 12345, turns: 10, model_calls: 6", new(6)},
+		{"legacy", "agent", "tokens: 12345, turns: 10", nil},
+		{"opted_in", "agent", "tokens: 12345, turns: 10, model_calls: 6", new(6)},
+		{"llm_legacy", "llm", "tokens: 12345, turns: 10", nil},
+		{"llm_opted_in", "llm", "tokens: 12345, turns: 10, model_calls: 6", new(6)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			src := strings.Replace(resumeFlow, "      prompt: fix it", "      prompt: fix it\n      llm: {limits: {"+tc.limits+"}}", 1)
-			id := h.flow(src) // save, admit, snapshot, and launch the agent
+			src := strings.Replace(resumeFlow, "type: agent", "type: "+tc.kind, 1)
+			src = strings.Replace(src, "      prompt: fix it", "      prompt: fix it\n      llm: {limits: {"+tc.limits+"}}", 1)
+			id := h.flow(src) // save, admit, snapshot, and launch the step
 			v, err := h.st.LastVisit(h.ctx, id)
 			must(t, err)
 			if v == nil || v.Node != "fix" {
