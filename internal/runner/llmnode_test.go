@@ -152,6 +152,63 @@ func TestRunLLMStreamsStructuredResults(t *testing.T) {
 	}
 }
 
+func TestRunLLMModelCallCap(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cap       *int
+		wantCalls int32
+		wantLimit bool
+	}{
+		{name: "blocks repair beyond cap", cap: new(1), wantCalls: 1, wantLimit: true},
+		{name: "completes at cap", cap: new(2), wantCalls: 2},
+		{name: "completes below cap", cap: new(3), wantCalls: 2},
+		{name: "no cap", wantCalls: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if req.Method != http.MethodPost || req.URL.Path != "/v1/chat/completions" {
+					t.Errorf("unexpected provider request: %s %s", req.Method, req.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				content := structuredReply
+				if calls.Add(1) == 1 {
+					// A complete stream with an invalid outcome forces a repair call.
+					content = `{"outcome":"unknown"}`
+				}
+				writeCompletionStream(w, content, streamStopUsage+"data: [DONE]\r\n\r\n")
+			}))
+			defer server.Close()
+
+			r := runtimeRunner(t)
+			r.b.Node, r.b.Prompt = "verify", "Check the result"
+			r.b.Outcomes = []string{"done", flow.OutcomeLimit}
+			r.b.ResultSchema = map[string]any{"type": "object"}
+			r.b.LLM = &protocol.LLMAccess{
+				BaseURL: server.URL + "/v1",
+				Models:  []protocol.ModelInfo{{Name: "test"}},
+				Config: &flow.LLMConfig{
+					Limits:  &flow.Limits{ModelCalls: tc.cap},
+					OnLimit: map[string]*flow.OnLimit{flow.LimitBudgetExceeded: {Action: flow.ActOutcome}},
+				},
+			}
+			res := r.runLLM(context.Background())
+			if got := calls.Load(); got != tc.wantCalls {
+				t.Fatalf("provider received %d calls, want %d; result: %+v", got, tc.wantCalls, res)
+			}
+			if tc.wantLimit {
+				if res.Error != "" || res.Outcome != flow.OutcomeLimit || res.Outputs["limit"] != flow.LimitBudgetExceeded ||
+					!strings.Contains(res.Summary, fmt.Sprintf("model-call limit %d", *tc.cap)) {
+					t.Fatalf("expected a model-call budget stop, got %+v", res)
+				}
+			} else if res.Error != "" || res.Outcome != "done" || res.Outputs["verified"] != true {
+				t.Fatalf("expected a valid repaired result, got %+v", res)
+			}
+		})
+	}
+}
+
 func TestRunLLMRejectsFailedStreams(t *testing.T) {
 	for _, tc := range []struct {
 		name, ending, want string
