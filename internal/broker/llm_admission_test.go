@@ -6,11 +6,54 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mauza/ai-flow/internal/config"
 )
+
+func TestLLMProviderRedirectRespectsModelCallCap(t *testing.T) {
+	for _, tc := range []struct {
+		name, llm string
+		wantCode  int
+		wantFinal int32
+	}{
+		{"capped", "{limits: {model_calls: 1}}", http.StatusBadGateway, 0},
+		{"uncapped", "{}", http.StatusOK, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, c := llmTestBrokerWithLLM(t, tc.llm)
+			var initial, final atomic.Int32
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method + " " + r.URL.Path {
+				case "POST /chat/completions":
+					initial.Add(1)
+					http.Redirect(w, r, "/completion", http.StatusTemporaryRedirect)
+				case "POST /completion":
+					final.Add(1)
+					io.WriteString(w, `{"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+				default:
+					t.Errorf("unexpected provider request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer provider.Close()
+			upstream := b.cfg.Catalog.Models[c.Models[0]].Upstream
+			b.cfg.Env.LLM.Upstreams[upstream] = config.Upstream{BaseURL: provider.URL}
+			// Repin the test run with the local provider's URL.
+			if err := b.store.UpdateRun(t.Context(), c.Run, map[string]any{"snapshot": ""}); err != nil {
+				t.Fatal(err)
+			}
+			b.http = provider.Client()
+			w := httptest.NewRecorder()
+			b.llmChat(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"model":"`+c.Models[0]+`"}`)), c)
+			if w.Code != tc.wantCode || initial.Load() != 1 || final.Load() != tc.wantFinal {
+				t.Fatalf("response %d %s; provider requests: initial=%d target=%d", w.Code, w.Body, initial.Load(), final.Load())
+			}
+		})
+	}
+}
 
 // A call that queued for a model slot checks the budget again once it has
 // one: the call ahead of it may have used the budget up.

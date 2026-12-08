@@ -540,7 +540,7 @@ func (b *Broker) usage(w http.ResponseWriter, r *http.Request, c *grant.Claims) 
 		}
 	}
 	resp := protocol.UsageResponse{}
-	if msg, soft, err := b.overBudget(r.Context(), c); err == nil && msg != "" {
+	if msg, soft, _, err := b.overBudget(r.Context(), c); err == nil && msg != "" {
 		resp.OverBudget = true
 		resp.Soft = soft
 		resp.Message = msg

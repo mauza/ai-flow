@@ -68,15 +68,16 @@ func (b *Broker) llmProxy(w http.ResponseWriter, r *http.Request, c *grant.Claim
 		httpErr(w, 500, "model "+name+" has no upstream")
 		return
 	}
-	graced := false
+	graced, capped := false, false
 	withinBudget := func() bool {
-		msg, soft, err := b.overBudget(ctx, c)
+		msg, soft, modelCallCap, err := b.overBudget(ctx, c)
 		if err != nil {
 			slog.Warn("budget lookup", "run", c.Run, "err", err)
 			w.Header().Set("Retry-After", "3")
 			limitErr(w, 503, "budget_unavailable", "budget accounting unavailable; retry shortly")
 			return false
 		}
+		capped = modelCallCap
 		if msg != "" {
 			if soft && (graced || b.useGrace(c)) {
 				graced = true
@@ -136,12 +137,23 @@ func (b *Broker) llmProxy(w http.ResponseWriter, r *http.Request, c *grant.Claim
 	if key := config.Secret(up.APIKeyEnv); key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
-	resp, err := b.http.Do(req)
+	client := b.http
+	if capped {
+		// A redirect can replay the POST without going through shim admission.
+		noRedirect := *client
+		noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &noRedirect
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		httpErr(w, 502, "upstream: "+err.Error())
 		return
 	}
 	defer resp.Body.Close()
+	if capped && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		httpErr(w, http.StatusBadGateway, "upstream redirected a capped model call")
+		return
+	}
 	if resp.StatusCode == http.StatusTooManyRequests && b.onLimit != nil {
 		var ra time.Duration
 		if secs, err := strconv.Atoi(strings.TrimSpace(resp.Header.Get("Retry-After"))); err == nil && secs > 0 {
@@ -387,44 +399,48 @@ func (b *Broker) useGrace(c *grant.Claims) bool {
 
 // overBudget checks the node's USD limit and the run's and project's budgets.
 // soft means the run's own budget ran out: a step under way may still report.
-func (b *Broker) overBudget(ctx context.Context, c *grant.Claims) (msg string, soft bool, err error) {
+// capped reflects the pinned model-call limit, even if there is spending room.
+func (b *Broker) overBudget(ctx context.Context, c *grant.Claims) (msg string, soft, capped bool, err error) {
 	run, err := b.store.GetRun(ctx, c.Run)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	v, err := b.store.GetVisit(ctx, c.Run, c.Seq)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	res, err := b.engine.Resolved(ctx, run)
 	if err != nil {
-		return "", false, err
+		return "", false, false, err
 	}
 	if v.Node != c.Node || res.Nodes[c.Node] == nil {
-		return "", false, fmt.Errorf("budget visit/node mismatch")
+		return "", false, false, fmt.Errorf("budget visit/node mismatch")
 	}
-	if n := res.Nodes[c.Node]; n != nil && n.LLM != nil && n.LLM.Limits != nil && n.LLM.Limits.USD > 0 && v.CostUSD >= n.LLM.Limits.USD {
-		return fmt.Sprintf("node budget of $%.2f is used up", n.LLM.Limits.USD), false, nil
+	if n := res.Nodes[c.Node]; n.LLM != nil && n.LLM.Limits != nil {
+		capped = n.LLM.Limits.ModelCalls != nil
+		if usd := n.LLM.Limits.USD; usd > 0 && v.CostUSD >= usd {
+			return fmt.Sprintf("node budget of $%.2f is used up", usd), false, capped, nil
+		}
 	}
 	if bd := res.Flow.Spec.Budget; bd != nil && bd.USD > 0 && run.CostUSD >= bd.USD {
-		return fmt.Sprintf("flow budget of $%.2f is used up", bd.USD), true, nil
+		return fmt.Sprintf("flow budget of $%.2f is used up", bd.USD), true, capped, nil
 	}
 	if p := res.Project; p != nil && p.Spec.Budget != nil && p.Spec.Budget.USDPerRun > 0 && run.CostUSD >= p.Spec.Budget.USDPerRun {
-		return fmt.Sprintf("project cap of $%.2f per run is used up", p.Spec.Budget.USDPerRun), true, nil
+		return fmt.Sprintf("project cap of $%.2f per run is used up", p.Spec.Budget.USDPerRun), true, capped, nil
 	}
 	if msg, err := b.engine.TokenBudgetExceeded(ctx, run, res); err != nil || msg != "" {
-		return msg, true, err
+		return msg, true, capped, err
 	}
 	if p := res.Project; p != nil && p.Spec.Budget != nil && p.Spec.Budget.USDPerMonth > 0 {
 		spent, err := b.monthSpend(ctx, p.Metadata.Name)
 		if err != nil {
-			return "", false, err
+			return "", false, false, err
 		}
 		if spent >= p.Spec.Budget.USDPerMonth {
-			return fmt.Sprintf("project monthly cap of $%.2f is used up", p.Spec.Budget.USDPerMonth), false, nil
+			return fmt.Sprintf("project monthly cap of $%.2f is used up", p.Spec.Budget.USDPerMonth), false, capped, nil
 		}
 	}
-	return "", false, nil
+	return "", false, capped, nil
 }
 
 func (b *Broker) monthSpend(ctx context.Context, project string) (float64, error) {

@@ -238,8 +238,9 @@ including retries, fallbacks, failed attempts, and calls that stream. Stream
 chunks, model listings, and tool executions do not count. Concurrent requests
 share the same slots, as do LLM reply repairs, schema and stream retries,
 agent finish nudges, and token/turn grace within the visit. A new visit starts
-with a fresh cap. This counts dispatch attempts by the runner, not any internal
-calls made by an upstream gateway.
+with a fresh cap. For capped steps, neither the shim nor the broker follows
+redirects that could bypass dispatch admission. The cap counts dispatch attempts
+by the runner, not any internal calls made by an upstream gateway.
 
 The last allowed call can still complete the step. If another is needed, the
 runner stops without dispatching it, waiting for a retry, or granting grace.

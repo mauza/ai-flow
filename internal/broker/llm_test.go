@@ -25,6 +25,11 @@ func (f llmTransport) RoundTrip(r *http.Request) (*http.Response, error) { retur
 
 func llmTestBroker(t *testing.T) (*Broker, *grant.Claims) {
 	t.Helper()
+	return llmTestBrokerWithLLM(t, "{}")
+}
+
+func llmTestBrokerWithLLM(t *testing.T, llm string) (*Broker, *grant.Claims) {
+	t.Helper()
 	cfg, err := config.Load("../../deploy/config")
 	if err != nil {
 		t.Fatal(err)
@@ -44,6 +49,7 @@ spec:
     ask:
       type: llm
       model: ` + cfg.Catalog.Planner.Model + `
+      llm: ` + llm + `
       prompt: hello
       outcomes: [done]
       next: {done: $success}
@@ -117,7 +123,7 @@ func TestMonthlyBudgetUsesAllProjectRuns(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	msg, _, err := b.overBudget(ctx, c)
+	msg, _, _, err := b.overBudget(ctx, c)
 	if err != nil || !strings.Contains(msg, "monthly cap") {
 		t.Fatalf("msg=%q err=%v", msg, err)
 	}
