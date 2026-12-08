@@ -236,15 +236,18 @@ model routing). Direct-upstream Antigravity is rejected.
 The shim charges one slot before each dispatch to the control-plane LLM proxy,
 including retries, fallbacks, failed attempts, and calls that stream. Stream
 chunks, model listings, and tool executions do not count. Concurrent requests
-share the same slots, as do finish nudges and token/turn grace within the visit.
-A new visit starts with a fresh cap. This counts dispatch attempts by the runner,
-not any internal calls made by an upstream gateway.
+share the same slots, as do LLM reply repairs, schema and stream retries,
+agent finish nudges, and token/turn grace within the visit. A new visit starts
+with a fresh cap. This counts dispatch attempts by the runner, not any internal
+calls made by an upstream gateway.
 
 The last allowed call can still complete the step. If another is needed, the
-runner stops without dispatching it or granting grace. The result has
-`outputs.limit: budget_exceeded` and a message identifying the model-call cap.
-By default it fails the step with a `budget_exceeded` error; to route the stop,
-use `on_limit.budget_exceeded: {action: outcome}` and the `limit` transition.
+runner stops without dispatching it, waiting for a retry, or granting grace.
+The step result records `outputs.limit: budget_exceeded`, `outputs.step_id`
+(the node ID), and `outputs.model_call_limit` (the configured positive integer).
+The ID and cap are result details, not metric labels. By default exhaustion
+fails the step with a `budget_exceeded` error; to route the stop, use
+`on_limit.budget_exceeded: {action: outcome}` and the `limit` transition.
 
 Actions: `retry` (exponential backoff, honours `Retry-After`), `wait` (until the
 upstream's reset time, capped by `max_wait`), `fallback` (next model), `outcome`

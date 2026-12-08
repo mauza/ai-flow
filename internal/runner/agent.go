@@ -187,7 +187,7 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 	// Out of token or turn budget: one short last turn to report what it has. A
 	// read-only web-games investigation hit its 3M cap after mapping most of
 	// the repo and returned nothing at all.
-	if st := stop(); st != nil && st.Kind == flow.LimitBudgetExceeded && !st.hard && st.Action == flow.ActFail && ctx.Err() == nil {
+	if st := stop(); st != nil && st.Kind == flow.LimitBudgetExceeded && !st.hard() && st.Action == flow.ActFail && ctx.Err() == nil {
 		if _, err := os.Stat(resultPath); err != nil {
 			limit := 0 // the run's own budget stops steps without limits too
 			if b.LLM.Config != nil && b.LLM.Config.Limits != nil {
@@ -204,7 +204,7 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 	if _, err := os.Stat(resultPath); err == nil && stop() == nil {
 		// The grace turn reported: use its result below.
 	} else if st := stop(); st != nil {
-		return st.result()
+		return st.result(b.Node)
 	}
 	res, err := readResult(resultPath)
 	if err != nil {

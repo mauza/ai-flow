@@ -274,7 +274,7 @@ func TestShimModelCallCapCountsLimitAttempts(t *testing.T) {
 				t.Fatal("expected budget exhaustion")
 			}
 			st := s.StopInfo()
-			if st == nil || st.Kind != flow.LimitBudgetExceeded || st.result().Outcome != flow.OutcomeLimit || s.Grace(1000) {
+			if st == nil || st.Kind != flow.LimitBudgetExceeded || st.result("test").Outcome != flow.OutcomeLimit || s.Grace(1000) {
 				t.Fatalf("expected hard, routable budget exhaustion, got %+v", st)
 			}
 			if len(u.models) != 2 || (action == flow.ActFallback && u.models[1] != "second") {
@@ -335,7 +335,7 @@ func TestShimModelCallCapSurvivesTokenGrace(t *testing.T) {
 	if err := call(s); err != nil {
 		t.Fatalf("the last slot should be usable during grace: %v", err)
 	}
-	if err := call(s); err == nil || s.StopInfo() == nil || !s.StopInfo().hard || len(u.models) != 2 {
+	if err := call(s); err == nil || s.StopInfo() == nil || !s.StopInfo().hard() || len(u.models) != 2 {
 		t.Fatalf("grace must not reset or raise the model-call cap: call error %v, stop %+v, dispatched %v", err, s.StopInfo(), u.models)
 	}
 }
