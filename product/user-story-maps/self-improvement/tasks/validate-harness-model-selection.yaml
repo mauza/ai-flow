@@ -4,18 +4,19 @@ release: r1-measure-and-stop-waste
 order: 18
 persona: ai-flow
 story: As ai-flow I want model selections checked against the configured harness before a run starts so that invalid model and effort combinations do not fail later work.
-description: Recent runs repeatedly failed when Antigravity rejected a selected model. Catalog membership alone may not establish that the configured harness accepts a model and its options. The latest attempt failed in repair after a review finding could not be reproduced against the actual PR base, so the fix must begin with a minimal reproducible harness-level case rather than repeating broad checks.
+description: 'Recent runs repeatedly failed when Antigravity rejected a selected model. Catalog membership alone may not establish that the configured harness accepts a model and its options. Two recent attempts spent substantial time repeating tests and reviews without reproducing the proposed defect against the actual PR base. Keep the investigation bounded: first establish a minimal harness-level failing case, then implement only the behavior that case demonstrates.'
 acceptance:
-  - Before dispatch, model selections are validated against the configured harness's supported model and option combinations, or rejected with an actionable error identifying the step, harness, and selection.
-  - A regression test reproduces a catalog model rejected by a harness and covers a valid selection; validation does not reject valid model names solely because another harness does not support them.
+  - Before dispatch, model selections are validated against the configured harness''s supported model and option combinations, or rejected with an actionable error identifying the step, harness, and selection.
+  - A focused regression test reproduces a catalog model rejected by a harness and covers a valid selection; validation does not reject valid model names solely because another harness does not support them.
   - Scheduled runs with invalid selections fail before launching model work and report a clear cause rather than retrying the same invalid selection.
-  - The implementation review is based on a reproducible test against the actual PR base; an unverified review concern does not trigger repeated repair cycles.
+  - The failing case is reproduced against the actual PR base before implementation; if no failure can be reproduced, record the evidence and stop without speculative changes or repeated repair cycles.
+  - Verification is scoped to the changed seam and focused regression tests; broader checks run only when the change requires them.
 metrics:
   - self-r1-done
 status: todo
-hypothesis: Harness-aware validation will prevent recurring late run failures from invalid model selections and reduce wasted calls and stalled work.
+hypothesis: Harness-aware validation will prevent recurring late run failures from invalid model selections and reduce wasted calls and stalled work, while a bounded reproduction-first approach avoids spending heavily on unverified review concerns.
 open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: Recent run records show repeated invalid model selections, but the latest attempt ended in a non-reproducible review dispute; configured harness support and validation behavior remain unverified.
+outcome_note: Recent runs show repeated invalid model selections, but attempts ended in a non-reproducible review dispute after substantial repeated verification. Configured harness support and validation behavior remain unverified; begin with a minimal reproduction and stop if evidence does not support a defect.
