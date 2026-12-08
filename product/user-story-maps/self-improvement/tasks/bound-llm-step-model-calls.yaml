@@ -4,7 +4,7 @@ release: r1-measure-and-stop-waste
 order: 19
 persona: ai-flow
 story: As a product owner I want LLM steps to stop after a configured number of model calls so that retries and repeated calls cannot consume an unbounded share of a run's budget.
-description: PR #86 enforces per-visit model-call caps for agent steps, but recent grades still report multi-million-token runs and the shipped cap does not bound calls made by LLM steps. Add the same explicit, opt-in call bound at the LLM execution seam without changing existing saved flows.
+description: Shipped in PR #89. The run grade found excessive token use (4,177,505 tokens), including large path-and-symbol mapping and dispatch reviews; the call cap bounds dispatch count but has not yet demonstrated lower investigation or review token use.
 acceptance:
   - LLM-step configuration accepts an optional positive maximum model-call count and validates invalid values.
   - The runner stops before dispatching a call beyond the configured cap and returns a distinct budget-exhausted result.
@@ -12,10 +12,9 @@ acceptance:
   - Run results identify the exhausted step and configured limit without exposing unbounded or high-cardinality metric labels.
 metrics:
   - self-r1-done
-status: todo
+status: done
 hypothesis: Extending explicit model-call bounds to LLM steps will limit avoidable repeated work and make budget exhaustion visible before a run times out.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: Follow-up grounded in PR #86's agent-only model-call cap and recent high-token run grades; no LLM-step cap or measured reduction is verified.
+outcome_note: Shipped in PR #89. The run grade still reported 4,177,505 tokens for this narrowly scoped change, so reduced token use is not demonstrated; the call-count bound addresses dispatches, not all sources of investigation and review overhead.

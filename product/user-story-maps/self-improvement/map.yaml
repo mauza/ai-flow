@@ -48,7 +48,7 @@ releases:
   - id: r2-safe-self-release
     title: R2 — Safe self-release and learning
     goal: ai-flow ships its own releases and its own improvements, and undoes the ones that make results worse.
-    status: planned
+    status: in_progress
 metrics:
   - id: self-r1-done
     title: R1 completion
