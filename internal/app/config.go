@@ -364,10 +364,10 @@ func mergeFileChanges(dbCat string, dbProjects map[string]string, prevCat string
 			f.Fields, f.Conflicts = nil, nil
 		}
 	}
-	merge := func(section, name string, d map[string]any) {
+	merge := func(section, name string, d map[string]any, fileOwnsSection bool) {
 		v, ok := d[name]
 		before, after, take := releases.sources(section, name, catalogValue{v, ok},
-			catalogEntry(prev, section, name), catalogEntry(now, section, name))
+			catalogEntry(prev, section, name), catalogEntry(now, section, name), fileOwnsSection)
 		key := section + "/" + name
 		f := protected[key]
 		if !take {
@@ -407,14 +407,14 @@ func mergeFileChanges(dbCat string, dbProjects map[string]string, prevCat string
 			keys = slices.Compact(keys)
 		}
 		for _, name := range keys {
-			merge(section, name, d)
+			merge(section, name, d, len(n) > 0)
 		}
 		if len(d) > 0 {
 			db[section] = d
 		}
 	}
 	for _, key := range CatalogSettings {
-		merge("settings", key, db)
+		merge("settings", key, db, false)
 	}
 	merged := maps.Clone(dbProjects)
 	names := map[string]bool{}

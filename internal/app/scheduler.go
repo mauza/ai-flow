@@ -503,6 +503,7 @@ func (a *App) runStoryMapSchedule(ctx context.Context, project string, sc config
 	now := store.Now()
 	var created []*store.Task
 	var picked []string
+	exhaustedTotal := 0
 	for _, mapID := range mapIDs {
 		if len(created) >= maxPick {
 			break
@@ -521,12 +522,16 @@ func (a *App) runStoryMapSchedule(ctx context.Context, project string, sc config
 			unshipped[task.ID] = task.Status != "done"
 		}
 		a.refreshStoryMapPulls(ctx, works, unshipped)
-		handled, completed, failed := cardHistory(works, sc.StoryMap.EffectiveMaxAttempts(), now-sc.Every.Duration.Milliseconds())
+		maxAttempts := sc.StoryMap.EffectiveMaxAttempts()
+		retryBefore := now - sc.Every.Duration.Milliseconds()
+		handled, completed, failed := cardHistory(works, maxAttempts, retryBefore)
 		for _, t := range loaded.Tasks {
 			if t.Status == "done" {
 				completed[t.ID] = true
 			}
 		}
+		readiness := storyMapReadiness(loaded, works, maxAttempts, retryBefore, sc.StoryMap.Release, sc.StoryMap.ShouldSkipOpenQuestions())
+		exhaustedTotal += len(readiness.Exhausted)
 		for _, card := range selectNextStoryMapTasks(loaded, sc.StoryMap.Release, handled, completed, sc.StoryMap.ShouldSkipOpenQuestions(), maxPick-len(created)) {
 			t, err := a.sendToFlow(ctx, project, mapID, "task", card.ID, "", true, rec, retryNote(failed[card.ID]))
 			if err != nil {
@@ -537,7 +542,11 @@ func (a *App) runStoryMapSchedule(ctx context.Context, project string, sc config
 		}
 	}
 	if len(created) == 0 {
-		return ScheduleState{LastRunAt: now, LastStatus: "skipped", LastReason: "no ready todo user tasks in storymap"}, nil
+		reason := "no ready todo user tasks in storymap"
+		if exhaustedTotal > 0 {
+			reason = fmt.Sprintf("no ready todo user tasks in storymap (%d todo task(s) exhausted max attempts)", exhaustedTotal)
+		}
+		return ScheduleState{LastRunAt: now, LastStatus: "skipped", LastReason: reason}, nil
 	}
 	return ScheduleState{LastRunAt: now, LastStatus: "started", LastTaskID: created[0].ID,
 		LastReason: fmt.Sprintf("Queued %d storymap task(s): %s", len(created), strings.Join(picked, ", "))}, nil
@@ -615,6 +624,152 @@ func cardHistory(works []*MapWork, maxAttempts int, retryBefore int64) (handled,
 		}
 	}
 	return handled, completed, failed
+}
+
+// mapReadiness summarizes which story-map tasks the scheduler can pick up now
+// versus which todo tasks are permanently skipped (attempt-exhausted), waiting
+// on unmet dependencies, or marked blocked.
+type mapReadiness struct {
+	Ready       []storymap.Task
+	Exhausted   []exhaustedCard
+	WaitingDeps []waitingDepCard
+	Blocked     []storymap.Task
+}
+
+type exhaustedCard struct {
+	ID          string
+	Attempts    int
+	MaxAttempts int
+	LastError   string
+}
+
+type waitingDepCard struct {
+	ID      string
+	Missing []string
+}
+
+func storyMapReadiness(l *storymap.Loaded, works []*MapWork, maxAttempts int, retryBefore int64, releaseFilter string, skipOpenQuestions bool) mapReadiness {
+	var out mapReadiness
+	if l == nil {
+		return out
+	}
+	handled, completed, _ := cardHistory(works, maxAttempts, retryBefore)
+	for _, t := range l.Tasks {
+		if t.Status == "done" {
+			completed[t.ID] = true
+		}
+	}
+	out.Ready = selectNextStoryMapTasks(l, releaseFilter, handled, completed, skipOpenQuestions, len(l.Tasks))
+
+	// Count all non-quota failures regardless of retry cooldown so a card that
+	// already hit maxAttempts is reported exhausted right away.
+	attempts := map[string]int{}
+	lastErr := map[string]string{}
+	for _, w := range works { // newest first
+		unshippedPR := w.Run != nil && w.Run.PRURL != "" && (w.PullRequestStatus == engine.LedgerRejected || w.PullRequestStatus == engine.LedgerReverted)
+		failure := w.Task.Status == store.TaskFailed || w.Task.Status == store.TaskPlanFailed
+		if w.Run != nil && w.Run.PRURL != "" {
+			failure = unshippedPR && (failure || w.Run.Status == store.RunSucceeded)
+		}
+		if w.Run != nil && w.Run.Status == store.RunCanceled {
+			failure = false
+		}
+		if !failure || w.QuotaLimited {
+			continue
+		}
+		why := strings.TrimSpace(w.Task.Error)
+		if w.Run != nil {
+			why = strings.TrimSpace(firstNonEmpty(w.Run.Error, why))
+			if w.PullRequestStatus == engine.LedgerRejected && w.Run.PRURL != "" && why == "" {
+				why = "PR closed without merging: " + w.Run.PRURL
+			} else if w.PullRequestStatus == engine.LedgerReverted && w.Run.PRURL != "" && why == "" {
+				why = "PR rolled back after merge: " + w.Run.PRURL
+			}
+		}
+		for _, id := range w.Scope.Tasks {
+			attempts[id]++
+			if lastErr[id] == "" && why != "" {
+				lastErr[id] = why
+			}
+		}
+	}
+	for _, t := range l.Tasks {
+		switch t.Status {
+		case "done":
+			continue
+		case "blocked":
+			out.Blocked = append(out.Blocked, t)
+			continue
+		case "", "todo":
+		default:
+			continue
+		}
+		if completed[t.ID] {
+			continue
+		}
+		if attempts[t.ID] >= maxAttempts {
+			out.Exhausted = append(out.Exhausted, exhaustedCard{
+				ID:          t.ID,
+				Attempts:    attempts[t.ID],
+				MaxAttempts: maxAttempts,
+				LastError:   lastErr[t.ID],
+			})
+			continue
+		}
+		var missing []string
+		for _, dep := range t.DependsOn {
+			if !completed[dep] {
+				missing = append(missing, dep)
+			}
+		}
+		if len(missing) > 0 {
+			out.WaitingDeps = append(out.WaitingDeps, waitingDepCard{ID: t.ID, Missing: missing})
+		}
+	}
+	slices.SortFunc(out.Exhausted, func(a, b exhaustedCard) int { return strings.Compare(a.ID, b.ID) })
+	slices.SortFunc(out.WaitingDeps, func(a, b waitingDepCard) int { return strings.Compare(a.ID, b.ID) })
+	slices.SortFunc(out.Blocked, func(a, b storymap.Task) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
+// storyMapScheduleReadiness computes scheduler readiness for a story map using
+// the matching project storymap schedule's settings (falling back to defaults).
+func (a *App) storyMapScheduleReadiness(project string, l *storymap.Loaded, works []*MapWork) *mapReadiness {
+	if l == nil {
+		return nil
+	}
+	var sc *config.ProjectSchedule
+	if a.Cfg != nil {
+		if proj := a.Cfg.Current().Projects[project]; proj != nil {
+			for i := range proj.Spec.Schedules {
+				cand := &proj.Spec.Schedules[i]
+				if cand.StoryMap == nil || !cand.IsEnabled() {
+					continue
+				}
+				m := strings.TrimSpace(cand.StoryMap.Map)
+				if m == l.ID || m == "" || m == "*" {
+					sc = cand
+					if m == l.ID {
+						break
+					}
+				}
+			}
+		}
+	}
+	maxAttempts := 2
+	retryBefore := store.Now()
+	releaseFilter := ""
+	skipOpenQuestions := true
+	if sc != nil && sc.StoryMap != nil {
+		maxAttempts = sc.StoryMap.EffectiveMaxAttempts()
+		if sc.Every.Duration > 0 {
+			retryBefore -= sc.Every.Duration.Milliseconds()
+		}
+		releaseFilter = sc.StoryMap.Release
+		skipOpenQuestions = sc.StoryMap.ShouldSkipOpenQuestions()
+	}
+	r := storyMapReadiness(l, works, maxAttempts, retryBefore, releaseFilter, skipOpenQuestions)
+	return &r
 }
 
 // retryNote tells the planner what went wrong the last time.

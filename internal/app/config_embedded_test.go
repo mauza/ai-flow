@@ -470,3 +470,59 @@ func TestEmbeddedCatalogRejectedMergeKeepsBaselines(t *testing.T) {
 		t.Fatal("failed reconciliation changed persisted config or ownership")
 	}
 }
+
+func TestEmbeddedCatalogSkipsUnlistedDeploymentOwnedEntries(t *testing.T) {
+	st := catalogStore(t, filepath.Join(t.TempDir(), "catalog.db"))
+	env := catalogEnvironment(t)
+	// Embedded catalog ships a demo MCP grant (referencing an MCP server this
+	// deployment does not have) and an example model, alongside a shipped preset.
+	release := `kind: Catalog
+models:
+  example-sol: {upstream: fixture, model: example-sol}
+grants:
+  mcp/word-stats: {kind: mcp, server: demo, tools: [word_stats]}
+presets:
+  shipped: {prompt: prompt-v1}
+`
+	// Deployment defines its own models and grants, intentionally omitting the
+	// demo MCP grant and example model.
+	deployment := `kind: Catalog
+models:
+  site-sol: {upstream: fixture, model: site-sol}
+grants:
+  site-repo: {kind: git, url: 'https://example.invalid/site.git', modes: [read]}
+presets:
+  shipped: {prompt: prompt-v1}
+planner: {model: site-sol}
+`
+	// Seed as a legacy database without embedded baselines (like production).
+	legacyFiles, err := config.Load(env, catalogInput(t, "legacy", deployment))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, report, err := LoadStoredConfig(t.Context(), st, legacyFiles); err != nil || report == nil || !report.Seeded {
+		t.Fatalf("seed legacy: report=%+v err=%v", report, err)
+	}
+
+	// First adoption with release v1 (matching deployment's shipped preset copy):
+	// deployment-owned models/grants must not pull in mcp/word-stats or example-sol.
+	live := startReleaseCatalog(t, st, catalogInput(t, "release-v1", release), env, catalogInput(t, "deploy", deployment))
+	if _, exists := live.Catalog.Grants["mcp/word-stats"]; exists {
+		t.Fatal("unlisted demo grant from embedded catalog was injected on adoption")
+	}
+	if _, exists := live.Catalog.Models["example-sol"]; exists {
+		t.Fatal("unlisted example model from embedded catalog was injected on adoption")
+	}
+	// Upgrading to release v2 must update shipped presets without injecting demo entries.
+	releaseV2 := strings.Replace(release, "prompt-v1", "prompt-v2", 1)
+	live = startReleaseCatalog(t, st, catalogInput(t, "release-v2", releaseV2), env, catalogInput(t, "deploy", deployment))
+	if _, exists := live.Catalog.Grants["mcp/word-stats"]; exists {
+		t.Fatal("unlisted demo grant from embedded catalog was injected on upgrade")
+	}
+	if _, exists := live.Catalog.Models["example-sol"]; exists {
+		t.Fatal("unlisted example model from embedded catalog was injected on upgrade")
+	}
+	if got := presetPrompt(live.Catalog, "shipped"); got != "prompt-v2" {
+		t.Fatalf("shipped preset = %q, want prompt-v2", got)
+	}
+}

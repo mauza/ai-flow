@@ -104,13 +104,30 @@ func (v catalogValue) equal(w catalogValue) bool {
 	return v.set == w.set && sameJSON(v.value, w.value)
 }
 
-func (r *releaseCatalogs) sources(section, name string, db, prev, file catalogValue) (before, after catalogValue, changed bool) {
+func deploymentOwnedSection(section string) bool {
+	switch section {
+	case "models", "grants", "runtimes":
+		return true
+	}
+	return false
+}
+
+func (r *releaseCatalogs) sources(section, name string, db, prev, file catalogValue, fileOwnsSection bool) (before, after catalogValue, changed bool) {
 	if r == nil {
 		return prev, file, !prev.equal(file)
 	}
 	key := section + "/" + name
 	oldDefault := catalogEntry(r.previous, section, name)
 	newDefault := catalogEntry(r.current, section, name)
+	if deploymentOwnedSection(section) && fileOwnsSection && !file.set {
+		// When a deployment supplies its own models, grants, or runtimes,
+		// example entries shipped only in the embedded catalog must not be
+		// injected (they may reference demo upstreams or MCP servers).
+		newDefault = catalogValue{}
+		if !prev.set {
+			oldDefault = catalogValue{}
+		}
+	}
 	var prevCopy, fileCopy bool
 	if prev.set {
 		b, _ := json.Marshal(prev.value)

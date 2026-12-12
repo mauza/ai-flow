@@ -309,6 +309,42 @@ func (a *App) mapLiveContext(ctx context.Context, project string, l *storymap.Lo
 		}
 		b.WriteString("\n")
 	}
+	if r := a.storyMapScheduleReadiness(project, l, works); r != nil {
+		b.WriteString("## Scheduler readiness\n")
+		if len(r.Ready) == 0 {
+			b.WriteString("- Ready to schedule now: 0 (scheduler will skip this map until ready todo tasks exist)\n")
+		} else {
+			ids := make([]string, len(r.Ready))
+			for i, t := range r.Ready {
+				ids[i] = t.ID
+			}
+			fmt.Fprintf(&b, "- Ready to schedule now: %d (%s)\n", len(r.Ready), strings.Join(ids, ", "))
+		}
+		if len(r.Exhausted) > 0 {
+			b.WriteString("- Attempt-exhausted todo tasks (scheduler will NOT pick these up again):\n")
+			for _, ex := range r.Exhausted {
+				line := fmt.Sprintf("  - %s (%d/%d failed attempts)", ex.ID, ex.Attempts, ex.MaxAttempts)
+				if ex.LastError != "" {
+					line += " — " + clip(oneLine(ex.LastError), 160)
+				}
+				b.WriteString(line + "\n")
+			}
+		}
+		if len(r.WaitingDeps) > 0 {
+			b.WriteString("- Todo tasks waiting on unmet depends_on:\n")
+			for _, wd := range r.WaitingDeps {
+				fmt.Fprintf(&b, "  - %s (needs: %s)\n", wd.ID, strings.Join(wd.Missing, ", "))
+			}
+		}
+		if len(r.Blocked) > 0 {
+			ids := make([]string, len(r.Blocked))
+			for i, t := range r.Blocked {
+				ids[i] = t.ID
+			}
+			fmt.Fprintf(&b, "- Marked blocked: %d (%s)\n", len(r.Blocked), strings.Join(ids, ", "))
+		}
+		b.WriteString("\n")
+	}
 	if len(works) > 0 {
 		b.WriteString("## Recent delivery work sent from this map\n")
 		limit := min(len(works), 20)

@@ -156,3 +156,106 @@ releases:
 		t.Fatalf("follow-up not added cleanly: %+v", byID["follow-up"])
 	}
 }
+
+func TestHoneMapsSurfacesAttemptExhaustedCards(t *testing.T) {
+	ctx := t.Context()
+	repo := githubtest.New("acme", "demo", map[string]string{
+		"product/README.md": "# Demo\n## Mission\nShip useful work.\n",
+		"product/user-story-maps/core/map.yaml": `title: Core
+journey:
+  - id: build
+    title: Build
+    activities:
+      - id: ship
+        title: Ship
+releases:
+  - id: r1
+    title: R1
+    status: in_progress
+`,
+		"product/user-story-maps/core/tasks/stuck-card.yaml": `title: Flaky card
+activity: ship
+release: r1
+order: 1
+status: todo
+`,
+		"product/user-story-maps/core/tasks/dependent-card.yaml": `title: Dependent card
+activity: ship
+release: r1
+order: 2
+status: todo
+depends_on:
+  - stuck-card
+`,
+	})
+	ghSrv := httptest.NewServer(repo)
+	defer ghSrv.Close()
+	gh := github.New(ghSrv.URL, "test-token")
+
+	model := &fakeModel{replies: []string{`{"summary": "No edits needed", "changes": []}`}}
+	a := assistantApp(t, model)
+	a.GitHub = gh
+	a.Workspaces = workspace.New(t.TempDir(), gh, store.Now)
+	a.Cfg.Catalog.Grants["repo/ai-flow-sandbox"].URL = "https://github.com/acme/demo.git"
+	a.Cfg.Projects["sandbox"].Spec.Base = "main"
+	a.Cfg.Projects["sandbox"].Spec.Schedules = []config.ProjectSchedule{
+		{
+			Name:     "storymap-core",
+			Every:    flow.Duration{Duration: 6 * time.Hour},
+			StoryMap: &config.ScheduleStoryMap{Map: "core", MaxAttempts: 2},
+		},
+		{
+			Name:     "hone-storymaps",
+			Every:    flow.Duration{Duration: 12 * time.Hour},
+			HoneMaps: &config.ScheduleHoneMaps{ActiveMaps: 1, MinReadyTasks: 2, MaxNewTasks: 3},
+		},
+	}
+
+	if _, err := a.Workspaces.Ensure(ctx, "sandbox", workspace.Source{Repo: github.Repo{Host: "github.com", Owner: "acme", Name: "demo"}, Branch: "main"}); err != nil {
+		t.Fatal(err)
+	}
+	// Seed 2 failed attempts on stuck-card so it hits max_attempts=2.
+	for i := 0; i < 2; i++ {
+		if i > 0 {
+			time.Sleep(2 * time.Millisecond)
+		}
+		sent, err := a.SendToFlow(ctx, "sandbox", "core", "task", "stuck-card", "", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.Store.UpdateTask(ctx, sent.ID, map[string]any{
+			"status": store.TaskFailed,
+			"error":  "check failed: missing runtime",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Storymap schedule must skip and report the attempt-exhausted count.
+	schedState, err := a.TriggerSchedule(ctx, "sandbox", "storymap-core", true)
+	if err != nil {
+		t.Fatalf("storymap schedule failed: %v", err)
+	}
+	if schedState.LastStatus != "skipped" || !strings.Contains(schedState.LastReason, "1 todo task(s) exhausted max attempts") {
+		t.Fatalf("want skipped with exhausted count, got %+v", schedState)
+	}
+
+	// Hone prompt must clearly surface 0 ready tasks, stuck-card exhausted, and dependent-card waiting on stuck-card.
+	if _, err := a.TriggerSchedule(ctx, "sandbox", "hone-storymaps", false); err != nil {
+		t.Fatalf("hone_maps failed: %v", err)
+	}
+	calls := model.calls()
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 LLM call, got %d", len(calls))
+	}
+	for _, want := range []string{
+		"Ready to schedule now: 0",
+		"Attempt-exhausted todo tasks",
+		"stuck-card (2/2 failed attempts)",
+		"dependent-card (needs: stuck-card)",
+	} {
+		if !strings.Contains(calls[0], want) {
+			t.Errorf("hone prompt missing %q\nprompt:\n%s", want, calls[0])
+		}
+	}
+}
