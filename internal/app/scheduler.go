@@ -524,16 +524,13 @@ func (a *App) runStoryMapSchedule(ctx context.Context, project string, sc config
 		a.refreshStoryMapPulls(ctx, works, unshipped)
 		maxAttempts := sc.StoryMap.EffectiveMaxAttempts()
 		retryBefore := now - sc.Every.Duration.Milliseconds()
-		handled, completed, failed := cardHistory(works, maxAttempts, retryBefore)
-		for _, t := range loaded.Tasks {
-			if t.Status == "done" {
-				completed[t.ID] = true
-			}
-		}
 		readiness := storyMapReadiness(loaded, works, maxAttempts, retryBefore, sc.StoryMap.Release, sc.StoryMap.ShouldSkipOpenQuestions())
 		exhaustedTotal += len(readiness.Exhausted)
-		for _, card := range selectNextStoryMapTasks(loaded, sc.StoryMap.Release, handled, completed, sc.StoryMap.ShouldSkipOpenQuestions(), maxPick-len(created)) {
-			t, err := a.sendToFlow(ctx, project, mapID, "task", card.ID, "", true, rec, retryNote(failed[card.ID]))
+		for _, card := range readiness.Ready {
+			if len(created) >= maxPick {
+				break
+			}
+			t, err := a.sendToFlow(ctx, project, mapID, "task", card.ID, "", true, rec, retryNote(readiness.Failed[card.ID]))
 			if err != nil {
 				return ScheduleState{}, err
 			}
@@ -586,6 +583,18 @@ func (a *App) refreshStoryMapPulls(ctx context.Context, works []*MapWork, unship
 	}
 }
 
+func isCardFailure(w *MapWork) bool {
+	if w.Run != nil && w.Run.Status == store.RunCanceled {
+		return false
+	}
+	unshippedPR := w.Run != nil && w.Run.PRURL != "" && (w.PullRequestStatus == engine.LedgerRejected || w.PullRequestStatus == engine.LedgerReverted)
+	failure := w.Task.Status == store.TaskFailed || w.Task.Status == store.TaskPlanFailed
+	if w.Run != nil && w.Run.PRURL != "" {
+		failure = unshippedPR && (failure || w.Run.Status == store.RunSucceeded)
+	}
+	return failure
+}
+
 // cardHistory sorts a map's cards by what earlier work on them means for the
 // next pick. A card is handled while any work on it is open or succeeded, when
 // a human canceled it, when a PR is open or unverified, while a recent failure
@@ -593,47 +602,101 @@ func (a *App) refreshStoryMapPulls(ctx context.Context, works []*MapWork, unship
 // work shipped so dependencies can unblock before the YAML is marked done.
 // failed holds each card's newest failure.
 func cardHistory(works []*MapWork, maxAttempts int, retryBefore int64) (handled, completed map[string]bool, failed map[string]*MapWork) {
-	handled, completed, failed = map[string]bool{}, map[string]bool{}, map[string]*MapWork{}
-	attempts := map[string]int{}
+	h := summarizeCardHistory(works, maxAttempts, retryBefore)
+	return h.handled, h.completed, h.failed
+}
+
+type cardHistorySummary struct {
+	handled        map[string]bool
+	completed      map[string]bool
+	activeOrOpenPR map[string]bool
+	inCooldown     map[string]bool
+	canceled       map[string]bool
+	failed         map[string]*MapWork
+	attempts       map[string]int
+	lastErr        map[string]string
+}
+
+func summarizeCardHistory(works []*MapWork, maxAttempts int, retryBefore int64) cardHistorySummary {
+	h := cardHistorySummary{
+		handled:        map[string]bool{},
+		completed:      map[string]bool{},
+		activeOrOpenPR: map[string]bool{},
+		inCooldown:     map[string]bool{},
+		canceled:       map[string]bool{},
+		failed:         map[string]*MapWork{},
+		attempts:       map[string]int{},
+		lastErr:        map[string]string{},
+	}
+	cooldownAttempts := map[string]int{}
 	for _, w := range works { // newest first
 		succeeded := w.shipped()
-		unshippedPR := w.Run != nil && w.Run.PRURL != "" && (w.PullRequestStatus == engine.LedgerRejected || w.PullRequestStatus == engine.LedgerReverted)
-		failure := w.Task.Status == store.TaskFailed || w.Task.Status == store.TaskPlanFailed
-		if w.Run != nil && w.Run.PRURL != "" {
-			failure = unshippedPR && (failure || w.Run.Status == store.RunSucceeded)
-		}
-		if w.Run != nil && w.Run.Status == store.RunCanceled {
-			failure = false
+		canceled := w.Run != nil && w.Run.Status == store.RunCanceled
+		failure := isCardFailure(w)
+		var why string
+		if failure && !w.QuotaLimited {
+			why = strings.TrimSpace(w.Task.Error)
+			if w.Run != nil {
+				why = strings.TrimSpace(firstNonEmpty(w.Run.Error, why))
+				if w.PullRequestStatus == engine.LedgerRejected && w.Run.PRURL != "" && why == "" {
+					why = "PR closed without merging: " + w.Run.PRURL
+				} else if w.PullRequestStatus == engine.LedgerReverted && w.Run.PRURL != "" && why == "" {
+					why = "PR rolled back after merge: " + w.Run.PRURL
+				}
+			}
 		}
 		for _, id := range w.Scope.Tasks {
 			if succeeded {
-				completed[id] = true
+				h.completed[id] = true
+			}
+			if failure && !w.QuotaLimited {
+				// Count all non-quota failures regardless of retry cooldown so
+				// attempt exhaustion is surfaced immediately.
+				h.attempts[id]++
+				if h.lastErr[id] == "" && why != "" {
+					h.lastErr[id] = why
+				}
 			}
 			if !failure || w.Task.UpdatedAt > retryBefore {
-				handled[id] = true
+				h.handled[id] = true
+				if !succeeded {
+					switch {
+					case canceled:
+						h.canceled[id] = true
+					case !failure:
+						h.activeOrOpenPR[id] = true
+					default:
+						h.inCooldown[id] = true
+					}
+				}
 				continue
 			}
 			if !w.QuotaLimited {
-				if attempts[id]++; attempts[id] >= maxAttempts {
-					handled[id] = true
+				if cooldownAttempts[id]++; cooldownAttempts[id] >= maxAttempts {
+					h.handled[id] = true
 				}
 			}
-			if failed[id] == nil {
-				failed[id] = w
+			if h.failed[id] == nil {
+				h.failed[id] = w
 			}
 		}
 	}
-	return handled, completed, failed
+	return h
 }
 
 // mapReadiness summarizes which story-map tasks the scheduler can pick up now
-// versus which todo tasks are permanently skipped (attempt-exhausted), waiting
-// on unmet dependencies, or marked blocked.
+// versus which todo tasks are active/open PR, in retry cooldown, canceled,
+// permanently skipped (attempt-exhausted), waiting on unmet dependencies, or
+// marked blocked.
 type mapReadiness struct {
-	Ready       []storymap.Task
-	Exhausted   []exhaustedCard
-	WaitingDeps []waitingDepCard
-	Blocked     []storymap.Task
+	Ready          []storymap.Task
+	ActiveOrOpenPR []string
+	InCooldown     []string
+	Canceled       []string
+	Exhausted      []exhaustedCard
+	WaitingDeps    []waitingDepCard
+	Blocked        []storymap.Task
+	Failed         map[string]*MapWork
 }
 
 type exhaustedCard struct {
@@ -653,46 +716,27 @@ func storyMapReadiness(l *storymap.Loaded, works []*MapWork, maxAttempts int, re
 	if l == nil {
 		return out
 	}
-	handled, completed, _ := cardHistory(works, maxAttempts, retryBefore)
+	hist := summarizeCardHistory(works, maxAttempts, retryBefore)
 	for _, t := range l.Tasks {
 		if t.Status == "done" {
-			completed[t.ID] = true
+			hist.completed[t.ID] = true
 		}
 	}
-	out.Ready = selectNextStoryMapTasks(l, releaseFilter, handled, completed, skipOpenQuestions, len(l.Tasks))
+	out.Ready = selectNextStoryMapTasks(l, releaseFilter, hist.handled, hist.completed, skipOpenQuestions, len(l.Tasks))
+	out.Failed = hist.failed
 
-	// Count all non-quota failures regardless of retry cooldown so a card that
-	// already hit maxAttempts is reported exhausted right away.
-	attempts := map[string]int{}
-	lastErr := map[string]string{}
-	for _, w := range works { // newest first
-		unshippedPR := w.Run != nil && w.Run.PRURL != "" && (w.PullRequestStatus == engine.LedgerRejected || w.PullRequestStatus == engine.LedgerReverted)
-		failure := w.Task.Status == store.TaskFailed || w.Task.Status == store.TaskPlanFailed
-		if w.Run != nil && w.Run.PRURL != "" {
-			failure = unshippedPR && (failure || w.Run.Status == store.RunSucceeded)
-		}
-		if w.Run != nil && w.Run.Status == store.RunCanceled {
-			failure = false
-		}
-		if !failure || w.QuotaLimited {
-			continue
-		}
-		why := strings.TrimSpace(w.Task.Error)
-		if w.Run != nil {
-			why = strings.TrimSpace(firstNonEmpty(w.Run.Error, why))
-			if w.PullRequestStatus == engine.LedgerRejected && w.Run.PRURL != "" && why == "" {
-				why = "PR closed without merging: " + w.Run.PRURL
-			} else if w.PullRequestStatus == engine.LedgerReverted && w.Run.PRURL != "" && why == "" {
-				why = "PR rolled back after merge: " + w.Run.PRURL
+	inScopeRelease := map[string]bool{}
+	if releaseFilter != "" {
+		inScopeRelease[releaseFilter] = true
+	} else {
+		for _, r := range l.Map.Releases {
+			if r.Status != "released" {
+				inScopeRelease[r.ID] = true
 			}
 		}
-		for _, id := range w.Scope.Tasks {
-			attempts[id]++
-			if lastErr[id] == "" && why != "" {
-				lastErr[id] = why
-			}
-		}
+		inScopeRelease[""] = true
 	}
+
 	for _, t := range l.Tasks {
 		switch t.Status {
 		case "done":
@@ -704,21 +748,35 @@ func storyMapReadiness(l *storymap.Loaded, works []*MapWork, maxAttempts int, re
 		default:
 			continue
 		}
-		if completed[t.ID] {
+		if hist.completed[t.ID] || !inScopeRelease[t.Release] {
 			continue
 		}
-		if attempts[t.ID] >= maxAttempts {
+		if skipOpenQuestions && len(t.OpenQuestions) > 0 {
+			continue
+		}
+		if hist.attempts[t.ID] >= maxAttempts {
 			out.Exhausted = append(out.Exhausted, exhaustedCard{
 				ID:          t.ID,
-				Attempts:    attempts[t.ID],
+				Attempts:    hist.attempts[t.ID],
 				MaxAttempts: maxAttempts,
-				LastError:   lastErr[t.ID],
+				LastError:   hist.lastErr[t.ID],
 			})
+			continue
+		}
+		if hist.handled[t.ID] {
+			switch {
+			case hist.activeOrOpenPR[t.ID]:
+				out.ActiveOrOpenPR = append(out.ActiveOrOpenPR, t.ID)
+			case hist.canceled[t.ID]:
+				out.Canceled = append(out.Canceled, t.ID)
+			default:
+				out.InCooldown = append(out.InCooldown, t.ID)
+			}
 			continue
 		}
 		var missing []string
 		for _, dep := range t.DependsOn {
-			if !completed[dep] {
+			if !hist.completed[dep] {
 				missing = append(missing, dep)
 			}
 		}
@@ -726,6 +784,9 @@ func storyMapReadiness(l *storymap.Loaded, works []*MapWork, maxAttempts int, re
 			out.WaitingDeps = append(out.WaitingDeps, waitingDepCard{ID: t.ID, Missing: missing})
 		}
 	}
+	slices.Sort(out.ActiveOrOpenPR)
+	slices.Sort(out.InCooldown)
+	slices.Sort(out.Canceled)
 	slices.SortFunc(out.Exhausted, func(a, b exhaustedCard) int { return strings.Compare(a.ID, b.ID) })
 	slices.SortFunc(out.WaitingDeps, func(a, b waitingDepCard) int { return strings.Compare(a.ID, b.ID) })
 	slices.SortFunc(out.Blocked, func(a, b storymap.Task) int { return strings.Compare(a.ID, b.ID) })
@@ -733,42 +794,38 @@ func storyMapReadiness(l *storymap.Loaded, works []*MapWork, maxAttempts int, re
 }
 
 // storyMapScheduleReadiness computes scheduler readiness for a story map using
-// the matching project storymap schedule's settings (falling back to defaults).
+// the matching enabled project storymap schedule, or nil if no enabled
+// storymap schedule covers this map.
 func (a *App) storyMapScheduleReadiness(project string, l *storymap.Loaded, works []*MapWork) *mapReadiness {
-	if l == nil {
+	if l == nil || a.Cfg == nil {
+		return nil
+	}
+	proj := a.Cfg.Current().Projects[project]
+	if proj == nil {
 		return nil
 	}
 	var sc *config.ProjectSchedule
-	if a.Cfg != nil {
-		if proj := a.Cfg.Current().Projects[project]; proj != nil {
-			for i := range proj.Spec.Schedules {
-				cand := &proj.Spec.Schedules[i]
-				if cand.StoryMap == nil || !cand.IsEnabled() {
-					continue
-				}
-				m := strings.TrimSpace(cand.StoryMap.Map)
-				if m == l.ID || m == "" || m == "*" {
-					sc = cand
-					if m == l.ID {
-						break
-					}
-				}
+	for i := range proj.Spec.Schedules {
+		cand := &proj.Spec.Schedules[i]
+		if cand.StoryMap == nil || !cand.IsEnabled() {
+			continue
+		}
+		m := strings.TrimSpace(cand.StoryMap.Map)
+		if m == l.ID || m == "" || m == "*" {
+			sc = cand
+			if m == l.ID {
+				break
 			}
 		}
 	}
-	maxAttempts := 2
-	retryBefore := store.Now()
-	releaseFilter := ""
-	skipOpenQuestions := true
-	if sc != nil && sc.StoryMap != nil {
-		maxAttempts = sc.StoryMap.EffectiveMaxAttempts()
-		if sc.Every.Duration > 0 {
-			retryBefore -= sc.Every.Duration.Milliseconds()
-		}
-		releaseFilter = sc.StoryMap.Release
-		skipOpenQuestions = sc.StoryMap.ShouldSkipOpenQuestions()
+	if sc == nil || sc.StoryMap == nil {
+		return nil
 	}
-	r := storyMapReadiness(l, works, maxAttempts, retryBefore, releaseFilter, skipOpenQuestions)
+	retryBefore := store.Now()
+	if sc.Every.Duration > 0 {
+		retryBefore -= sc.Every.Duration.Milliseconds()
+	}
+	r := storyMapReadiness(l, works, sc.StoryMap.EffectiveMaxAttempts(), retryBefore, sc.StoryMap.Release, sc.StoryMap.ShouldSkipOpenQuestions())
 	return &r
 }
 

@@ -701,10 +701,15 @@ func classify(status int, body []byte, h http.Header) *upstreamErr {
 		ue.kind = flow.LimitQuotaExhausted
 	case status == 429 || status == 502 || status == 503 || status == 504 || status == 529:
 		ue.kind = flow.LimitRateLimited
-	case status == 500 && (strings.Contains(low, "apiconnectionerror") || strings.Contains(low, "connection error") ||
-		strings.Contains(low, "connection refused") || strings.Contains(low, "serviceunavailable")):
-		// A gateway (LiteLLM) reports an unreachable backend, such as a local
-		// GPU server that is switched off, as a 500: retry or fall back like 503.
+	case status == 500 && !strings.Contains(low, "badrequesterror") && !strings.Contains(low, "invalid_request_error") &&
+		(strings.Contains(low, "apiconnectionerror") || strings.Contains(low, "connection error") ||
+			strings.Contains(low, "connection refused") || strings.Contains(low, "serviceunavailable") ||
+			strings.Contains(low, "midstreamfallbackerror") || strings.Contains(low, "overloaded") ||
+			strings.Contains(low, "try again later") || strings.Contains(low, "temporarily unavailable") ||
+			strings.Contains(low, "badgateway") || strings.Contains(low, "gatewaytimeout") ||
+			strings.Contains(low, "ratelimiterror")):
+		// A gateway (LiteLLM) reports unreachable or transiently overloaded
+		// backends as 500: retry or fall back like 503.
 		ue.kind = flow.LimitRateLimited
 	}
 	return ue

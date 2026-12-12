@@ -26,10 +26,11 @@ func TestHoneMapsKeepsCardsWithUnmergedPROpen(t *testing.T) {
 		{"task", "draft-card", engine.LedgerPROpen},
 		{"activity", "read", engine.LedgerPROpen},
 		{"closed", "draft-card", engine.LedgerRejected},
+		{"unknown", "draft-card", ""},
 	} {
 		t.Run(sent.kind, func(t *testing.T) {
 			kind := sent.kind
-			if kind == "closed" {
+			if kind == "closed" || kind == "unknown" {
 				kind = "task"
 			}
 			keepsCardOpen(t, kind, sent.id, sent.prState)
@@ -84,10 +85,12 @@ releases:
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.Engine.UpsertLedger(ctx, "sandbox", engine.LedgerEntry{
-		Key: id, Title: "Draft card", Status: prState, PRURL: "https://github.com/acme/demo/pull/7",
-	}); err != nil {
-		t.Fatal(err)
+	if prState != "" {
+		if err := a.Engine.UpsertLedger(ctx, "sandbox", engine.LedgerEntry{
+			Key: id, Title: "Draft card", Status: prState, PRURL: "https://github.com/acme/demo/pull/7",
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	attention, err := a.Attention(ctx, "sandbox")
@@ -96,19 +99,21 @@ releases:
 	}
 
 	// Preserve a manually verified merge, including work sent by activity.
-	if err := a.Engine.UpsertLedger(ctx, "sandbox", engine.LedgerEntry{
-		Key: id, Status: engine.LedgerShipped,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	attention, err = a.Attention(ctx, "sandbox")
-	if err != nil || len(attention.ShippedUnmarked) != 1 || attention.ShippedUnmarked[0].RunID != "r-draft" {
-		t.Fatalf("verified merge should be listed as shipped: %+v (%v)", attention, err)
-	}
-	if err := a.Engine.UpsertLedger(ctx, "sandbox", engine.LedgerEntry{
-		Key: id, Status: prState,
-	}); err != nil {
-		t.Fatal(err)
+	if prState != "" {
+		if err := a.Engine.UpsertLedger(ctx, "sandbox", engine.LedgerEntry{
+			Key: id, Status: engine.LedgerShipped,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		attention, err = a.Attention(ctx, "sandbox")
+		if err != nil || len(attention.ShippedUnmarked) != 1 || attention.ShippedUnmarked[0].RunID != "r-draft" {
+			t.Fatalf("verified merge should be listed as shipped: %+v (%v)", attention, err)
+		}
+		if err := a.Engine.UpsertLedger(ctx, "sandbox", engine.LedgerEntry{
+			Key: id, Status: prState,
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if _, err := a.TriggerSchedule(ctx, "sandbox", "hone-storymaps", false); err != nil {

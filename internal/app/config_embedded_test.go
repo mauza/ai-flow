@@ -526,3 +526,53 @@ planner: {model: site-sol}
 		t.Fatalf("shipped preset = %q, want prompt-v2", got)
 	}
 }
+
+func TestEmbeddedCatalogDeploymentSectionOwnershipTransitions(t *testing.T) {
+	st := catalogStore(t, filepath.Join(t.TempDir(), "catalog.db"))
+	env := catalogEnvironment(t)
+	release := `kind: Catalog
+models:
+  example-sol: {upstream: fixture, model: example-sol}
+grants:
+  example-grant: {kind: git, url: 'https://example.invalid/example.git', modes: [read]}
+presets:
+  shipped: {prompt: prompt-v1}
+planner: {model: example-sol}
+`
+	relPath := catalogInput(t, "release", release)
+
+	// Step 1: Deployment supplies no grants section — inherits example-grant.
+	noGrants := catalogInput(t, "no-grants", `kind: Catalog
+models:
+  example-sol: {upstream: fixture, model: example-sol}
+presets:
+  shipped: {prompt: prompt-v1}
+planner: {model: example-sol}
+`)
+	live := startReleaseCatalog(t, st, relPath, env, noGrants)
+	if _, exists := live.Catalog.Grants["example-grant"]; !exists {
+		t.Fatal("step 1: expected inherited example-grant when deployment omits grants section")
+	}
+
+	// Step 2: Deployment takes ownership with an explicit empty grants map —
+	// previously inherited example-grant must be removed cleanly.
+	emptyGrants := catalogInput(t, "empty-grants", `kind: Catalog
+models:
+  example-sol: {upstream: fixture, model: example-sol}
+grants: {}
+presets:
+  shipped: {prompt: prompt-v1}
+planner: {model: example-sol}
+`)
+	live = startReleaseCatalog(t, st, relPath, env, emptyGrants)
+	if _, exists := live.Catalog.Grants["example-grant"]; exists {
+		t.Fatal("step 2: taking ownership with grants: {} left inherited example-grant in live catalog")
+	}
+
+	// Step 3: Deployment drops grants section ownership — embedded default
+	// example-grant must be restored cleanly.
+	live = startReleaseCatalog(t, st, relPath, env, noGrants)
+	if _, exists := live.Catalog.Grants["example-grant"]; !exists {
+		t.Fatal("step 3: dropping grants ownership did not restore example-grant")
+	}
+}

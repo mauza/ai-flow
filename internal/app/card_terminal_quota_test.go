@@ -131,7 +131,7 @@ func TestLegacyQuotaLookingFailureCostsOneCardAttempt(t *testing.T) {
 	assertCardAttempts(t, a, run.ID, "ask: "+flow.LimitQuotaExhausted+":", "", 1)
 }
 
-func TestTerminalLLMRateLimitCostsOneCardAttempt(t *testing.T) {
+func TestTerminalLLMRateLimitDoesNotCostCardAttempt(t *testing.T) {
 	src := quotaFlow + `      llm:
         on_limit:
           rate_limited: {action: fail}
@@ -142,7 +142,25 @@ func TestTerminalLLMRateLimitCostsOneCardAttempt(t *testing.T) {
 	if v.Status != store.VisitError {
 		t.Fatalf("want a rate limit error, got %+v", v)
 	}
-	assertCardAttempts(t, a, run.ID, "ask: "+flow.LimitRateLimited+":", flow.LimitRateLimited, 1)
+	assertCardAttempts(t, a, run.ID, "ask: "+flow.LimitRateLimited+":", flow.LimitRateLimited, 0)
+}
+
+func TestLegacyOverloadRunErrorDoesNotCostCardAttempt(t *testing.T) {
+	src := quotaFlow + `      llm:
+        on_limit:
+          rate_limited: {action: fail}
+`
+	a, run, execute := startCardAttempt(t, src, http.StatusInternalServerError,
+		`{"error":{"message":"litellm.BadRequestError: invalid tool schema"}}`)
+	_ = execute("ask")
+	// Simulate an already-recorded pre-fix harness failure caused by upstream overload.
+	if err := a.Store.UpdateRun(t.Context(), run.ID, map[string]any{
+		"terminal_cause": "harness",
+		"error":          "locate_seam: agent finished without calling flow_finish (last model reply ended with error: 500 litellm.MidStreamFallbackError: ChatgptException - Our servers are currently overloaded. Please try again later.)",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertCardAttempts(t, a, run.ID, "locate_seam:", "harness", 0)
 }
 
 func startCardAttempt(t *testing.T, src string, status int, body string) (*App, *store.Run, func(string) *store.Visit) {

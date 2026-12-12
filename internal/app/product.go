@@ -177,9 +177,13 @@ func (a *App) MapWorks(ctx context.Context, project, mapID string) ([]*MapWork, 
 				}
 			}
 			// Legacy failures without a recorded cause spend an attempt too, except
-			// unambiguous invalid-model catalog errors which say nothing about the card.
+			// unambiguous invalid-model catalog errors and transient upstream overloads
+			// which say nothing about the card.
 			w.QuotaLimited = w.Run.Status == store.RunFailed &&
-				(w.Run.TerminalCause == flow.LimitQuotaExhausted || isInvalidModelRunError(w.Run.Error))
+				(w.Run.TerminalCause == flow.LimitQuotaExhausted ||
+					w.Run.TerminalCause == flow.LimitRateLimited ||
+					isInvalidModelRunError(w.Run.Error) ||
+					isTransientUpstreamRunError(w.Run.Error))
 		}
 		out = append(out, &w)
 	}
@@ -190,6 +194,11 @@ func (a *App) MapWorks(ctx context.Context, project, mapID string) ([]*MapWork, 
 func isInvalidModelRunError(msg string) bool {
 	low := strings.ToLower(msg)
 	return strings.Contains(low, "invalid model selection") || strings.Contains(low, "not recognized as a known model")
+}
+
+func isTransientUpstreamRunError(msg string) bool {
+	low := strings.ToLower(msg)
+	return strings.Contains(low, "midstreamfallbackerror") || strings.Contains(low, "servers are currently overloaded")
 }
 
 // MetricValue is a metric's current value (and recent history for product metrics).

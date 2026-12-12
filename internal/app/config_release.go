@@ -112,20 +112,23 @@ func deploymentOwnedSection(section string) bool {
 	return false
 }
 
-func (r *releaseCatalogs) sources(section, name string, db, prev, file catalogValue, fileOwnsSection bool) (before, after catalogValue, changed bool) {
+func (r *releaseCatalogs) sources(section, name string, db, prev, file catalogValue, prevOwnsSection, fileOwnsSection bool) (before, after catalogValue, changed bool) {
 	if r == nil {
 		return prev, file, !prev.equal(file)
 	}
 	key := section + "/" + name
 	oldDefault := catalogEntry(r.previous, section, name)
 	newDefault := catalogEntry(r.current, section, name)
-	if deploymentOwnedSection(section) && fileOwnsSection && !file.set {
-		// When a deployment supplies its own models, grants, or runtimes,
-		// example entries shipped only in the embedded catalog must not be
-		// injected (they may reference demo upstreams or MCP servers).
-		newDefault = catalogValue{}
-		if !prev.set {
+	if deploymentOwnedSection(section) {
+		// When a deployment supplies its own models, grants, or runtimes
+		// (even an explicit empty mapping), example entries shipped only in the
+		// embedded catalog must not be injected; derive prior and current
+		// ownership independently so taking or dropping ownership reconciles cleanly.
+		if prevOwnsSection && !prev.set {
 			oldDefault = catalogValue{}
+		}
+		if fileOwnsSection && !file.set {
+			newDefault = catalogValue{}
 		}
 	}
 	var prevCopy, fileCopy bool
