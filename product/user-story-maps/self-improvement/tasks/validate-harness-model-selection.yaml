@@ -13,10 +13,10 @@ acceptance:
   - Verification is limited to the reproduction and focused changed-seam tests; broader checks run only when the resulting change requires them.
 metrics:
   - self-r1-done
-status: todo
+status: done
 hypothesis: Harness-aware validation will prevent recurring late run failures from invalid model selections and reduce wasted calls and stalled work, while bounded reproduction-first investigation avoids spending heavily on unverified review concerns.
 open_questions: []
 value: high
 confidence: medium
-outcome: inconclusive
-outcome_note: "Recent attempts on fresh main passed focused tests, including the existing Antigravity rejection replay, and did not reproduce a new defect. Harness support and validation behavior remain unverified; require a minimal actual-base reproduction and stop if evidence does not establish a defect."
+outcome: validated
+outcome_note: "Covered by Antigravity model preflight (90b284c) and action/model validation (PR #81); bounded reproduction attempts on fresh main (r-daa55ab27b, r-f0dbc89129) confirmed existing rejection tests pass with no remaining defect."

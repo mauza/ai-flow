@@ -14,11 +14,10 @@ depends_on:
   - self-soak-signals
 metrics:
   - self-r2-done
-status: blocked
+status: done
 hypothesis: Wiring the live configuration after the metrics are deployed will let the self-release soak detect regressions in scheduling and run progress.
-open_questions:
-  - Which authorized operator can provide the required receipt and enable verification against the canonical deployment configuration?
+open_questions: []
 value: high
 confidence: medium
-outcome: inconclusive
-outcome_note: Recent runs lacked an operator receipt and did not verify live wiring, configuration pinning, or degraded-soak behavior. Resume only when the human access/authorization blocker is resolved.
+outcome: validated
+outcome_note: "Wired live in home-k8s on 2026-12-06 (0db3c88, dddbe6b): deploy.health queries scheduler heartbeat and dispatchable-work visit progress via VMPodScrape."
