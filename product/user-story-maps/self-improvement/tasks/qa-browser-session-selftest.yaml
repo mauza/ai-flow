@@ -4,11 +4,12 @@ release: r1-measure-and-stop-waste
 order: 7
 persona: ai-flow
 story: As ai-flow I want a small, bounded fixture self-test for the agent-web browse tool so that keyboard input, taps, and session persistence are verified in CI without timing out or OOMing.
-description: Focus strictly on the agent-web browse CLI (tools/browse) and a fast fixture-backed test that verifies tap, type, key press, and reload within one session at phone viewport. Keep the diff small and bounded; do not run broad unrelated suites or modify protected chart/workflow paths.
+description: Focus strictly on the agent-web browse CLI (tools/browse) and a fast fixture-backed test that verifies tap, type, key press, and reload within one session at phone viewport. Keep the diff small and bounded; do not run broad unrelated suites or modify protected chart/workflow paths. A recent attempt failed during a transient provider stream error before browser work was verified; treat that as run infrastructure evidence, not as a browser defect.
 acceptance:
   - The agent-web browse tool preserves one page session across sequential tap, type, key press, and reload commands at phone viewport with touch enabled.
   - A focused fixture-backed test exercises tap, type, key press, and reload with explicit timeouts and clean browser teardown.
   - Existing Go tests (`go test ./...`) pass and the change stays scoped to the browse tool and its test.
+  - Verification starts with the focused runtime test; provider or infrastructure failures are reported separately and do not trigger broad unrelated investigation.
 metrics:
   - self-r1-done
 status: todo
@@ -17,3 +18,5 @@ hypothesis: A focused, fixture-backed self-test for the browse tool fixes phone 
 open_questions: []
 value: high
 confidence: medium
+outcome: inconclusive
+outcome_note: Recent attempt ended on a transient provider stream error before browser behavior was verified; the latest base commit adds transient gateway-error classification, so retry the focused test rather than broadening the investigation.

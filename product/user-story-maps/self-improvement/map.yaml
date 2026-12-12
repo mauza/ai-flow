@@ -28,6 +28,10 @@ journey:
         title: Ship instead of parking work
         description: Pull requests reach a merge decision; QA harness gaps do not block shippable work.
         persona: ai-flow
+      - id: efficient-honing
+        title: Keep self-honing investigations efficient
+        description: Bounded audits use only the context and model work needed to make evidence-backed decisions.
+        persona: ai-flow
   - id: self-release
     title: Release itself safely
     description: ai-flow merges, deploys, soaks and rolls back its own releases without a person.
@@ -67,4 +71,3 @@ metrics:
     release: r2-safe-self-release
     target: 100
     direction: up
-    unit: '%'

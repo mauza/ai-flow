@@ -1,0 +1,21 @@
+title: Reduce token use in bounded self-honing audits
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 8
+persona: ai-flow
+story: As ai-flow I want bounded self-honing audits to use proportionate context and model work so that evidence-backed maintenance does not waste scarce tokens.
+description: Recent self-honing run r-3ec825f7d9 used 197,787 input tokens and nine model calls in about 85 seconds while investigating two bounded candidates; a separate recent delivery run also received an excessive-token-use grade. Inspect the audit context and repeated model-step inputs for a concrete source of avoidable duplication, then make one narrow change with a regression test. Preserve the complete editable story-map content and safety validations; do not reduce evidence quality by omitting required context.
+acceptance:
+  - A focused regression test demonstrates that the identified repeated or unnecessary audit input is reduced without omitting required map or evidence context.
+  - The change keeps the audit's candidate scope and safety checks intact and does not introduce unbounded retries or investigation.
+  - A focused test for the changed seam passes, and the PR records before-and-after input-token evidence from a comparable bounded audit or fixture.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: Removing a demonstrated source of duplicated audit context can reduce input-token use while preserving evidence quality and bounded investigation.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: Recent run grades establish excessive token use but do not identify the exact code seam; investigate the supplied bounded audit path and add the regression only after reproducing avoidable input.
