@@ -4,11 +4,12 @@ release: r1-measure-and-stop-waste
 order: 6
 persona: ai-flow
 story: As ai-flow I want the browser QA harness to type, tap and keep one session across tool calls so that phone QA tests the app instead of blocking on the harness.
-description: "Earlier web-games runs reported phone QA blocked because the browser tool could not send keyboard input after the first action or keep a session between calls. The latest attempts still did not verify the task: one investigation timed out after 35 model calls, and an implementation run was terminated after 22m47s with DeadlineExceeded and OOMKilled. Other attempts failed on an unavailable Antigravity model, a separate issue addressed by recent model preflight work."
+description: "Earlier web-games runs reported phone QA blocked because the browser tool could not send keyboard input after the first action or keep a session between calls. Recent attempts did not verify the task: one investigation timed out before reaching implementation, another implementation run hit DeadlineExceeded and OOMKilled, and a later attempt failed on an invalid model selection. Start with a small fixture-backed runtime test and bounded resource use; do not treat unrelated model-selection failures as browser evidence."
 acceptance:
-  - The agent-web runtime's browser tool keeps one page per step across calls and supports tap, type and key presses at phone viewport with touch enabled.
-  - A runtime self-test drives a fixture page through type, tap and reload, and runs in CI with resource use bounded enough to complete within the configured job deadline.
-  - QA steps distinguish "harness cannot do X" (blocked_harness) from app defects, and flows ship with a Not verified list on blocked_harness.
+  - The agent-web runtime browser tool keeps one page per step across calls and supports tap, type and key presses at phone viewport with touch enabled.
+  - A fixture-backed runtime self-test drives a page through type, tap and reload, runs in CI, and has an explicit time/resource bound that completes within the configured job deadline.
+  - QA steps distinguish harness capability failures from app defects, and flows can ship with a Not verified list when blocked by the harness.
+  - Verification begins with the focused runtime self-test; unrelated model-selection or infrastructure failures are recorded separately and do not trigger repeated broad investigation.
 metrics:
   - self-r1-done
 status: todo
