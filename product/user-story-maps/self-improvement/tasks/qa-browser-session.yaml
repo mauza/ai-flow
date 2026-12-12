@@ -12,6 +12,8 @@ acceptance:
   - Verification begins with the focused runtime self-test; unrelated model-selection or infrastructure failures are recorded separately and do not trigger repeated broad investigation.
 metrics:
   - self-r1-done
-status: todo
+status: blocked
 value: high
 confidence: medium
+outcome: inconclusive
+outcome_note: "Exhausted scheduler max_attempts (3 failures from OOMKilled/DeadlineExceeded and pre-preflight Antigravity errors). Superseded by smaller focused card qa-browser-session-selftest."
