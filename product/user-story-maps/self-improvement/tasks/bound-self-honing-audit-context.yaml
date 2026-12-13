@@ -1,0 +1,22 @@
+title: Bound context supplied to self-honing audit candidates
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 9
+persona: ai-flow
+story: As ai-flow I want each self-honing candidate to receive only the bounded context needed to assess it so that read-only audits do not spend excessive tokens repeating broad repository evidence.
+description: Recent audit grading found 197,787 input tokens across 9 model calls for two candidates, and the shipped context-assembly fixture exposed another excessive investigation. Trace only the self-honing candidate-context assembly path, reproduce its input with a small local fixture, and reduce a demonstrated unnecessary context source without removing evidence required to make a decision. Do not repeat the already-shipped project-map duplication fix or broaden into unrelated prompt paths.
+acceptance:
+  - A bounded local fixture reproduces the relevant self-honing candidate context and identifies one demonstrably redundant or oversized input source.
+  - The fix reduces that input while preserving the candidate evidence and safety context required for the audit decision.
+  - A focused regression test asserts the relevant context is bounded and required evidence remains present.
+  - Verification is limited to the focused test and directly relevant checks; report infrastructure failures separately and do not broaden investigation without evidence.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: A fixture-backed reproduction of the high-input audit path will identify a specific redundant context source that can be bounded without weakening evidence quality.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: Recent grades provide evidence of excessive input use, but no remaining code seam has yet been established; first work must reproduce and isolate one cause locally.

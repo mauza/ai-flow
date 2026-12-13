@@ -12,11 +12,9 @@ acceptance:
   - Verification runs the focused fixture and records comparable before-and-after input size; investigation stops at this seam.
 metrics:
   - self-r1-done
-status: todo
-depends_on: []
+status: done
 hypothesis: A deterministic two-candidate fixture can establish whether repeated audit input exists at context assembly with far less model work than another broad investigation.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: "Scoped from the exhausted token-reduction task after its run grade showed the prescribed local fixture fallback was skipped; no duplication is assumed until the fixture demonstrates it."
+outcome_note: Scoped from the exhausted token-reduction task after its run grade showed the prescribed local fixture fallback was skipped; no duplication is assumed until the fixture demonstrates it.
