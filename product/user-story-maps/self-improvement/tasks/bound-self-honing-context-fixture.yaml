@@ -1,0 +1,22 @@
+title: Measure self-honing context assembly with a bounded fixture
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 9
+persona: ai-flow
+story: As ai-flow I want a local two-candidate fixture to measure self-honing context assembly so that avoidable repeated input can be identified without an expensive broad investigation.
+description: Reproduce the audit's context assembly with a small fixture containing two candidates. Focus on one context-building seam and compare emitted input before and after any narrow change; stop if the fixture does not demonstrate duplication. Do not trace unrelated prompt paths or run broad audits.
+acceptance:
+  - A focused test or fixture constructs two candidates and captures the audit context supplied for them, with deterministic assertions for required map and evidence content.
+  - The fixture identifies whether a specific context fragment is duplicated; if none is demonstrated, record that result without changing production behavior.
+  - If duplication is demonstrated, a narrow change removes only the duplicate and a regression assertion proves required context remains intact.
+  - Verification runs the focused fixture and records comparable before-and-after input size; investigation stops at this seam.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: A deterministic two-candidate fixture can establish whether repeated audit input exists at context assembly with far less model work than another broad investigation.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: "Scoped from the exhausted token-reduction task after its run grade showed the prescribed local fixture fallback was skipped; no duplication is assumed until the fixture demonstrates it."
