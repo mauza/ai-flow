@@ -94,12 +94,14 @@ func TestSelfHoningAuditCallBoundFixture(t *testing.T) {
 				t.Errorf("resolved %s model-call cap = %d; want %d", audit, cap, wantCap)
 			}
 
-			// Null replies represent tracing that has not yet found the last candidate's evidence.
+			// Reserve the final candidate for request tc.work: request 3 on
+			// completion, request 17 (which must not reach the provider) on exhaustion.
+			// The intervening null replies represent tracing without new evidence.
 			replies := make([]*candidate, tc.work)
 			for i := range proposals[:len(proposals)-1] {
 				replies[i] = &proposals[i]
 			}
-			replies[len(replies)-1] = &proposals[len(proposals)-1]
+			replies[tc.work-1] = &proposals[len(proposals)-1]
 			contents := make([][]byte, len(replies))
 			for i, reply := range replies {
 				b, err := json.Marshal(reply)
@@ -157,6 +159,8 @@ for i in range(1, %d + 1):
     if proposal is not None:
         proposals.append(proposal)
         if len(proposals) == %d:
+            if i != %d:
+                raise SystemExit(f'fixture script completed at unexpected request {i}')
             break
 else:
     raise SystemExit('fixture call ceiling reached without evidence')
@@ -164,7 +168,7 @@ completed = json.loads(%q)
 completed['outputs']['proposals'] = proposals
 with open(result, 'w') as f:
     json.dump(completed, f)
-`, fakeCeiling, len(proposals), string(result))), 0o700))
+`, fakeCeiling, len(proposals), tc.work, string(result))), 0o700))
 			t.Setenv("AI_FLOW_PI", pi)
 			t.Setenv(runner.EnvPodURL, srv.URL)
 			t.Setenv(runner.EnvLaunchToken, token)
