@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Browse phone session</title>
+<input id="text" aria-label="Text" autocomplete="off" style="width:200px;height:44px">
+<button id="reload" type="button">Reload</button>
+<button id="reloaded" type="button" hidden>Reload complete</button>
+<script>
+  const input = document.querySelector('#text');
+  const navigation = performance.getEntriesByType('navigation')[0].type;
+  let touches = 0;
+  let key = null;
+  input.addEventListener('touchstart', (event) => { if (event.isTrusted) touches++; });
+  input.addEventListener('keydown', (event) => {
+    if (event.isTrusted && event.key === 'Backspace') key = event.key;
+  });
+  document.querySelector('#reload').onclick = () => location.reload();
+  document.querySelector('#reloaded').hidden = navigation !== 'reload';
+  window.snapshot = () => ({
+    viewport: [innerWidth, innerHeight], touches, key, value: input.value, navigation,
+    memory: window.sessionMarker ?? null,
+    stored: sessionStorage.getItem('browse-session'),
+  });
+</script>
