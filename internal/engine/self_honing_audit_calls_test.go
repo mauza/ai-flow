@@ -23,12 +23,13 @@ import (
 	"github.com/mauza/ai-flow/internal/store"
 )
 
-func TestSelfHoningAuditCallCap(t *testing.T) {
+func TestSelfHoningAuditCallBoundFixture(t *testing.T) {
 	const (
-		cap        = 16
-		audit      = "sweep_audit"
-		projectMap = "SQLite takes an exclusive lock before enabling WAL."
-		mapCommit  = "abc1234"
+		wantCap     = 16
+		fakeCeiling = 17 // Independent of the catalog cap.
+		audit       = "sweep_audit"
+		projectMap  = "SQLite takes an exclusive lock before enabling WAL."
+		mapCommit   = "abc1234"
 	)
 	type candidate struct {
 		Key   string `json:"key"`
@@ -36,16 +37,16 @@ func TestSelfHoningAuditCallCap(t *testing.T) {
 		Body  string `json:"body"`
 	}
 	proposals := []candidate{
-		{"disk-pressure", "Report disk pressure", "Race compilation ran out of space on the build volume; verify runner storage."},
-		{"quota-reset", "Report quota reset", "The harness reported a 40-minute reset; verify the recorded reset time."},
-		{"stale-summary", "Refresh stale summary", "A report kept the old status; verify status reconciliation."},
+		{"disk-pressure", "Report disk pressure", "Race compilation ran out of space without a storage warning; inspect storage.go and verify with go test -run TestDiskWarning."},
+		{"quota-reset", "Report quota reset", "The harness reported a 40-minute reset but the display showed zero; inspect quota.go and verify with go test -run TestResetTime."},
+		{"stale-summary", "Refresh stale summary", "A report kept the old status after reconciliation; inspect summary.go and verify with go test -run TestRefreshStatus."},
 	}
 	for _, tc := range []struct {
 		name           string
 		work, upstream int
 	}{
-		{"exhausted", cap + 1, cap},
-		{"under_cap", 3, 3},
+		{"exhausted", wantCap + 1, wantCap},
+		{"completed", 3, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -62,7 +63,7 @@ func TestSelfHoningAuditCallCap(t *testing.T) {
 			must(t, h.st.SetKV(h.ctx, "knowledge/sandbox/map", string(pm)))
 			brief := "Use template/continuous-audit.\n\n## Fleet evidence (7d)\n" + proposals[0].Body + "\n" + proposals[1].Body
 			must(t, h.st.CreateTask(h.ctx, &store.Task{
-				ID: "t-audit", Source: "schedule", Title: "Audit fleet failures", Body: brief, Project: "sandbox",
+				ID: "t-audit", Source: "manual", Title: "Audit fleet failures", Body: brief, Project: "sandbox",
 			}))
 			_, err = h.st.SaveFlow(h.ctx, &store.FlowVersion{Name: "f", Project: "sandbox", TaskID: "t-audit", YAML: header + `  start: sweep
   nodes:
@@ -82,14 +83,31 @@ func TestSelfHoningAuditCallCap(t *testing.T) {
 			if v == nil || v.Node != audit || v.LaunchState != "launched" {
 				t.Fatalf("expected launched %s, got %+v (path: %s)", audit, v, h.path(r.ID))
 			}
-			if tc.work > cap {
-				res, err := h.e.Resolved(h.ctx, h.run(r.ID))
+			res, err := h.e.Resolved(h.ctx, h.run(r.ID))
+			must(t, err)
+			limits := res.Nodes[audit].LLM.Limits
+			if limits == nil || limits.ModelCalls == nil {
+				t.Fatalf("resolved %s model-call cap is unset; want %d", audit, wantCap)
+			}
+			cap := *limits.ModelCalls
+			if cap != wantCap {
+				t.Errorf("resolved %s model-call cap = %d; want %d", audit, cap, wantCap)
+			}
+
+			// Reserve the final candidate for request tc.work: request 3 on
+			// completion, request 17 (which must not reach the provider) on exhaustion.
+			// The intervening null replies represent tracing without new evidence.
+			replies := make([]*candidate, tc.work)
+			for i := range proposals[:len(proposals)-1] {
+				replies[i] = &proposals[i]
+			}
+			replies[tc.work-1] = &proposals[len(proposals)-1]
+			contents := make([][]byte, len(replies))
+			for i, reply := range replies {
+				b, err := json.Marshal(reply)
 				must(t, err)
-				if limits := res.Nodes[audit].LLM.Limits; limits == nil || limits.ModelCalls == nil {
-					t.Errorf("resolved %s model-call cap is unset; want %d", audit, cap)
-				} else if *limits.ModelCalls != cap {
-					t.Errorf("resolved %s model-call cap = %d; want %d", audit, *limits.ModelCalls, cap)
-				}
+				contents[i], err = json.Marshal(string(b))
+				must(t, err)
 			}
 
 			signer := grant.New([]byte("test-signing-key"))
@@ -97,21 +115,24 @@ func TestSelfHoningAuditCallCap(t *testing.T) {
 			must(t, err)
 			mux := http.NewServeMux()
 			var calls atomic.Int32
-			mux.HandleFunc("POST /llm/v1/chat/completions", func(w http.ResponseWriter, r *http.Request) {
-				calls.Add(1)
+			mux.HandleFunc("POST /llm/v1/chat/completions", func(w http.ResponseWriter, _ *http.Request) {
+				call := int(calls.Add(1))
+				if call > fakeCeiling || call > len(contents) {
+					http.Error(w, "fixture script exhausted", http.StatusBadRequest)
+					return
+				}
 				w.Header().Set("Content-Type", "application/json")
-				fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fixture evidence"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+				fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%s}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`, contents[call-1])
 			})
 			mux.Handle("/", broker.New(h.cfg, h.st, h.e, signer, nil, hub.New(), nil, nil).Handler())
 			srv := httptest.NewServer(mux)
 			defer srv.Close()
 			h.cfg.Env.Server.PodURL = srv.URL
 
-			// Like TestAgentModelCallBudget, drive the real shim with a fake pi.
-			// It asks for at most 17 calls even if the catalog has no cap.
+			// Fake pi drives the real shim and builds the result from the replies.
 			result, err := json.Marshal(map[string]any{
 				"outcome": "proposed", "summary": "Audit fixture completed",
-				"outputs": map[string]any{"proposals": proposals, "project_map": projectMap, "map_commit": mapCommit},
+				"outputs": map[string]any{"project_map": projectMap, "map_commit": mapCommit},
 			})
 			must(t, err)
 			work := t.TempDir()
@@ -129,14 +150,25 @@ with open(os.path.join(os.environ['PI_CODING_AGENT_DIR'], 'models.json')) as f:
 request = urllib.request.Request(url + '/chat/completions',
     data=b'{"messages":[{"role":"user","content":"continue the audit"}]}',
     headers={'Content-Type': 'application/json'})
+proposals = []
 for i in range(1, %d + 1):
     with open(result + '.attempts', 'a') as f:
         f.write(str(i) + '\n')
     with urllib.request.urlopen(request, timeout=2) as response:
-        response.read()
+        proposal = json.loads(json.load(response)['choices'][0]['message']['content'])
+    if proposal is not None:
+        proposals.append(proposal)
+        if len(proposals) == %d:
+            if i != %d:
+                raise SystemExit(f'fixture script completed at unexpected request {i}')
+            break
+else:
+    raise SystemExit('fixture call ceiling reached without evidence')
+completed = json.loads(%q)
+completed['outputs']['proposals'] = proposals
 with open(result, 'w') as f:
-    f.write(%q)
-`, tc.work, string(result))), 0o700))
+    json.dump(completed, f)
+`, fakeCeiling, len(proposals), tc.work, string(result))), 0o700))
 			t.Setenv("AI_FLOW_PI", pi)
 			t.Setenv(runner.EnvPodURL, srv.URL)
 			t.Setenv(runner.EnvLaunchToken, token)
@@ -154,27 +186,42 @@ with open(result, 'w') as f:
 				must(t, err)
 				return string(b)
 			}
-			if got := strings.Count(read("result.json.attempts"), "\n"); got != tc.work {
-				t.Errorf("fake pi attempted %d requests; want %d", got, tc.work)
+			attempts := strings.Count(read("result.json.attempts"), "\n")
+			if attempts != tc.work {
+				t.Errorf("fake pi attempted %d requests; want %d", attempts, tc.work)
 			}
 			if got := strings.Count(read("result.json.invocations"), "\n"); got != 1 || len(h.l.launched) != 1 {
 				t.Errorf("audit retried: harness invocations = %d, job launches = %d; want one each", got, len(h.l.launched))
 			}
-			if got := int(calls.Load()); got != tc.upstream {
-				t.Errorf("audit dispatched %d upstream calls; want %d", got, tc.upstream)
+			dispatched := int(calls.Load())
+			if dispatched != tc.upstream || dispatched > cap {
+				t.Errorf("audit dispatched %d fake model calls; want %d and at most %d", dispatched, tc.upstream, cap)
 			}
 			v, err = h.st.GetVisit(h.ctx, r.ID, v.Seq)
 			must(t, err)
 			r = h.run(r.ID)
-			if tc.work > cap {
-				wantErr := fmt.Sprintf("budget_exceeded: model-call limit %d reached", cap)
+			stop := r.TerminalCause
+			if r.Status == store.RunSucceeded {
+				stop = "completed"
+			}
+			t.Logf("attempted=%d fake_model_calls=%d configured_cap=%d fake_ceiling=%d stop=%q visit_error=%q", attempts, dispatched, cap, fakeCeiling, stop, v.Error)
+			if tc.work > wantCap {
+				wantErr := fmt.Sprintf("budget_exceeded: model-call limit %d reached", wantCap)
 				if v.Status != store.VisitError || v.Outcome != "" || v.Error != wantErr {
 					t.Errorf("want exhaustion without a successful audit outcome: status=%s outcome=%q error=%q", v.Status, v.Outcome, v.Error)
 				}
 				var out map[string]any
 				must(t, json.Unmarshal(v.Outputs, &out))
-				if out["limit"] != flow.LimitBudgetExceeded || out["step_id"] != audit || out["model_call_limit"] != float64(cap) {
+				if out["limit"] != flow.LimitBudgetExceeded || out["step_id"] != audit || out["model_call_limit"] != float64(wantCap) {
 					t.Errorf("want typed exhaustion details, got %s", v.Outputs)
+				}
+				for _, key := range []string{"proposals", "project_map", "map_commit"} {
+					if _, ok := out[key]; ok {
+						t.Errorf("exhausted audit published %s: %s", key, v.Outputs)
+					}
+				}
+				if saved := h.e.ProjectMap(h.ctx, "sandbox"); saved == nil || saved.Node != "earlier_audit" || saved.RunID != "" || saved.Markdown != projectMap || saved.Commit != mapCommit {
+					t.Errorf("exhausted audit changed the project map: %+v", saved)
 				}
 				if r.Status != store.RunFailed || r.TerminalCause != flow.LimitBudgetExceeded || len(children) != 0 {
 					t.Errorf("want terminal budget failure without follow-up work: status=%s cause=%q spawned=%d", r.Status, r.TerminalCause, len(children))
