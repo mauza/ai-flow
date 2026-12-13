@@ -1,6 +1,9 @@
 package engine_test
 
 import (
+	"context"
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -83,4 +86,133 @@ func TestSelfHoningAuditContextTwoCandidates(t *testing.T) {
 	if redundant != 0 {
 		t.Fatalf("want zero redundant copies of %q, got %d (%d in Loop history)", marker, redundant, strings.Count(history, marker))
 	}
+}
+
+func TestSelfHoningCandidateContextBound(t *testing.T) {
+	const (
+		brief      = "Story-map brief: investigate two fleet failures."
+		goal       = "Verify causes before proposing changes."
+		principle  = "Do not weaken release checks."
+		mapMarker  = "Preserve SQLite exclusive locking."
+		projectMap = "### Storage\n\n" + mapMarker
+		mapCommit  = "abc1234"
+		summary    = "Two candidates need evidence."
+		logTail    = "Audit collected two failure summaries."
+	)
+	candidates := []map[string]string{
+		{"key": "compile-disk-pressure", "title": "Report disk pressure", "body": "Race compilation ran out of space; verify the affected volume before changing storage."},
+		{"key": "quota-reset-report", "title": "Report quota reset", "body": "Direct harness reported a 40-minute reset; check pinned fallback policy before proposing a fix."},
+	}
+
+	h := newHarness(t)
+	h.e.SetNorthStar(func(context.Context, string) string { return "### Principles\n\n" + principle })
+	must(t, h.e.UpsertLedger(h.ctx, "sandbox", engine.LedgerEntry{
+		Key: "bound-audit-rounds", Title: "Bound audit rounds", Status: engine.LedgerShipped,
+	}))
+	// A direct self-loop makes audit#1 both a history pass and the previous step.
+	id := h.flow(header + `  description: ` + goal + `
+  start: audit
+  nodes:
+    audit:
+      type: agent
+      model: ` + testModel + `
+      runtime: agent-go
+      prompt: Assess the fleet failures.
+      outcomes: [proposed, done]
+      outputs: { proposals: { type: array, items: { type: object } }, project_map: string, map_commit: string, log_tail: string }
+      max_visits: 2
+      next: { proposed: audit, done: $success }
+`)
+	must(t, h.st.CreateTask(h.ctx, &store.Task{
+		ID: "candidate-brief", Source: "test", Project: "sandbox", Title: "Audit candidates", Body: brief,
+	}))
+	must(t, h.st.UpdateRun(h.ctx, id, map[string]any{"task_id": "candidate-brief"}))
+	first, err := h.st.LastVisit(h.ctx, id)
+	must(t, err)
+	if first == nil || first.Node != "audit" || first.Visit != 1 {
+		t.Fatalf("want audit visit 1, got %v (path: %s)", first, h.path(id))
+	}
+	must(t, h.st.UpdateVisit(h.ctx, id, first.Seq, map[string]any{"summary": summary}))
+	h.finish(id, "proposed", map[string]any{
+		"proposals": candidates, "project_map": projectMap, "map_commit": mapCommit, "log_tail": logTail,
+	})
+	v, err := h.st.LastVisit(h.ctx, id)
+	must(t, err)
+	if v == nil || v.Node != "audit" || v.Visit != 2 {
+		t.Fatalf("want audit visit 2, got %v (path: %s)", v, h.path(id))
+	}
+	r := h.run(id)
+	res, err := h.e.Resolved(h.ctx, r)
+	must(t, err)
+	md := h.e.ContextMarkdown(h.ctx, r, res, res.Nodes["audit"], v.Seq)
+
+	section := func(t *testing.T, heading string, want ...string) string {
+		t.Helper()
+		_, rest, ok := strings.Cut(md, "## "+heading+"\n\n")
+		if !ok {
+			t.Fatalf("context missing section %q", heading)
+		}
+		body, _, _ := strings.Cut(rest, "\n## ")
+		for _, text := range want {
+			if !strings.Contains(body, text) {
+				t.Fatalf("section %q missing %q:\n%s", heading, text, body)
+			}
+		}
+		return body
+	}
+	section(t, "Task", brief, "Flow goal: "+goal)
+	section(t, "Product north star", principle)
+	section(t, "Project map", projectMap, "git diff --stat "+mapCommit+"..HEAD")
+	section(t, "Project improvement ledger", "[shipped] `bound-audit-rounds`")
+	section(t, "Converging", "block only on", "Evidence for blocking findings")
+	section(t, "Runtime", "`agent-go`", "Go toolchain")
+	section(t, "Branch", "Working on `"+r.Branch+"`", "Do not fetch, pull or push")
+	section(t, "Flow so far", "audit#1 → proposed: "+summary)
+	wantHistory := []string{"audit#1"}
+	for _, candidate := range candidates {
+		wantHistory = append(wantHistory, candidate["key"], candidate["title"], candidate["body"])
+	}
+	section(t, "Loop history", wantHistory...)
+	previous := section(t, "Previous step: audit → proposed", summary, "Output (tail):", logTail)
+	_, output, _ := strings.Cut(previous, "\nOutputs:\n\n```json\n")
+	payload, _, _ := strings.Cut(output, "\n```")
+	if copies := strings.Count(md, mapMarker) - strings.Count(payload, mapMarker); copies != 1 {
+		t.Fatalf("want one project map copy outside previous-step Outputs JSON, got %d", copies)
+	}
+
+	// The proposals are complete in Loop history, so the previous step needs
+	// no second JSON copy. Its summary and log tail are not part of this bound.
+	const maxPreviousOutputBytes = 0
+	t.Logf("assembled context: %d bytes; previous-step Outputs JSON: %d bytes (bound %d)", len(md), len(payload), maxPreviousOutputBytes)
+	if len(payload) > maxPreviousOutputBytes {
+		t.Fatalf("redundant previous-step Outputs JSON exceeds bound: got %d bytes, want at most %d", len(payload), maxPreviousOutputBytes)
+	}
+
+	section(t, "Previous step: audit → proposed", "Outputs: see `audit#1` in Loop history.")
+
+	t.Run("clipped history keeps previous outputs", func(t *testing.T) {
+		// Put the second candidate beyond the Loop history budget.
+		firstBody := candidates[0]["body"]
+		candidates[0]["body"] = firstBody + strings.Repeat(" More disk evidence.", 500)
+		outputs, err := json.Marshal(map[string]any{
+			"proposals": candidates, "project_map": projectMap, "map_commit": mapCommit, "log_tail": logTail,
+		})
+		must(t, err)
+		must(t, h.st.UpdateVisit(h.ctx, id, first.Seq, map[string]any{"outputs": outputs}))
+		md = h.e.ContextMarkdown(h.ctx, r, res, res.Nodes["audit"], v.Seq)
+		history := section(t, "Loop history", firstBody)
+		if !strings.HasSuffix(strings.TrimSpace(history), "…") || strings.Contains(history, candidates[1]["key"]) {
+			t.Fatal("expected Loop history to clip the pass before the second candidate")
+		}
+		previous := section(t, "Previous step: audit → proposed", summary, "Output (tail):", logTail)
+		_, output, _ := strings.Cut(previous, "\nOutputs:\n\n```json\n")
+		payload, _, _ := strings.Cut(output, "\n```")
+		var got struct {
+			Proposals []map[string]string `json:"proposals"`
+		}
+		must(t, json.Unmarshal([]byte(payload), &got))
+		if !reflect.DeepEqual(got.Proposals, candidates) {
+			t.Fatal("expected both complete candidates in Previous step")
+		}
+	})
 }
