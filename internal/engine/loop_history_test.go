@@ -35,7 +35,7 @@ func TestLoopHistoryPreservesRevisitedList(t *testing.T) {
 		}
 	}
 	var sb strings.Builder
-	writeLoopHistory(&sb, done, "fix")
+	writeLoopHistory(&sb, done, "fix", nil)
 	history := sb.String()
 
 	_, fix, ok := strings.Cut(history, "- fix#1 \u2192 done: \n  outputs: ")
@@ -64,7 +64,7 @@ func TestLoopHistoryProtectedListsOverflow(t *testing.T) {
 		{Node: "review", Visit: 2},
 	}
 	var sb strings.Builder
-	writeLoopHistory(&sb, done, "fix")
+	writeLoopHistory(&sb, done, "fix", nil)
 	history := sb.String()
 	if len(history) > loopHistoryBudget {
 		t.Errorf("rendered loop history is %d bytes; budget is %d", len(history), loopHistoryBudget)
@@ -82,7 +82,7 @@ func TestLoopHistoryProtectedListsOverflow(t *testing.T) {
 func TestLoopHistorySingleOversizedList(t *testing.T) {
 	queue := json.RawMessage(`{"open":["` + strings.Repeat("\u754c", loopHistoryBudget) + `"]}`)
 	var sb strings.Builder
-	writeLoopHistory(&sb, []*store.Visit{{Node: "fix", Visit: 1, Outputs: queue}}, "fix")
+	writeLoopHistory(&sb, []*store.Visit{{Node: "fix", Visit: 1, Outputs: queue}}, "fix", nil)
 	history := sb.String()
 	if len(history) > loopHistoryBudget {
 		t.Errorf("rendered loop history is %d bytes; budget is %d", len(history), loopHistoryBudget)

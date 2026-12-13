@@ -153,6 +153,11 @@ func (e *Engine) ContextMarkdown(ctx context.Context, r *store.Run, res *resolve
 			prev = v
 		}
 	}
+	isModelStep := n.Type == flow.TypeAgent || n.Type == flow.TypeLLM
+	var pm *ProjectMap
+	if isModelStep {
+		pm = e.ProjectMap(ctx, r.Project)
+	}
 	if len(done) > 0 {
 		sb.WriteString("## Flow so far\n\n")
 		start := 0
@@ -164,7 +169,7 @@ func (e *Engine) ContextMarkdown(ctx context.Context, r *store.Run, res *resolve
 			fmt.Fprintf(&sb, "- %s#%d → %s: %s\n", v.Node, v.Visit, v.Outcome, oneLine(v.Summary, 200))
 		}
 		sb.WriteString("\n")
-		writeLoopHistory(&sb, done, n.ID)
+		writeLoopHistory(&sb, done, n.ID, pm)
 	}
 	if r.Resumes > 0 && seq > r.ResumeSeq {
 		writeResume(&sb, r, visits)
@@ -173,8 +178,7 @@ func (e *Engine) ContextMarkdown(ctx context.Context, r *store.Run, res *resolve
 		fmt.Fprintf(&sb, "## Human steering\n\nA human left this direction while the run was in progress. Follow it:\n\n> %s\n\n",
 			strings.ReplaceAll(strings.TrimSpace(r.SteerNote), "\n", "\n> "))
 	}
-	if n.Type == flow.TypeAgent || n.Type == flow.TypeLLM {
-		pm := e.ProjectMap(ctx, r.Project)
+	if isModelStep {
 		writeProjectMap(&sb, pm)
 		writeLedgerContext(&sb, e.Ledger(ctx, r.Project))
 		entries, _ := e.Changelog(ctx, r.Project) // context only: what decodes is enough
@@ -383,7 +387,7 @@ const loopHistoryBudget = 8000
 // visit sees its first with outputs. Passes with list outputs from the step
 // being revisited are protected: drop other passes first, oldest first within
 // each group. If the last pass still does not fit, clip it to the budget.
-func writeLoopHistory(sb *strings.Builder, done []*store.Visit, cur string) {
+func writeLoopHistory(sb *strings.Builder, done []*store.Visit, cur string, pm *ProjectMap) {
 	count := map[string]int{cur: 1} // the visit being prepared is a pass too
 	for _, v := range done {
 		count[v.Node]++
@@ -404,6 +408,12 @@ func writeLoopHistory(sb *strings.Builder, done []*store.Visit, cur string) {
 		var outputs map[string]any
 		json.Unmarshal(v.Outputs, &outputs)
 		delete(outputs, "log_tail")
+		if pm != nil && v.Node == cur {
+			// Omit only map text already rendered in the Project map section.
+			if md, ok := outputs["project_map"].(string); ok && strings.TrimSpace(md) == pm.Markdown {
+				delete(outputs, "project_map")
+			}
+		}
 		if len(outputs) > 0 {
 			if v.Node == cur {
 				for _, value := range outputs {
