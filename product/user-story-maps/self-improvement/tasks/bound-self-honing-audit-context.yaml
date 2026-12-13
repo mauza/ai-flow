@@ -12,10 +12,8 @@ acceptance:
   - Verification is limited to the focused test and directly relevant checks; report infrastructure failures separately and do not broaden investigation without evidence.
 metrics:
   - self-r1-done
-status: todo
-depends_on: []
+status: done
 hypothesis: A fixture-backed reproduction of the high-input audit path will identify a specific redundant context source that can be bounded without weakening evidence quality.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive

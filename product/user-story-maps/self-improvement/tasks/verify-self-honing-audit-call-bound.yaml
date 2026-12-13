@@ -1,0 +1,23 @@
+title: Verify the self-honing audit call bound with a bounded fixture
+activity: efficient-honing
+release: r3-bound-audit-work
+order: 2
+persona: ai-flow
+story: As ai-flow I want a bounded fixture to verify the audit investigation call limit so that excessive repeated tracing is caught before it recurs in scheduled runs.
+description: Add a deterministic fixture for the self-honing investigation step that exercises ordinary completion and call-limit exhaustion. Keep the fixture local and small; do not run a broad audit or infer token savings without comparable evidence.
+acceptance:
+  - A fixture verifies the configured call limit permits a representative evidence-backed completion and terminates an over-limit investigation explicitly.
+  - The fixture uses a fixed candidate set and records the number of model calls, with a strict upper bound.
+  - Tests prove required candidate evidence remains available and that exhaustion is not reported as a completed audit.
+  - The focused test passes and the PR reports before/after call counts from the fixture or comparable bounded runs.
+metrics:
+  - self-r3-done
+status: todo
+depends_on:
+  - bound-self-honing-audit-calls
+hypothesis: A deterministic fixture will catch regressions in the new audit call bound without spending tokens on full scheduled investigations.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ''

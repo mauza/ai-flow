@@ -53,6 +53,12 @@ releases:
     title: R2 — Safe self-release and learning
     goal: ai-flow ships its own releases and its own improvements, and undoes the ones that make results worse.
     status: released
+  - id: r3-bound-audit-work
+    title: R3 — Bound self-honing audit work
+    goal: Self-honing investigations stop at a concrete, testable work bound while retaining enough evidence to make sound decisions.
+    status: in_progress
+    date: '2026-12-13'
+    open_questions: []
 metrics:
   - id: self-r1-done
     title: R1 completion
@@ -71,3 +77,13 @@ metrics:
     release: r2-safe-self-release
     target: 100
     direction: up
+    unit: '%'
+  - id: self-r3-done
+    title: R3 completion
+    description: Percentage of R3 tasks marked done.
+    kind: delivery
+    measure: done_ratio
+    release: r3-bound-audit-work
+    target: 100
+    direction: up
+    unit: '%'

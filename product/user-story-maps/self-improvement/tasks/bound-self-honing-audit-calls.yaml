@@ -1,0 +1,22 @@
+title: Cap model calls for self-honing audit investigations
+activity: efficient-honing
+release: r3-bound-audit-work
+order: 1
+persona: ai-flow
+story: As ai-flow I want self-honing investigations to have a small explicit model-call cap so that narrow evidence checks stop before consuming excessive work.
+description: Recent audit grades report 34 calls and 1,425,748 input tokens for a narrow fixture investigation, and another bounded fixture investigation used 27 calls. Add a focused cap at the self-honing audit flow's investigation step using the existing model-call limit mechanism. Preserve the audit's evidence requirements and normal completion path; do not change general engine limits.
+acceptance:
+  - The self-honing investigation step has an explicit positive model-call cap applied through the existing flow/preset limit mechanism.
+  - A focused test or fixture proves the cap is enforced and exhaustion is surfaced without an unbounded retry or silent success.
+  - The change preserves required map and candidate evidence context and stays scoped to self-honing audit configuration and its tests.
+  - Focused verification passes, and the PR records the configured cap and its rationale from the recent graded call counts.
+metrics:
+  - self-r3-done
+status: todo
+depends_on: []
+hypothesis: An explicit limit on calls in the investigation step will prevent repeated tracing from consuming dozens of calls while preserving the existing bounded candidate scope.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ''
