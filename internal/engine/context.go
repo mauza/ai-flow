@@ -158,6 +158,7 @@ func (e *Engine) ContextMarkdown(ctx context.Context, r *store.Run, res *resolve
 	if isModelStep {
 		pm = e.ProjectMap(ctx, r.Project)
 	}
+	var fullHistoryVisit *store.Visit
 	if len(done) > 0 {
 		sb.WriteString("## Flow so far\n\n")
 		start := 0
@@ -169,7 +170,7 @@ func (e *Engine) ContextMarkdown(ctx context.Context, r *store.Run, res *resolve
 			fmt.Fprintf(&sb, "- %s#%d → %s: %s\n", v.Node, v.Visit, v.Outcome, oneLine(v.Summary, 200))
 		}
 		sb.WriteString("\n")
-		writeLoopHistory(&sb, done, n.ID, pm)
+		fullHistoryVisit = writeLoopHistory(&sb, done, n.ID, pm)
 	}
 	if r.Resumes > 0 && seq > r.ResumeSeq {
 		writeResume(&sb, r, visits)
@@ -205,7 +206,11 @@ func (e *Engine) ContextMarkdown(ctx context.Context, r *store.Run, res *resolve
 			delete(outputs, "log_tail")
 			fmt.Fprintf(&sb, "Output (tail):\n\n```\n%s\n```\n\n", strings.TrimSpace(tailStr(logTail, 3000)))
 		}
-		if len(outputs) > 0 {
+		// A clipped or omitted pass cannot replace the Previous step outputs.
+		// The log tail stays here, and any map omitted from history is shown above.
+		if prev == fullHistoryVisit {
+			fmt.Fprintf(&sb, "Outputs: see `%s#%d` in Loop history.\n\n", prev.Node, prev.Visit)
+		} else if len(outputs) > 0 {
 			b, _ := json.MarshalIndent(outputs, "", "  ")
 			fmt.Fprintf(&sb, "Outputs:\n\n```json\n%s\n```\n\n", b)
 		}
@@ -387,7 +392,8 @@ const loopHistoryBudget = 8000
 // visit sees its first with outputs. Passes with list outputs from the step
 // being revisited are protected: drop other passes first, oldest first within
 // each group. If the last pass still does not fit, clip it to the budget.
-func writeLoopHistory(sb *strings.Builder, done []*store.Visit, cur string, pm *ProjectMap) {
+// It returns the latest protected visit rendered in full, if any.
+func writeLoopHistory(sb *strings.Builder, done []*store.Visit, cur string, pm *ProjectMap) *store.Visit {
 	count := map[string]int{cur: 1} // the visit being prepared is a pass too
 	for _, v := range done {
 		count[v.Node]++
@@ -395,6 +401,7 @@ func writeLoopHistory(sb *strings.Builder, done []*store.Visit, cur string, pm *
 	const heading = "## Loop history\n\nEvery pass of the steps that repeated, oldest first. Do not undo fixes made for earlier feedback.\n\n"
 	const trimNote = "- … earlier passes trimmed\n"
 	type pass struct {
+		visit     *store.Visit
 		line      string
 		protected bool
 	}
@@ -404,7 +411,7 @@ func writeLoopHistory(sb *strings.Builder, done []*store.Visit, cur string, pm *
 		if count[v.Node] < 2 {
 			continue
 		}
-		p := pass{line: fmt.Sprintf("- %s#%d → %s: %s", v.Node, v.Visit, v.Outcome, oneLine(v.Summary, 300))}
+		p := pass{visit: v, line: fmt.Sprintf("- %s#%d → %s: %s", v.Node, v.Visit, v.Outcome, oneLine(v.Summary, 300))}
 		var outputs map[string]any
 		json.Unmarshal(v.Outputs, &outputs)
 		delete(outputs, "log_tail")
@@ -434,7 +441,7 @@ func writeLoopHistory(sb *strings.Builder, done []*store.Visit, cur string, pm *
 		passes = append(passes, p)
 	}
 	if len(passes) == 0 {
-		return
+		return nil
 	}
 
 	// Mark dropped passes in place so retained passes render in visit order.
@@ -460,6 +467,7 @@ func writeLoopHistory(sb *strings.Builder, done []*store.Visit, cur string, pm *
 	if remaining < len(passes) {
 		sb.WriteString(trimNote)
 	}
+	var fullVisit *store.Visit
 	for _, p := range passes {
 		if p.line == "" {
 			continue
@@ -471,11 +479,14 @@ func writeLoopHistory(sb *strings.Builder, done []*store.Visit, cur string, pm *
 				n--
 			}
 			p.line = p.line[:n] + ellipsis
+		} else if p.protected {
+			fullVisit = p.visit
 		}
 		sb.WriteString(p.line)
 		sb.WriteByte('\n')
 	}
 	sb.WriteByte('\n')
+	return fullVisit
 }
 
 // writeResume tells steps after a resume why the run stopped and what the

@@ -2,6 +2,8 @@ package engine_test
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -144,7 +146,7 @@ func TestSelfHoningCandidateContextBound(t *testing.T) {
 	must(t, err)
 	md := h.e.ContextMarkdown(h.ctx, r, res, res.Nodes["audit"], v.Seq)
 
-	section := func(heading string, want ...string) string {
+	section := func(t *testing.T, heading string, want ...string) string {
 		t.Helper()
 		_, rest, ok := strings.Cut(md, "## "+heading+"\n\n")
 		if !ok {
@@ -158,20 +160,20 @@ func TestSelfHoningCandidateContextBound(t *testing.T) {
 		}
 		return body
 	}
-	section("Task", brief, "Flow goal: "+goal)
-	section("Product north star", principle)
-	section("Project map", projectMap, "git diff --stat "+mapCommit+"..HEAD")
-	section("Project improvement ledger", "[shipped] `bound-audit-rounds`")
-	section("Converging", "block only on", "Evidence for blocking findings")
-	section("Runtime", "`agent-go`", "Go toolchain")
-	section("Branch", "Working on `"+r.Branch+"`", "Do not fetch, pull or push")
-	section("Flow so far", "audit#1 → proposed: "+summary)
+	section(t, "Task", brief, "Flow goal: "+goal)
+	section(t, "Product north star", principle)
+	section(t, "Project map", projectMap, "git diff --stat "+mapCommit+"..HEAD")
+	section(t, "Project improvement ledger", "[shipped] `bound-audit-rounds`")
+	section(t, "Converging", "block only on", "Evidence for blocking findings")
+	section(t, "Runtime", "`agent-go`", "Go toolchain")
+	section(t, "Branch", "Working on `"+r.Branch+"`", "Do not fetch, pull or push")
+	section(t, "Flow so far", "audit#1 → proposed: "+summary)
 	wantHistory := []string{"audit#1"}
 	for _, candidate := range candidates {
 		wantHistory = append(wantHistory, candidate["key"], candidate["title"], candidate["body"])
 	}
-	section("Loop history", wantHistory...)
-	previous := section("Previous step: audit → proposed", summary, "Output (tail):", logTail)
+	section(t, "Loop history", wantHistory...)
+	previous := section(t, "Previous step: audit → proposed", summary, "Output (tail):", logTail)
 	_, output, _ := strings.Cut(previous, "\nOutputs:\n\n```json\n")
 	payload, _, _ := strings.Cut(output, "\n```")
 	if copies := strings.Count(md, mapMarker) - strings.Count(payload, mapMarker); copies != 1 {
@@ -185,4 +187,32 @@ func TestSelfHoningCandidateContextBound(t *testing.T) {
 	if len(payload) > maxPreviousOutputBytes {
 		t.Fatalf("redundant previous-step Outputs JSON exceeds bound: got %d bytes, want at most %d", len(payload), maxPreviousOutputBytes)
 	}
+
+	section(t, "Previous step: audit → proposed", "Outputs: see `audit#1` in Loop history.")
+
+	t.Run("clipped history keeps previous outputs", func(t *testing.T) {
+		// Put the second candidate beyond the Loop history budget.
+		firstBody := candidates[0]["body"]
+		candidates[0]["body"] = firstBody + strings.Repeat(" More disk evidence.", 500)
+		outputs, err := json.Marshal(map[string]any{
+			"proposals": candidates, "project_map": projectMap, "map_commit": mapCommit, "log_tail": logTail,
+		})
+		must(t, err)
+		must(t, h.st.UpdateVisit(h.ctx, id, first.Seq, map[string]any{"outputs": outputs}))
+		md = h.e.ContextMarkdown(h.ctx, r, res, res.Nodes["audit"], v.Seq)
+		history := section(t, "Loop history", firstBody)
+		if !strings.HasSuffix(strings.TrimSpace(history), "…") || strings.Contains(history, candidates[1]["key"]) {
+			t.Fatal("expected Loop history to clip the pass before the second candidate")
+		}
+		previous := section(t, "Previous step: audit → proposed", summary, "Output (tail):", logTail)
+		_, output, _ := strings.Cut(previous, "\nOutputs:\n\n```json\n")
+		payload, _, _ := strings.Cut(output, "\n```")
+		var got struct {
+			Proposals []map[string]string `json:"proposals"`
+		}
+		must(t, json.Unmarshal([]byte(payload), &got))
+		if !reflect.DeepEqual(got.Proposals, candidates) {
+			t.Fatal("expected both complete candidates in Previous step")
+		}
+	})
 }
