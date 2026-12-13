@@ -12,11 +12,9 @@ acceptance:
   - Focused verification passes, and the PR records the configured cap and its rationale from the recent graded call counts.
 metrics:
   - self-r3-done
-status: todo
-depends_on: []
+status: done
 hypothesis: An explicit limit on calls in the investigation step will prevent repeated tracing from consuming dozens of calls while preserving the existing bounded candidate scope.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ''
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/92

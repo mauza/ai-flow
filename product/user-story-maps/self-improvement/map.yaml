@@ -56,9 +56,12 @@ releases:
   - id: r3-bound-audit-work
     title: R3 — Bound self-honing audit work
     goal: Self-honing investigations stop at a concrete, testable work bound while retaining enough evidence to make sound decisions.
+    status: released
+    date: "2026-12-13"
+  - id: r4-efficient-audit-context
+    title: R4 — Reduce self-honing audit input waste
+    goal: Measure and reduce avoidable self-honing audit context while retaining the evidence needed for sound decisions.
     status: in_progress
-    date: '2026-12-13'
-    open_questions: []
 metrics:
   - id: self-r1-done
     title: R1 completion
@@ -84,6 +87,15 @@ metrics:
     kind: delivery
     measure: done_ratio
     release: r3-bound-audit-work
+    target: 100
+    direction: up
+    unit: '%'
+  - id: self-r4-done
+    title: R4 completion
+    description: Percentage of R4 tasks marked done.
+    kind: delivery
+    measure: done_ratio
+    release: r4-efficient-audit-context
     target: 100
     direction: up
     unit: '%'

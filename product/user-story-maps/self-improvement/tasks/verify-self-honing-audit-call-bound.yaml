@@ -12,12 +12,11 @@ acceptance:
   - The focused test passes and the PR reports before/after call counts from the fixture or comparable bounded runs.
 metrics:
   - self-r3-done
-status: todo
+status: done
 depends_on:
   - bound-self-honing-audit-calls
 hypothesis: A deterministic fixture will catch regressions in the new audit call bound without spending tokens on full scheduled investigations.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ''
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/93

@@ -1,0 +1,23 @@
+title: Reduce demonstrated self-honing audit context overhead
+activity: efficient-honing
+release: r4-efficient-audit-context
+order: 2
+persona: ai-flow
+story: As ai-flow I want self-honing audit candidates to avoid context proven redundant by a bounded fixture so that audits spend fewer input tokens without losing decision evidence.
+description: Use the bounded context-size fixture to make one narrowly scoped reduction only if it demonstrates repeated or unnecessary input. Preserve mission, map, ledger, candidate evidence, safety checks, and existing context bounds; if the fixture finds no removable overhead, report that finding rather than changing unrelated behavior.
+acceptance:
+  - A focused regression test demonstrates the specific measured context overhead and verifies its removal.
+  - Required mission, map, ledger, and candidate evidence remains available after the change.
+  - The change does not widen audit candidate scope, relax safety checks, or add unbounded model work.
+  - The focused fixture passes and records comparable before-and-after input-size evidence.
+metrics:
+  - self-r4-done
+status: todo
+depends_on:
+  - measure-audit-context-size
+hypothesis: Removing only overhead demonstrated by the local fixture will reduce audit input while preserving the evidence required for sound decisions.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ""

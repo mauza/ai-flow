@@ -1,0 +1,22 @@
+title: Measure self-honing audit context size with a bounded fixture
+activity: efficient-honing
+release: r4-efficient-audit-context
+order: 1
+persona: ai-flow
+story: As ai-flow I want a repeatable measurement of context supplied to self-honing audit candidates so that changes to audit input are based on evidence rather than broad tracing.
+description: Extend the existing local fixture approach around self-honing context assembly to report a stable size measurement for representative candidate context. Keep the test local, deterministic, and limited to the relevant context seam; do not use live provider calls or broaden investigation into unrelated prompts.
+acceptance:
+  - A bounded fixture exercises context assembly for representative self-honing candidates and reports or asserts a stable input-size measurement.
+  - The fixture verifies required mission, map, ledger, and candidate evidence remains present in the measured context.
+  - The focused test completes without live providers and has an explicit bounded candidate count and test scope.
+  - The result identifies any concrete avoidable repeated context before proposing an optimization; absence of such duplication is recorded without inventing a fix.
+metrics:
+  - self-r4-done
+status: todo
+depends_on: []
+hypothesis: A deterministic size measurement at the existing context fixture seam will distinguish avoidable repeated audit input from necessary evidence and make subsequent optimization testable.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ""
