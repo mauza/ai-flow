@@ -61,7 +61,7 @@ releases:
   - id: r4-efficient-audit-context
     title: R4 — Reduce self-honing audit input waste
     goal: Measure and reduce avoidable self-honing audit context while retaining the evidence needed for sound decisions.
-    status: in_progress
+    status: released
 metrics:
   - id: self-r1-done
     title: R1 completion

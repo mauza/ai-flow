@@ -1,0 +1,22 @@
+title: Attribute self-honing audit token use by work phase
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 9
+persona: ai-flow
+story: As ai-flow I want audit token use attributed to investigation, implementation, and verification so that repeated investigation overruns can be addressed at their actual cause.
+description: Recent grades report investigation overruns despite bounded candidate counts, while earlier task runs also spent heavily on implementation and verification. Build a focused, bounded evidence pass over available run records to determine whether comparable phase-level usage is available and identify one concrete repeatable investigation inefficiency; do not propose another context-size guard or broaden into unrelated tracing.
+acceptance:
+  - A focused test or fixture demonstrates how available run records distinguish investigation input-token usage from implementation and verification usage, or documents with concrete record evidence why attribution is unavailable.
+  - For at least two comparable recent audits, report phase-level usage where present and identify whether investigation exceeded its stated budget.
+  - If the records expose a repeatable, unaddressed engine or configuration seam, specify it with a failing focused regression test; otherwise record the evidence and stop without speculative implementation.
+  - The work is bounded to the relevant run-record and grade fields, uses no live provider calls, and passes its focused test.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: Existing run records may make phase-level token attribution possible, allowing the repeated investigation overruns to be separated from context assembly and verification costs.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: "New focused follow-up to the repeated investigation token overruns in r-2fea436020 and r-a69c4e2ded; the evidence must establish the available attribution seam before proposing a mechanism change."

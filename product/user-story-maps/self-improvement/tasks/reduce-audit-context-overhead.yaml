@@ -12,12 +12,11 @@ acceptance:
   - If the fixture demonstrates no removable overhead, make no unrelated behavior change and report the evidence.
 metrics:
   - self-r4-done
-status: todo
+status: done
 depends_on:
   - measure-audit-context-size
 hypothesis: Removing only overhead demonstrated by the local fixture will reduce audit input while preserving the evidence required for sound decisions.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: "Prior investigations were inconclusive; the completed bounded fixture now provides the required local evidence source. Keep the next investigation limited to that measured seam."
+outcome_note: Prior investigations were inconclusive; the completed bounded fixture now provides the required local evidence source. Keep the next investigation limited to that measured seam.

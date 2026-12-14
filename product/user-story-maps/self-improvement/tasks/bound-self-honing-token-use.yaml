@@ -4,18 +4,19 @@ release: r1-measure-and-stop-waste
 order: 8
 persona: ai-flow
 story: As ai-flow I want bounded self-honing audits to use proportionate context and model work so that evidence-backed maintenance does not waste scarce tokens.
-description: Recent self-honing runs used excessive input tokens. Repeated investigations did not identify a proven code seam and exhausted the task's attempts, including failing to perform the required local fixture fallback. This task is superseded by a smaller fixture-backed context-measurement task.
+description: Recent investigations did not establish a proven code seam and exhausted attempts, including failing to perform the required local fixture fallback. The newer audit-context fixture and regression guard are shipped; this card remains blocked pending focused run-level evidence that distinguishes investigation waste from implementation and verification cost.
 acceptance:
-  - A focused regression test demonstrates that the identified repeated or unnecessary audit input is reduced without omitting required map or evidence context.
-  - The change keeps the audit's candidate scope and safety checks intact and does not introduce unbounded retries or investigation.
-  - A focused test for the changed seam passes, and the PR records before-and-after input-token evidence from a comparable bounded audit or fixture.
+  - A focused comparison of at least two bounded audit runs identifies a measurable, repeatable source of excess investigation input tokens and separates investigation usage from implementation and verification usage.
+  - The evidence identifies one actionable engine or configuration seam not already covered by the shipped context assembly fixture and size guard.
+  - Any proposed follow-up has a focused regression test and preserves candidate scope, evidence requirements, and work bounds.
+  - The investigation stops when the source is established or ruled out and records the evidence without broad tracing.
 metrics:
   - self-r1-done
 status: blocked
 depends_on: []
-hypothesis: Removing a demonstrated source of duplicated audit context can reduce input-token use while preserving evidence quality and bounded investigation.
+hypothesis: Run-level attribution may distinguish excessive investigation usage from other bounded audit work and establish a concrete, unaddressed mechanism to fix.
 open_questions: []
-value: high
-confidence: medium
+value: medium
+confidence: low
 outcome: inconclusive
-outcome_note: "Attempt-exhausted after repeated investigations: r-12512641ed used 533,061 input tokens across 16 calls and ended inconclusive without establishing the requested seam; its grade also found the required local two-candidate fixture fallback was skipped. Superseded by bound-self-honing-context-fixture, which scopes work to reproducing and measuring context assembly locally."
+outcome_note: "Attempt-exhausted after repeated investigations: r-12512641ed used 533,061 input tokens across 16 calls and ended inconclusive without establishing the requested seam; its grade also found the required local two-candidate fixture fallback was skipped. Further work needs comparable run-level attribution and a demonstrated seam; do not repeat broad tracing. Supersedes the earlier broad reduction scope."

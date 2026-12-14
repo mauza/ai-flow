@@ -4,7 +4,7 @@ release: r1-measure-and-stop-waste
 order: 6
 persona: ai-flow
 story: As ai-flow I want the browser QA harness to type, tap and keep one session across tool calls so that phone QA tests the app instead of blocking on the harness.
-description: "Earlier web-games runs reported phone QA blocked because the browser tool could not send keyboard input after the first action or keep a session between calls. Recent attempts did not verify the task: one investigation timed out before reaching implementation, another implementation run hit DeadlineExceeded and OOMKilled, and a later attempt failed on an invalid model selection. Start with a small fixture-backed runtime test and bounded resource use; do not treat unrelated model-selection failures as browser evidence."
+description: "Earlier web-games runs reported phone QA blocked because the browser tool could not send keyboard input after the first action or keep a session between calls. Recent attempts did not verify the task: one investigation timed out before reaching implementation, another implementation run hit DeadlineExceeded and OOMKilled, and a later attempt failed on an invalid model selection. A smaller fixture-backed runtime test is separately tracked; this broader work remains blocked until that test establishes a reproducible runtime gap."
 acceptance:
   - The agent-web runtime browser tool keeps one page per step across calls and supports tap, type and key presses at phone viewport with touch enabled.
   - A fixture-backed runtime self-test drives a page through type, tap and reload, runs in CI, and has an explicit time/resource bound that completes within the configured job deadline.
@@ -16,4 +16,4 @@ status: blocked
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: "Exhausted scheduler max_attempts (3 failures from OOMKilled/DeadlineExceeded and pre-preflight Antigravity errors). Superseded by smaller focused card qa-browser-session-selftest."
+outcome_note: "Exhausted scheduler max_attempts (3 failures from OOMKilled/DeadlineExceeded and pre-preflight Antigravity errors). Superseded by smaller focused card qa-browser-session-selftest; resume this broader runtime work only if that test demonstrates a remaining gap and suitable runner capacity is available."

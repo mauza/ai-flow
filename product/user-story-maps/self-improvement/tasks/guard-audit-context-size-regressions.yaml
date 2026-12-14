@@ -12,12 +12,11 @@ acceptance:
   - The test documents its measured basis and uses a deterministic threshold that is not dependent on provider tokenization.
 metrics:
   - self-r4-done
-status: todo
+status: done
 depends_on:
   - measure-audit-context-size
 hypothesis: A deterministic fixture-based guard will catch avoidable context growth early without requiring costly live audit runs.
-open_questions: []
 value: medium
 confidence: medium
 outcome: inconclusive
-outcome_note: "The completed bounded fixture measures context size; no dedicated regression threshold is described in the supplied evidence. Validate the current fixture seam before adding any threshold."
+outcome_note: The completed bounded fixture measures context size; no dedicated regression threshold is described in the supplied evidence. Validate the current fixture seam before adding any threshold.
