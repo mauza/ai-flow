@@ -2,6 +2,38 @@
 
 <!-- Written by ai-flow from its own records, newest entry first. Do not edit by hand: the whole file is regenerated. -->
 
+## 2026-12-07 to 2026-12-13
+
+This period shipped five story-map improvements that bound LLM calls and self-honing audit context, investigation, and verification, advancing the goal of safe, measurable self-improvement while reducing waste. The ledger reports that the audit investigation bound cut mean tokens per graded run from 254,432.50 to 65,720.50 with no measured regression, though that comparison covers only two runs per cohort. Several runs still stalled or failed because of missing operator evidence, timeouts, model errors, runner disk exhaustion, and inconclusive investigation. The biggest problem to fix next is making blocked work resolve or surface reliably, especially when a run depends on operator receipts or infrastructure.
+
+### Shipped
+
+- [Bound model calls on LLM steps](https://github.com/mauza/ai-flow/pull/89) (card self-improvement/bound-llm-step-model-calls)
+- [Measure self-honing context assembly with a bounded fixture](https://github.com/mauza/ai-flow/pull/90) (card self-improvement/bound-self-honing-context-fixture)
+- [Bound context supplied to self-honing audit candidates](https://github.com/mauza/ai-flow/pull/91) (card self-improvement/bound-self-honing-audit-context)
+- [Cap model calls for self-honing audit investigations](https://github.com/mauza/ai-flow/pull/92) (card self-improvement/bound-self-honing-audit-calls)
+- [Verify the self-honing audit call bound with a bounded fixture](https://github.com/mauza/ai-flow/pull/93) (card self-improvement/verify-self-honing-audit-call-bound)
+
+### Failed runs, by cause
+
+- apply_canonical## → timeout: Nobody decided before the timeout (reported via report_blocked) (1 run(s): r-46211e5546)
+- check_receipt## → blocked: No operator receipt was attached to the task, so none of the four required live wiring, snapshot-pinning, and c… (truncated) (1 run(s): r-a3d21a398e)
+- investigate## → inconclusive: Traced audit context assembly in ContextMarkdown, agentSystemPrompt, harness.go, and honeMapsContext; withou… (truncated) (1 run(s): r-12512641ed)
+- locate_seam: agent finished without calling flow_finish (last model reply ended with error: # litellm.MidStreamFallbackError: litellm.Intern… (truncated) (1 run(s): r-7fdaa83470)
+- repair## → blocked: The latest Go race check was blocked by runner disk exhaustion during compilation, not by a browse assertion. Stopped … (truncated) (1 run(s): r-2ca7017aa4)
+- repair## → stuck: The only blocking review finding is not reproducible against the actual PR base: `origin/main` at `#` is the merge base,… (truncated) (1 run(s): r-daa55ab27b)
+- reproduce## → inconclusive: On a disposable checkout of fresh main, eight focused Go tests passed, including the existing Antigravity reje… (truncated) (1 run(s): r-f0dbc89129)
+
+### Improvement ledger
+
+- [applied] Bound audit investigation to two evidence-backed candidates: Runs r-9a3d97afa8 and r-4f0df06b1a consumed 340,093 and 103,595 input tokens while finding no warranted improvement; r-ff61120935 and r-04c462b0bf consumed 282,880 and 84,579 input tokens for one improvement each. The recurring issue is disproportionate investigation spend in a bounded daily audit, … (truncated) (proposal imp-2067ac8e3a on preset:codebase-audit, hash ae1a246cd0 -> f6754932a9)
+- [kept] Bound audit investigation to two evidence-backed candidates: no metric regressed (proposal imp-2067ac8e3a: graded runs 2 -> 2 (need 2 per cohort); success rate 100.00% -> 100.00%; targeted failure rate (unbounded-audit-investigation) 0.00% -> 0.00%; mean tokens per graded run 254432.50 -> 65720.50 (usage known for 2 -> 2))
+- [shipped] Verify the self-honing audit call bound with a bounded fixture https://github.com/mauza/ai-flow/pull/93
+- [shipped] Cap model calls for self-honing audit investigations https://github.com/mauza/ai-flow/pull/92
+- [shipped] Bound context supplied to self-honing audit candidates https://github.com/mauza/ai-flow/pull/91
+- [shipped] Measure self-honing context assembly with a bounded fixture https://github.com/mauza/ai-flow/pull/90
+- [shipped] Bound model calls on LLM steps https://github.com/mauza/ai-flow/pull/89
+
 ## 2026-11-30 to 2026-12-06
 
 This period strengthened the self-improvement loop with shipped-work metrics, clearer run-failure evidence, safer quota and scheduling behavior, bounded model work, and health signals for verifying releases. These changes advance the goal of shipping verified improvements while reducing stalls, waste, and harmful automation. The record also shows work applied to bound investigations, while several runs still failed on invalid model selections or infrastructure limits. The biggest problem to fix next is making runs reliably finish and ship, starting with the recurring model-selection failures.
