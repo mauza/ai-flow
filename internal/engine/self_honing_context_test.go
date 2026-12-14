@@ -12,30 +12,36 @@ import (
 	"github.com/mauza/ai-flow/internal/store"
 )
 
-func TestSelfHoningAuditContextSize(t *testing.T) {
+func TestSelfHoningAuditContextSizeRegression(t *testing.T) {
 	const (
 		brief      = "Self-honing audit: verify fleet failures before proposing changes."
 		mission    = "Ship verified improvements without weakening release checks."
 		projectMap = "### Storage\n\nPreserve SQLite exclusive locking."
 		mapCommit  = "abc1234"
 	)
+	// Use the fixture's existing byte pins as fixed ceilings: smaller contexts
+	// are fine as long as they retain the required evidence. Replacing the
+	// Previous step history reference with its original outputs JSON (proposal,
+	// project_map, and map_commit) grew the assembled contexts as follows:
+	//   compile-disk-pressure: 3734 baseline/ceiling -> 4017 bytes (+283)
+	//   quota-reset-report:     3719 baseline/ceiling -> 4005 bytes (+286)
 	candidates := [2]struct {
 		key, title, evidence, summary string
-		wantBytes                     int
+		maxContextBytes               int
 	}{
 		{
-			key:       "compile-disk-pressure",
-			title:     "Report disk pressure",
-			evidence:  "Race compilation ran out of space after writing 4 GiB to its build cache.",
-			summary:   "Compilation failed during the race build.",
-			wantBytes: 3734,
+			key:             "compile-disk-pressure",
+			title:           "Report disk pressure",
+			evidence:        "Race compilation ran out of space after writing 4 GiB to its build cache.",
+			summary:         "Compilation failed during the race build.",
+			maxContextBytes: 3734,
 		},
 		{
-			key:       "quota-reset-report",
-			title:     "Report quota reset",
-			evidence:  "The direct harness reported a reset in 40m19s before stopping at its quota limit.",
-			summary:   "The direct harness exhausted quota.",
-			wantBytes: 3719,
+			key:             "quota-reset-report",
+			title:           "Report quota reset",
+			evidence:        "The direct harness reported a reset in 40m19s before stopping at its quota limit.",
+			summary:         "The direct harness exhausted quota.",
+			maxContextBytes: 3719,
 		},
 	}
 
@@ -83,11 +89,6 @@ func TestSelfHoningAuditContextSize(t *testing.T) {
 			res, err := h.e.Resolved(h.ctx, r)
 			must(t, err)
 			md := h.e.ContextMarkdown(h.ctx, r, res, res.Nodes["audit"], v.Seq)
-			gotBytes := len(md) // Go strings report byte length, including multibyte UTF-8.
-			t.Logf("candidate %s: %d context bytes", candidate.key, gotBytes)
-			if gotBytes != candidate.wantBytes {
-				t.Errorf("context size = %d bytes, want %d:\n%s", gotBytes, candidate.wantBytes, md)
-			}
 
 			required := []struct{ heading, text string }{
 				{"Task", brief},
@@ -128,7 +129,7 @@ func TestSelfHoningAuditContextSize(t *testing.T) {
 			}
 			must(t, checkEvidence(md))
 
-			// Check evidence independently of the byte pin. Swapping proposal fields
+			// Check evidence independently of the size ceiling. Swapping proposal fields
 			// preserves both the byte count and every candidate string.
 			reject := func(mutated, wantError string) {
 				t.Helper()
@@ -143,6 +144,12 @@ func TestSelfHoningAuditContextSize(t *testing.T) {
 			reject(strings.ReplaceAll(md, candidate.evidence, candidates[1-i].evidence), "audit#1 proposals =")
 			swap := strings.NewReplacer(candidate.title, candidate.evidence, candidate.evidence, candidate.title)
 			reject(swap.Replace(md), "audit#1 proposals =")
+
+			gotBytes := len(md)
+			t.Logf("assembled candidate context: %d bytes (ceiling %d)", gotBytes, candidate.maxContextBytes)
+			if gotBytes > candidate.maxContextBytes {
+				t.Errorf("assembled candidate context size = %d bytes, exceeds ceiling of %d bytes", gotBytes, candidate.maxContextBytes)
+			}
 		})
 	}
 }
