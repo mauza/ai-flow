@@ -3,6 +3,7 @@ package engine_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -38,7 +39,7 @@ func TestSelfHoningAuditContextSize(t *testing.T) {
 		},
 	}
 
-	for _, candidate := range candidates {
+	for i, candidate := range candidates {
 		t.Run(candidate.key, func(t *testing.T) {
 			h := newHarness(t)
 			h.e.SetNorthStar(func(context.Context, string) string { return "### Mission\n\n" + mission })
@@ -68,8 +69,9 @@ func TestSelfHoningAuditContextSize(t *testing.T) {
 				t.Fatalf("want audit visit 1, got %v", first)
 			}
 			must(t, h.st.UpdateVisit(h.ctx, id, first.Seq, map[string]any{"summary": candidate.summary}))
+			proposals := []map[string]string{{"key": candidate.key, "title": candidate.title, "body": candidate.evidence}}
 			h.finish(id, "proposed", map[string]any{
-				"proposals":   []map[string]string{{"key": candidate.key, "title": candidate.title, "body": candidate.evidence}},
+				"proposals":   proposals,
 				"project_map": projectMap, "map_commit": mapCommit,
 			})
 			v, err := h.st.LastVisit(h.ctx, id)
@@ -87,24 +89,60 @@ func TestSelfHoningAuditContextSize(t *testing.T) {
 				t.Errorf("context size = %d bytes, want %d:\n%s", gotBytes, candidate.wantBytes, md)
 			}
 
-			section := func(heading string, want ...string) {
-				t.Helper()
-				_, rest, ok := strings.Cut(md, "## "+heading+"\n\n")
-				if !ok {
-					t.Fatalf("context missing section %q", heading)
-				}
+			required := []struct{ heading, text string }{
+				{"Task", brief},
+				{"Product north star", "### Mission\n\n" + mission},
+				{"Project map", projectMap},
+				{"Project map", "git diff --stat " + mapCommit + "..HEAD"},
+				{"Project improvement ledger", "[shipped] `bound-audit-rounds`: Bound audit rounds"},
+			}
+			section := func(md, heading string) string {
+				_, rest, _ := strings.Cut(md, "## "+heading+"\n\n")
 				body, _, _ := strings.Cut(rest, "\n## ")
-				for _, text := range want {
-					if !strings.Contains(body, text) {
-						t.Errorf("section %q missing %q", heading, text)
+				return body
+			}
+			checkEvidence := func(md string) error {
+				for _, want := range required {
+					if !strings.Contains(section(md, want.heading), want.text) {
+						return fmt.Errorf("section %q missing %q", want.heading, want.text)
 					}
 				}
+				history := section(md, "Loop history")
+				_, pass, _ := strings.Cut(history, "\n- audit#1 ")
+				_, outputs, _ := strings.Cut(pass, "\n")
+				line, _, _ := strings.Cut(outputs, "\n")
+				payload, ok := strings.CutPrefix(line, "  outputs: ")
+				if !ok {
+					return fmt.Errorf("Loop history missing audit#1 outputs")
+				}
+				var got struct {
+					Proposals []map[string]string `json:"proposals"`
+				}
+				if err := json.Unmarshal([]byte(payload), &got); err != nil {
+					return fmt.Errorf("decode audit#1 outputs in Loop history: %w", err)
+				}
+				if !reflect.DeepEqual(got.Proposals, proposals) {
+					return fmt.Errorf("audit#1 proposals = %v, want %v", got.Proposals, proposals)
+				}
+				return nil
 			}
-			section("Task", brief)
-			section("Product north star", "### Mission\n\n"+mission)
-			section("Project map", projectMap, "git diff --stat "+mapCommit+"..HEAD")
-			section("Project improvement ledger", "[shipped] `bound-audit-rounds`: Bound audit rounds")
-			section("Loop history", "audit#1", candidate.key, candidate.title, candidate.evidence)
+			must(t, checkEvidence(md))
+
+			// Check evidence independently of the byte pin. Swapping proposal fields
+			// preserves both the byte count and every candidate string.
+			reject := func(mutated, wantError string) {
+				t.Helper()
+				if err := checkEvidence(mutated); err == nil || !strings.HasPrefix(err.Error(), wantError) {
+					t.Errorf("checkEvidence returned %v, want error starting with %q", err, wantError)
+				}
+			}
+			for _, want := range required {
+				reject(strings.ReplaceAll(md, want.text, ""), fmt.Sprintf("section %q missing %q", want.heading, want.text))
+			}
+			reject(strings.ReplaceAll(md, candidate.evidence, ""), "audit#1 proposals =")
+			reject(strings.ReplaceAll(md, candidate.evidence, candidates[1-i].evidence), "audit#1 proposals =")
+			swap := strings.NewReplacer(candidate.title, candidate.evidence, candidate.evidence, candidate.title)
+			reject(swap.Replace(md), "audit#1 proposals =")
 		})
 	}
 }
