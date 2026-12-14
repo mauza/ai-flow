@@ -11,6 +11,104 @@ import (
 	"github.com/mauza/ai-flow/internal/store"
 )
 
+func TestSelfHoningAuditContextSize(t *testing.T) {
+	const (
+		brief      = "Self-honing audit: verify fleet failures before proposing changes."
+		mission    = "Ship verified improvements without weakening release checks."
+		projectMap = "### Storage\n\nPreserve SQLite exclusive locking."
+		mapCommit  = "abc1234"
+	)
+	candidates := [2]struct {
+		key, title, evidence, summary string
+		wantBytes                     int
+	}{
+		{
+			key:       "compile-disk-pressure",
+			title:     "Report disk pressure",
+			evidence:  "Race compilation ran out of space after writing 4 GiB to its build cache.",
+			summary:   "Compilation failed during the race build.",
+			wantBytes: 3734,
+		},
+		{
+			key:       "quota-reset-report",
+			title:     "Report quota reset",
+			evidence:  "The direct harness reported a reset in 40m19s before stopping at its quota limit.",
+			summary:   "The direct harness exhausted quota.",
+			wantBytes: 3719,
+		},
+	}
+
+	for _, candidate := range candidates {
+		t.Run(candidate.key, func(t *testing.T) {
+			h := newHarness(t)
+			h.e.SetNorthStar(func(context.Context, string) string { return "### Mission\n\n" + mission })
+			must(t, h.e.UpsertLedger(h.ctx, "sandbox", engine.LedgerEntry{
+				Key: "bound-audit-rounds", Title: "Bound audit rounds", Status: engine.LedgerShipped,
+			}))
+			// Revisit once so each candidate request includes evidence from its first pass.
+			id := h.flow(header + `  start: audit
+  nodes:
+    audit:
+      type: agent
+      model: ` + testModel + `
+      runtime: agent-go
+      prompt: Verify the candidate against the evidence.
+      outcomes: [proposed, done]
+      outputs: { proposals: { type: array, items: { type: object } }, project_map: string, map_commit: string }
+      max_visits: 2
+      next: { proposed: audit, done: $success }
+`)
+			must(t, h.st.CreateTask(h.ctx, &store.Task{
+				ID: "audit-size-brief", Source: "test", Project: "sandbox", Title: "Self-honing audit", Body: brief,
+			}))
+			must(t, h.st.UpdateRun(h.ctx, id, map[string]any{"task_id": "audit-size-brief"}))
+			first, err := h.st.LastVisit(h.ctx, id)
+			must(t, err)
+			if first == nil || first.Node != "audit" || first.Visit != 1 {
+				t.Fatalf("want audit visit 1, got %v", first)
+			}
+			must(t, h.st.UpdateVisit(h.ctx, id, first.Seq, map[string]any{"summary": candidate.summary}))
+			h.finish(id, "proposed", map[string]any{
+				"proposals":   []map[string]string{{"key": candidate.key, "title": candidate.title, "body": candidate.evidence}},
+				"project_map": projectMap, "map_commit": mapCommit,
+			})
+			v, err := h.st.LastVisit(h.ctx, id)
+			must(t, err)
+			if v == nil || v.Node != "audit" || v.Visit != 2 {
+				t.Fatalf("want audit visit 2, got %v (path: %s)", v, h.path(id))
+			}
+			r := h.run(id)
+			res, err := h.e.Resolved(h.ctx, r)
+			must(t, err)
+			md := h.e.ContextMarkdown(h.ctx, r, res, res.Nodes["audit"], v.Seq)
+			gotBytes := len(md) // Go strings report byte length, including multibyte UTF-8.
+			t.Logf("candidate %s: %d context bytes", candidate.key, gotBytes)
+			if gotBytes != candidate.wantBytes {
+				t.Errorf("context size = %d bytes, want %d:\n%s", gotBytes, candidate.wantBytes, md)
+			}
+
+			section := func(heading string, want ...string) {
+				t.Helper()
+				_, rest, ok := strings.Cut(md, "## "+heading+"\n\n")
+				if !ok {
+					t.Fatalf("context missing section %q", heading)
+				}
+				body, _, _ := strings.Cut(rest, "\n## ")
+				for _, text := range want {
+					if !strings.Contains(body, text) {
+						t.Errorf("section %q missing %q", heading, text)
+					}
+				}
+			}
+			section("Task", brief)
+			section("Product north star", "### Mission\n\n"+mission)
+			section("Project map", projectMap, "git diff --stat "+mapCommit+"..HEAD")
+			section("Project improvement ledger", "[shipped] `bound-audit-rounds`: Bound audit rounds")
+			section("Loop history", "audit#1", candidate.key, candidate.title, candidate.evidence)
+		})
+	}
+}
+
 func TestSelfHoningAuditContextTwoCandidates(t *testing.T) {
 	const marker = "GOTCHA: SQLite single writer"
 	const brief = "Story-map brief: reduce wasted audit input while preserving evidence for both candidates."
