@@ -12,11 +12,9 @@ acceptance:
   - The result identifies any concrete avoidable repeated context before proposing an optimization; absence of such duplication is recorded without inventing a fix.
 metrics:
   - self-r4-done
-status: todo
-depends_on: []
+status: done
 hypothesis: A deterministic size measurement at the existing context fixture seam will distinguish avoidable repeated audit input from necessary evidence and make subsequent optimization testable.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ""
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/94
