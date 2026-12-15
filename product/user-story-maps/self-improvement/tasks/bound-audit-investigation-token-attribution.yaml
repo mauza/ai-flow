@@ -12,11 +12,11 @@ acceptance:
   - The work is bounded to the relevant run-record and grade fields, uses no live provider calls, and passes its focused test.
 metrics:
   - self-r1-done
-status: todo
+status: blocked
 depends_on: []
 hypothesis: Existing run records may make phase-level token attribution possible, allowing the repeated investigation overruns to be separated from context assembly and verification costs.
 open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: "New focused follow-up to the repeated investigation token overruns in r-2fea436020 and r-a69c4e2ded; the evidence must establish the available attribution seam before proposing a mechanism change."
+outcome_note: "Run r-9b71e2ea8c exceeded its 100,000-token flow budget during offline verification (121,082 tokens used); its grade reports 117,440 input tokens in the inspection step and that the required focused offline test was not run. The run did not establish phase-level attribution or an uncovered seam. Blocked pending a suitably bounded investigation/verification budget and a focused evidence plan; do not retry unchanged."
