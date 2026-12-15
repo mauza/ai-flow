@@ -1,0 +1,22 @@
+title: Verify observed stream usage is charged before audit retries
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 12
+persona: ai-flow
+story: As ai-flow I want observed input usage charged before a dispatch retry so that retries cannot bypass the audit investigation token ceiling.
+description: The dispatch-limit change was followed by a commit to charge observed LLM stream usage before dispatch retries. Add a bounded offline regression test for that accounting seam; use scripted stream usage and retry responses, with no live provider calls.
+acceptance:
+  - A focused offline test scripts a failed or retryable dispatch that reports input usage, then proves the next dispatch is denied when cumulative observed input reaches the configured limit.
+  - The test proves usage from the retrying dispatch is counted exactly once and does not exceed the ceiling through repeated retries.
+  - A below-limit retry can proceed normally, and the test uses explicit bounds without live provider calls.
+  - The focused test fails if observed stream usage is charged only after retries or is omitted from cumulative input accounting.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: [enforce-audit-investigation-dispatch-limit]
+hypothesis: A deterministic scripted regression test will ensure retry paths preserve cumulative input-token enforcement after the observed-stream accounting fix.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ''

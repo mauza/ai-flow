@@ -4,7 +4,7 @@ release: r1-measure-and-stop-waste
 order: 12
 persona: ai-flow
 story: As ai-flow I want the audit investigation to stop dispatching calls at its cumulative input-token ceiling so that it cannot consume verification budget after exceeding its work bound.
-description: "Re-scope the exhausted token-budget task to the call-dispatch boundary: inspect the existing usage accounting and stop further investigation calls once cumulative input usage reaches the explicitly configured ceiling. Keep the change opt-in for the audit template and preserve other flows' behavior."
+description: 'Re-scope the exhausted token-budget task to the call-dispatch boundary: inspect the existing usage accounting and stop further investigation calls once cumulative input usage reaches the explicitly configured ceiling. Keep the change opt-in for the audit template and preserve other flows'' behavior.'
 acceptance:
   - A focused regression test demonstrates that no further investigation call is dispatched after cumulative input usage reaches the configured limit.
   - Budget exhaustion produces a deterministic typed terminal outcome distinguishable from provider and infrastructure failures.
@@ -12,11 +12,9 @@ acceptance:
   - Focused tests pass without live provider calls or broad unrelated suites.
 metrics:
   - self-r1-done
-status: todo
-depends_on: []
+status: done
 hypothesis: Enforcing the ceiling at the investigation call-dispatch boundary will prevent further token consumption after the configured cumulative input limit is reached.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ''
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/96
