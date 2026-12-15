@@ -15,10 +15,12 @@ import (
 	"time"
 
 	"github.com/mauza/ai-flow/internal/broker"
+	"github.com/mauza/ai-flow/internal/config"
 	"github.com/mauza/ai-flow/internal/engine"
 	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/grant"
 	"github.com/mauza/ai-flow/internal/hub"
+	"github.com/mauza/ai-flow/internal/resolve"
 	"github.com/mauza/ai-flow/internal/runner"
 	"github.com/mauza/ai-flow/internal/store"
 )
@@ -261,6 +263,48 @@ with open(result, 'w') as f:
 	}
 }
 
+func TestContinuousAuditDispatchLimitOptIn(t *testing.T) {
+	cfg, err := config.Load("../../deploy/config")
+	must(t, err)
+
+	for _, tc := range []struct {
+		name, uses, node string
+		next             string
+		want             *int
+	}{
+		{"template", "template/continuous-audit", "sweep_audit", "created: $success, clean: $success", new(100_000)},
+		{"preset_only", "preset/codebase-audit", "sweep", "proposed: $success, clean: $success", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, err := flow.Parse([]byte(header + `  start: sweep
+  nodes:
+    sweep:
+      uses: ` + tc.uses + `
+      model: ` + testModel + `
+      next: { ` + tc.next + ` }
+`))
+			must(t, err)
+			n := resolve.Resolve(f, cfg).Nodes[tc.node]
+			if n == nil {
+				t.Fatalf("missing resolved node %s", tc.node)
+			}
+			var got *int
+			if n.LLM.Limits != nil {
+				got = n.LLM.Limits.InputTokens
+			}
+			if tc.want == nil {
+				if got != nil {
+					t.Errorf("%s has input-token cap %d; want uncapped", tc.node, *got)
+				}
+			} else if got == nil {
+				t.Errorf("%s has no input-token cap; want %d", tc.node, *tc.want)
+			} else if *got != *tc.want {
+				t.Errorf("%s has input-token cap %d; want %d", tc.node, *got, *tc.want)
+			}
+		})
+	}
+}
+
 func TestAuditInvestigationDispatchLimit(t *testing.T) {
 	const (
 		audit          = "sweep_audit"
@@ -280,7 +324,7 @@ func TestAuditInvestigationDispatchLimit(t *testing.T) {
 			h := newHarness(t)
 			h.cfg.Env.Metrics.URL = ""
 			h.cfg.Projects["sandbox"].Spec.Repo = ""
-			// Opt in only in this fixture; leave the shipped template unchanged.
+			// Override the shipped ceiling to exercise the dispatch boundary and opt-out.
 			h.cfg.Catalog.Templates["continuous-audit"].Nodes["audit"].LLM.Limits.InputTokens = tc.limit
 			var spawned int
 			h.e.SetTaskCreator(func(_ context.Context, c engine.ChildTask) (string, bool, error) {
