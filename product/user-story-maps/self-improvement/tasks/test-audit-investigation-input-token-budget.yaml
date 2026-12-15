@@ -13,7 +13,7 @@ acceptance:
 metrics:
   - self-r1-done
 status: todo
-depends_on: [enforce-audit-investigation-input-token-budget]
+depends_on: [enforce-audit-investigation-dispatch-limit]
 hypothesis: A deterministic offline fixture will catch regressions in cumulative input-token enforcement without repeating expensive live investigations.
 open_questions: []
 value: high
