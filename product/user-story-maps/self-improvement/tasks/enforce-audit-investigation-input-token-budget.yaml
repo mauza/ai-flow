@@ -1,0 +1,22 @@
+title: Enforce a cumulative input-token budget for audit investigations
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 10
+persona: ai-flow
+story: As ai-flow I want audit investigations to stop when their cumulative input-token budget is reached so that an investigation cannot consume more than its declared work bound.
+description: Recent audit grades show investigations exceeded their stated 100,000-token limits, including one that exhausted the flow budget before verification. Trace the existing usage accounting and budget enforcement at the narrow audit execution seam, then enforce a cumulative input-token ceiling there without changing other step budgets or weakening existing bounds.
+acceptance:
+  - A focused regression test reproduces an audit investigation exceeding its cumulative input-token limit and demonstrates that the step stops at the configured ceiling.
+  - The limit uses existing token usage accounting and has a deterministic, typed terminal outcome that distinguishes budget exhaustion from provider or infrastructure failure.
+  - The audit template configures the limit explicitly, and other flows retain their current behavior unless they opt into the limit.
+  - Focused tests pass without live provider calls or broad unrelated suites.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: Applying a deterministic cumulative input-token ceiling to audit investigation will prevent the observed instruction-budget overruns from consuming verification budget.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ''

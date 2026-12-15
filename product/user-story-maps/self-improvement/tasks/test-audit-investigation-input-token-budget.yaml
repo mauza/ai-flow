@@ -1,0 +1,22 @@
+title: Verify the audit investigation token budget with an offline fixture
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 11
+persona: ai-flow
+story: As ai-flow I want an offline fixture to verify the audit investigation token budget so that budget enforcement remains effective without spending live provider tokens.
+description: Add a small offline regression fixture for the cumulative audit investigation input-token limit. Exercise both stopping at the configured ceiling and completing below it, using scripted usage records and no live provider calls. Keep the fixture and verification bounded; avoid repeated full-suite runs.
+acceptance:
+  - An offline fixture demonstrates that investigation stops when cumulative input usage reaches the configured limit and does not exceed it.
+  - The fixture demonstrates that an investigation below the limit can complete normally.
+  - The test uses scripted usage data, has explicit execution bounds, and requires no live provider calls.
+  - Focused tests pass and the fixture fails if budget enforcement is removed or the boundary behavior changes.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: [enforce-audit-investigation-input-token-budget]
+hypothesis: A deterministic offline fixture will catch regressions in cumulative input-token enforcement without repeating expensive live investigations.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ''
