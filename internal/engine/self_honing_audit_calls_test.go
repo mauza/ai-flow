@@ -260,3 +260,117 @@ with open(result, 'w') as f:
 		})
 	}
 }
+
+func TestAuditInvestigationDispatchLimit(t *testing.T) {
+	const (
+		audit          = "sweep_audit"
+		ceiling        = 100
+		wantDispatches = 2
+	)
+	h := newHarness(t)
+	h.cfg.Env.Metrics.URL = ""
+	h.cfg.Projects["sandbox"].Spec.Repo = ""
+	// Opt in only in this fixture; leave the shipped template unchanged.
+	h.cfg.Catalog.Templates["continuous-audit"].Nodes["audit"].LLM.Limits.InputTokens = new(ceiling)
+	var spawned int
+	h.e.SetTaskCreator(func(_ context.Context, c engine.ChildTask) (string, bool, error) {
+		spawned++
+		return c.Key, true, nil
+	})
+	must(t, h.st.CreateTask(h.ctx, &store.Task{
+		ID: "t-audit", Source: "manual", Title: "Audit fleet failures", Project: "sandbox",
+	}))
+	_, err := h.st.SaveFlow(h.ctx, &store.FlowVersion{Name: "f", Project: "sandbox", TaskID: "t-audit", YAML: header + `  start: sweep
+  nodes:
+    sweep:
+      uses: template/continuous-audit
+      model: ` + testModel + `
+      next: { created: $success, clean: $success }
+`})
+	must(t, err)
+	r, err := h.e.CreateRun(h.ctx, "f", 0, "")
+	must(t, err)
+	for range 3 {
+		h.e.Tick(h.ctx)
+	}
+	v, err := h.st.LastVisit(h.ctx, r.ID)
+	must(t, err)
+	if v == nil || v.Node != audit || v.LaunchState != "launched" {
+		t.Fatalf("expected launched %s, got %+v (path: %s)", audit, v, h.path(r.ID))
+	}
+	res, err := h.e.Resolved(h.ctx, h.run(r.ID))
+	must(t, err)
+	if l := res.Nodes[audit].LLM.Limits; l == nil || l.InputTokens == nil || *l.InputTokens != ceiling ||
+		l.ModelCalls == nil || *l.ModelCalls <= wantDispatches {
+		t.Fatalf("expected input ceiling %d and a model-call cap allowing the extra dispatch; got %+v", ceiling, l)
+	}
+
+	signer := grant.New([]byte("test-signing-key"))
+	token, err := signer.Mint(grant.Claims{Kind: "launch", Run: r.ID, Seq: v.Seq}, time.Minute)
+	must(t, err)
+	mux := http.NewServeMux()
+	var calls atomic.Int32
+	mux.HandleFunc("POST /llm/v1/chat/completions", func(w http.ResponseWriter, _ *http.Request) {
+		// The second successful response takes cumulative prompt usage to 100.
+		prompt := 1
+		switch calls.Add(1) {
+		case 1:
+			prompt = 40
+		case 2:
+			prompt = ceiling - 40
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":"continue"}}],"usage":{"prompt_tokens":%d,"completion_tokens":3}}`, prompt)
+	})
+	mux.Handle("/", broker.New(h.cfg, h.st, h.e, signer, nil, hub.New(), nil, nil).Handler())
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	h.cfg.Env.Server.PodURL = srv.URL
+
+	work := t.TempDir()
+	pi := filepath.Join(work, "fake-pi")
+	must(t, os.WriteFile(pi, []byte(`#!/usr/bin/env python3
+import json, os, urllib.request
+result = os.environ['AI_FLOW_RESULT']
+with open(result + '.attempts', 'x') as attempts:
+    with open(os.path.join(os.environ['PI_CODING_AGENT_DIR'], 'models.json')) as f:
+        url = json.load(f)['providers']['ai-flow']['baseUrl']
+    request = urllib.request.Request(url + '/chat/completions',
+        data=b'{"messages":[{"role":"user","content":"continue the audit"}]}',
+        headers={'Content-Type': 'application/json'})
+    used = 0
+    for _ in range(3):
+        attempts.write(str(used) + '\n')
+        attempts.flush()
+        with urllib.request.urlopen(request, timeout=2) as response:
+            used += json.load(response)['usage']['prompt_tokens']
+with open(result, 'w') as f:
+    json.dump({'outcome': 'proposed', 'summary': 'Audit completed', 'outputs': {'proposals': [
+        {'key': 'disk-pressure', 'title': 'Report disk pressure', 'body': 'Report storage warnings before race compilation runs out of space.'}
+    ]}}, f)
+`), 0o700))
+	t.Setenv("AI_FLOW_PI", pi)
+	t.Setenv(runner.EnvPodURL, srv.URL)
+	t.Setenv(runner.EnvLaunchToken, token)
+	t.Setenv(runner.EnvWorkDir, work)
+	ctx, cancel := context.WithTimeout(h.ctx, 10*time.Second)
+	defer cancel()
+	must(t, runner.Main(ctx))
+	for range 3 {
+		h.e.Tick(h.ctx)
+	}
+
+	attempts, err := os.ReadFile(filepath.Join(work, "flow", "result.json.attempts"))
+	must(t, err)
+	if string(attempts) != fmt.Sprintf("0\n40\n%d\n", ceiling) {
+		t.Fatalf("expected attempts at cumulative prompt usage 0, 40, and %d; got %q", ceiling, attempts)
+	}
+	r = h.run(r.ID)
+	t.Logf("attempted=3 dispatched=%d input_ceiling=%d status=%s terminal_cause=%q spawned=%d", calls.Load(), ceiling, r.Status, r.TerminalCause, spawned)
+	if got := int(calls.Load()); got != wantDispatches {
+		t.Fatalf("fake provider received %d requests; want %d (request 3 must not dispatch at %d cumulative prompt tokens)", got, wantDispatches, ceiling)
+	}
+	if r.Status != store.RunFailed || r.TerminalCause != flow.LimitBudgetExceeded || spawned != 0 {
+		t.Errorf("want terminal budget failure without follow-up work: status=%s cause=%q spawned=%d", r.Status, r.TerminalCause, spawned)
+	}
+}

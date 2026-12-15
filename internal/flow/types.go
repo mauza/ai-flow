@@ -156,10 +156,11 @@ type LLMConfig struct {
 }
 
 type Limits struct {
-	Tokens     int     `json:"tokens,omitempty"`
-	USD        float64 `json:"usd,omitempty"`
-	Turns      int     `json:"turns,omitempty"`
-	ModelCalls *int    `json:"model_calls,omitempty"` // nil means unset, not zero
+	Tokens      int     `json:"tokens,omitempty"`
+	USD         float64 `json:"usd,omitempty"`
+	Turns       int     `json:"turns,omitempty"`
+	ModelCalls  *int    `json:"model_calls,omitempty"`  // nil means unset, not zero
+	InputTokens *int    `json:"input_tokens,omitempty"` // nil means unset, not zero
 }
 
 // ValidateModelCallHarness checks that the configured harness uses the shim
