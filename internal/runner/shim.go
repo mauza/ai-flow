@@ -35,8 +35,8 @@ type Shim struct {
 	client   *http.Client
 	sleep    func(context.Context, time.Duration) error
 
-	modelCallsUsed     context.Context
-	markModelCallsUsed context.CancelFunc
+	dispatchBudgetUsed     context.Context
+	markDispatchBudgetUsed context.CancelFunc
 
 	mu           sync.Mutex
 	current      int
@@ -56,19 +56,25 @@ type Shim struct {
 
 // LimitStop tells the runner to end the node: Outcome "limit" or a failure.
 type LimitStop struct {
-	Kind           string // rate_limited | quota_exhausted | context_exceeded | budget_exceeded
-	Action         string // outcome | fail
-	Message        string
-	modelCallLimit int // nonzero for model-call exhaustion, which cannot be cleared by grace
+	Kind            string // rate_limited | quota_exhausted | context_exceeded | budget_exceeded
+	Action          string // outcome | fail
+	Message         string
+	modelCallLimit  int
+	inputTokenLimit int
 }
 
-func (st *LimitStop) hard() bool { return st.modelCallLimit > 0 }
+func (st *LimitStop) hard() bool { return st.modelCallLimit > 0 || st.inputTokenLimit > 0 }
 
 func (st *LimitStop) result(stepID string) *protocol.Result {
 	res := &protocol.Result{Outputs: map[string]any{"limit": st.Kind}}
 	if st.hard() {
 		res.Outputs["step_id"] = stepID
+	}
+	if st.modelCallLimit > 0 {
 		res.Outputs["model_call_limit"] = st.modelCallLimit
+	}
+	if st.inputTokenLimit > 0 {
+		res.Outputs["input_token_limit"] = st.inputTokenLimit
 	}
 	if st.Action == flow.ActOutcome {
 		res.Outcome = flow.OutcomeLimit
@@ -89,8 +95,8 @@ func NewShim(access *protocol.LLMAccess, grant string) *Shim {
 		sleep:    sleepCtx,
 		stop:     make(chan struct{}),
 	}
-	if l := s.limits(); l != nil && l.ModelCalls != nil {
-		s.modelCallsUsed, s.markModelCallsUsed = context.WithCancel(context.Background())
+	if l := s.limits(); l != nil && (l.ModelCalls != nil || l.InputTokens != nil) {
+		s.dispatchBudgetUsed, s.markDispatchBudgetUsed = context.WithCancel(context.Background())
 		// Do not replay a POST on redirect outside the admission loop.
 		s.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	}
@@ -152,7 +158,7 @@ func (s *Shim) Grace(extra int64) bool {
 	if s.stopped == nil || s.stopped.Kind != flow.LimitBudgetExceeded || s.stopped.hard() || s.grace > 0 {
 		return false
 	}
-	if s.modelCallStopLocked() != nil {
+	if s.dispatchStopLocked() != nil {
 		return false
 	}
 	s.stopped, s.stop, s.grace, s.graceTurns = nil, make(chan struct{}), extra, graceTurnCalls
@@ -206,7 +212,7 @@ func (s *Shim) signal(st LimitStop) {
 
 func (s *Shim) signalLocked(st LimitStop) {
 	previous := s.stopped
-	// A denied model call is terminal even if a concurrent soft stop won first.
+	// A dispatch budget stop is terminal even if a concurrent soft stop won first.
 	if previous != nil && (!st.hard() || previous.hard()) {
 		return
 	}
@@ -348,7 +354,7 @@ func (s *Shim) proxy(w http.ResponseWriter, r *http.Request, path string) {
 // the node is stopped. A non-nil *upstreamErr is a final error to pass back.
 func (s *Shim) do(ctx context.Context, body map[string]any, path string) (*http.Response, *upstreamErr, error) {
 	s.mu.Lock()
-	if ue := s.modelCallStopLocked(); ue != nil {
+	if ue := s.dispatchStopLocked(); ue != nil {
 		s.mu.Unlock()
 		return nil, ue, nil
 	}
@@ -389,7 +395,7 @@ outer:
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+s.grant)
-		if ue := s.checkModelCall(true); ue != nil {
+		if ue := s.checkDispatchBudget(true); ue != nil {
 			return nil, ue, nil
 		}
 		resp, err := s.client.Do(req)
@@ -427,7 +433,7 @@ outer:
 				if attempts[ue.kind] < max {
 					attempts[ue.kind]++
 					d := retryAfter(ue.header, backoff(ol, attempts[ue.kind]))
-					if stop, err := s.waitForModelCall(ctx, d); stop != nil || err != nil {
+					if stop, err := s.waitForDispatch(ctx, d); stop != nil || err != nil {
 						return nil, stop, err
 					}
 					continue outer
@@ -442,7 +448,7 @@ outer:
 				}
 				if waited+d <= maxWait {
 					waited += d
-					if stop, err := s.waitForModelCall(ctx, d); stop != nil || err != nil {
+					if stop, err := s.waitForDispatch(ctx, d); stop != nil || err != nil {
 						return nil, stop, err
 					}
 					continue outer
@@ -488,68 +494,74 @@ func stoppedError(st *LimitStop) *upstreamErr {
 func (s *Shim) budgetStop(msg string) *upstreamErr {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.budgetStopLocked(msg, 0)
+	return s.budgetStopLocked(msg, 0, 0)
 }
 
-func (s *Shim) budgetStopLocked(msg string, modelCallLimit int) *upstreamErr {
+func (s *Shim) budgetStopLocked(msg string, modelCallLimit, inputTokenLimit int) *upstreamErr {
 	ol := s.onLimit(flow.LimitBudgetExceeded)
 	action := flow.ActFail
 	if ol.Action == flow.ActOutcome || ol.Then == flow.ActOutcome {
 		action = flow.ActOutcome
 	}
-	st := LimitStop{Kind: flow.LimitBudgetExceeded, Action: action, Message: msg, modelCallLimit: modelCallLimit}
+	st := LimitStop{Kind: flow.LimitBudgetExceeded, Action: action, Message: msg, modelCallLimit: modelCallLimit, inputTokenLimit: inputTokenLimit}
 	s.signalLocked(st)
 	return stoppedError(&st)
 }
 
-func (s *Shim) modelCallStopLocked() *upstreamErr {
-	if l := s.limits(); l != nil && l.ModelCalls != nil && s.dispatches >= *l.ModelCalls {
-		if s.stopped != nil && s.stopped.hard() {
-			return stoppedError(s.stopped)
+func (s *Shim) dispatchStopLocked() *upstreamErr {
+	if s.stopped != nil && s.stopped.hard() {
+		return stoppedError(s.stopped)
+	}
+	if l := s.limits(); l != nil {
+		if l.InputTokens != nil && s.tokensIn >= int64(*l.InputTokens) {
+			return s.budgetStopLocked(fmt.Sprintf("input-token limit %d reached", *l.InputTokens), 0, *l.InputTokens)
 		}
-		return s.budgetStopLocked(fmt.Sprintf("model-call limit %d reached", *l.ModelCalls), *l.ModelCalls)
+		if l.ModelCalls != nil && s.dispatches >= *l.ModelCalls {
+			return s.budgetStopLocked(fmt.Sprintf("model-call limit %d reached", *l.ModelCalls), *l.ModelCalls, 0)
+		}
 	}
 	return nil
 }
 
-func (s *Shim) waitForModelCall(ctx context.Context, d time.Duration) (*upstreamErr, error) {
-	if stop := s.checkModelCall(false); stop != nil {
+func (s *Shim) waitForDispatch(ctx context.Context, d time.Duration) (*upstreamErr, error) {
+	if stop := s.checkDispatchBudget(false); stop != nil {
 		return stop, nil
 	}
-	if s.modelCallsUsed == nil {
+	if s.dispatchBudgetUsed == nil {
 		return nil, s.sleep(ctx, d)
 	}
-	// Wake pending retries when another dispatch spends the final slot.
-	// That dispatch itself can still finish without a stop.
+	// Wake pending retries when another call spends the remaining budget.
+	// That call itself can still finish without a stop.
 	waitCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stopWake := context.AfterFunc(s.modelCallsUsed, cancel)
+	stopWake := context.AfterFunc(s.dispatchBudgetUsed, cancel)
 	defer stopWake()
 	err := s.sleep(waitCtx, d)
-	if stop := s.checkModelCall(false); stop != nil {
+	if stop := s.checkDispatchBudget(false); stop != nil {
 		return stop, nil
 	}
 	return nil, err
 }
 
-// Check before backoff too, but reserve a slot only at dispatch.
-func (s *Shim) checkModelCall(dispatch bool) *upstreamErr {
+// Check recorded usage and the call cap before dispatch or backoff.
+// Only the model-call cap reserves a slot at dispatch.
+func (s *Shim) checkDispatchBudget(dispatch bool) *upstreamErr {
 	l := s.limits()
-	if l == nil || l.ModelCalls == nil {
+	if l == nil || (l.ModelCalls == nil && l.InputTokens == nil) {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if ue := s.modelCallStopLocked(); ue != nil {
+	if ue := s.dispatchStopLocked(); ue != nil {
 		return ue
 	}
 	if s.stopped != nil {
 		return stoppedError(s.stopped)
 	}
-	if dispatch {
+	if dispatch && l.ModelCalls != nil {
 		s.dispatches++
 		if s.dispatches == *l.ModelCalls {
-			s.markModelCallsUsed()
+			s.markDispatchBudgetUsed()
 		}
 	}
 	return nil
@@ -589,6 +601,9 @@ func (s *Shim) recordUsage(resp map[string]any) {
 	s.tokensIn += int64(in)
 	s.tokensOut += int64(out)
 	s.tokensCached += int64(cached)
+	if l := s.limits(); l != nil && l.InputTokens != nil && s.tokensIn >= int64(*l.InputTokens) {
+		s.markDispatchBudgetUsed()
+	}
 	s.mu.Unlock()
 }
 

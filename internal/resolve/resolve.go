@@ -303,6 +303,9 @@ func fillLLM(dst, src *flow.LLMConfig) {
 		if dst.Limits.ModelCalls == nil && src.Limits.ModelCalls != nil {
 			dst.Limits.ModelCalls = new(*src.Limits.ModelCalls)
 		}
+		if dst.Limits.InputTokens == nil && src.Limits.InputTokens != nil {
+			dst.Limits.InputTokens = new(*src.Limits.InputTokens)
+		}
 	}
 	if len(src.OnLimit) > 0 {
 		if dst.OnLimit == nil {
@@ -448,6 +451,9 @@ func cloneLimits(src *flow.Limits) *flow.Limits {
 	l := *src
 	if src.ModelCalls != nil {
 		l.ModelCalls = new(*src.ModelCalls)
+	}
+	if src.InputTokens != nil {
+		l.InputTokens = new(*src.InputTokens)
 	}
 	return &l
 }

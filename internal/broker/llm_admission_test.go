@@ -20,6 +20,7 @@ func TestLLMProviderRedirectRespectsModelCallCap(t *testing.T) {
 		wantFinal int32
 	}{
 		{"capped", "{limits: {model_calls: 1}}", http.StatusBadGateway, 0},
+		{"input_capped", "{limits: {input_tokens: 10}}", http.StatusBadGateway, 0},
 		{"uncapped", "{}", http.StatusOK, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

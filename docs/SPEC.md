@@ -250,6 +250,16 @@ The ID and cap are result details, not metric labels. By default exhaustion
 fails the step with a `budget_exceeded` error; to route the stop, use
 `on_limit.budget_exceeded: {action: outcome}` and the `limit` transition.
 
+`llm.limits.input_tokens` is a separate opt-in positive integer for the same
+node and harness types. Before each dispatch, including retries and fallbacks,
+the shim compares recorded cumulative input tokens (including cached input,
+excluding output) for the visit against this ceiling. A call admitted below
+the ceiling may cross it and still finish; there is no prompt-size estimate or
+reservation for in-flight calls. Once recorded usage reaches the ceiling, the
+next dispatch is denied without retry or grace. This uses the same typed
+`budget_exceeded` result and routing, with `outputs.input_token_limit` in place
+of `outputs.model_call_limit` when the input ceiling is the cause.
+
 Actions: `retry` (exponential backoff, honours `Retry-After`), `wait` (until the
 upstream's reset time, capped by `max_wait`), `fallback` (next model), `outcome`
 (stop, emit `limit`), `fail` (step error → run fails). `then` chains. Layering:

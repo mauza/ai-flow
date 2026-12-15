@@ -70,14 +70,14 @@ func (b *Broker) llmProxy(w http.ResponseWriter, r *http.Request, c *grant.Claim
 	}
 	graced, capped := false, false
 	withinBudget := func() bool {
-		msg, soft, modelCallCap, err := b.overBudget(ctx, c)
+		msg, soft, dispatchCap, err := b.overBudget(ctx, c)
 		if err != nil {
 			slog.Warn("budget lookup", "run", c.Run, "err", err)
 			w.Header().Set("Retry-After", "3")
 			limitErr(w, 503, "budget_unavailable", "budget accounting unavailable; retry shortly")
 			return false
 		}
-		capped = modelCallCap
+		capped = dispatchCap
 		if msg != "" {
 			if soft && (graced || b.useGrace(c)) {
 				graced = true
@@ -399,7 +399,7 @@ func (b *Broker) useGrace(c *grant.Claims) bool {
 
 // overBudget checks the node's USD limit and the run's and project's budgets.
 // soft means the run's own budget ran out: a step under way may still report.
-// capped reflects the pinned model-call limit, even if there is spending room.
+// capped reflects the pinned dispatch limits, even if there is spending room.
 func (b *Broker) overBudget(ctx context.Context, c *grant.Claims) (msg string, soft, capped bool, err error) {
 	run, err := b.store.GetRun(ctx, c.Run)
 	if err != nil {
@@ -417,7 +417,7 @@ func (b *Broker) overBudget(ctx context.Context, c *grant.Claims) (msg string, s
 		return "", false, false, fmt.Errorf("budget visit/node mismatch")
 	}
 	if n := res.Nodes[c.Node]; n.LLM != nil && n.LLM.Limits != nil {
-		capped = n.LLM.Limits.ModelCalls != nil
+		capped = n.LLM.Limits.ModelCalls != nil || n.LLM.Limits.InputTokens != nil
 		if usd := n.LLM.Limits.USD; usd > 0 && v.CostUSD >= usd {
 			return fmt.Sprintf("node budget of $%.2f is used up", usd), false, capped, nil
 		}

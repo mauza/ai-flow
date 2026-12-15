@@ -326,6 +326,60 @@ func TestShimModelCallCapInterruptsBackoff(t *testing.T) {
 	}
 }
 
+func TestShimInputTokenCapBlocksRedispatch(t *testing.T) {
+	for _, action := range []string{flow.ActRetry, flow.ActWait, flow.ActFallback} {
+		t.Run(action, func(t *testing.T) {
+			pending := make(chan struct{})
+			release := make(chan struct{})
+			releaseOnce := sync.OnceFunc(func() { close(release) })
+			defer releaseOnce()
+			u := &upstream{script: []func(http.ResponseWriter){func(w http.ResponseWriter) {
+				if action == flow.ActFallback {
+					close(pending)
+					<-release
+				}
+				fail(429, "", "slow down")(w)
+			}}}
+			s, _ := newTestShim(t, u, &flow.LLMConfig{
+				Limits: &flow.Limits{InputTokens: new(10)},
+				OnLimit: map[string]*flow.OnLimit{
+					flow.LimitRateLimited:    {Action: action},
+					flow.LimitBudgetExceeded: {Action: flow.ActOutcome},
+				},
+			}, "first", "second")
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			s.sleep = func(ctx context.Context, _ time.Duration) error {
+				close(pending)
+				<-ctx.Done()
+				return ctx.Err()
+			}
+			result := make(chan error, 1)
+			go func() {
+				_, err := s.Complete(ctx, map[string]any{"messages": []any{}})
+				result <- err
+			}()
+			select {
+			case <-pending:
+			case <-ctx.Done():
+				t.Fatal("first request did not reach the provider or backoff")
+			}
+			if err := call(s); err != nil {
+				t.Fatalf("call using the remaining budget failed: %v", err)
+			}
+			releaseOnce()
+			err := <-result
+			if ctx.Err() != nil || err == nil || err.Error() != "llm budget_exceeded: input-token limit 10 reached" || len(u.models) != 2 {
+				t.Errorf("want input-token exhaustion with two dispatches, got %v (context: %v, dispatches: %v)", err, ctx.Err(), u.models)
+			}
+			st := s.StopInfo()
+			if st == nil || st.result("test").Outcome != flow.OutcomeLimit || s.Grace(1000) {
+				t.Fatalf("expected hard, routable input-token exhaustion, got %+v", st)
+			}
+		})
+	}
+}
+
 func TestShimModelCallCapSurvivesTokenGrace(t *testing.T) {
 	u := &upstream{}
 	s, _ := newTestShim(t, u, &flow.LLMConfig{Limits: &flow.Limits{Tokens: 10, ModelCalls: new(2)}}, "a")
