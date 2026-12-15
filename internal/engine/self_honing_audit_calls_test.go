@@ -23,9 +23,33 @@ import (
 	"github.com/mauza/ai-flow/internal/store"
 )
 
+const auditModelCallCap = 16
+
+type auditCallCase struct {
+	name                     string
+	work, upstream           int
+	inputLimit, promptTokens int
+}
+
 func TestSelfHoningAuditCallBoundFixture(t *testing.T) {
+	testAuditCalls(t,
+		auditCallCase{name: "exhausted", work: auditModelCallCap + 1, upstream: auditModelCallCap},
+		auditCallCase{name: "completed", work: 3, upstream: 3},
+	)
+}
+
+func TestAuditInvestigationInputBudget(t *testing.T) {
+	// Two individually admissible calls spend exactly 100 input tokens.
+	// A third would exceed the ceiling; a fourth detects continued work.
+	testAuditCalls(t, auditCallCase{
+		name: "exhausted", work: 4, upstream: 2, inputLimit: 100, promptTokens: 50,
+	})
+}
+
+func testAuditCalls(t *testing.T, cases ...auditCallCase) {
+	t.Helper()
 	const (
-		wantCap     = 16
+		wantCap     = auditModelCallCap
 		fakeCeiling = 17 // Independent of the catalog cap.
 		audit       = "sweep_audit"
 		projectMap  = "SQLite takes an exclusive lock before enabling WAL."
@@ -41,13 +65,7 @@ func TestSelfHoningAuditCallBoundFixture(t *testing.T) {
 		{"quota-reset", "Report quota reset", "The harness reported a 40-minute reset but the display showed zero; inspect quota.go and verify with go test -run TestResetTime."},
 		{"stale-summary", "Refresh stale summary", "A report kept the old status after reconciliation; inspect summary.go and verify with go test -run TestRefreshStatus."},
 	}
-	for _, tc := range []struct {
-		name           string
-		work, upstream int
-	}{
-		{"exhausted", wantCap + 1, wantCap},
-		{"completed", 3, 3},
-	} {
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			// No real telemetry, checkout, model provider, or task creation.
@@ -94,8 +112,8 @@ func TestSelfHoningAuditCallBoundFixture(t *testing.T) {
 				t.Errorf("resolved %s model-call cap = %d; want %d", audit, cap, wantCap)
 			}
 
-			// Reserve the final candidate for request tc.work: request 3 on
-			// completion, request 17 (which must not reach the provider) on exhaustion.
+			// Reserve the final candidate for request tc.work, which must not
+			// reach the fake provider in the exhaustion cases.
 			// The intervening null replies represent tracing without new evidence.
 			replies := make([]*candidate, tc.work)
 			for i := range proposals[:len(proposals)-1] {
@@ -115,6 +133,7 @@ func TestSelfHoningAuditCallBoundFixture(t *testing.T) {
 			must(t, err)
 			mux := http.NewServeMux()
 			var calls atomic.Int32
+			promptTokens := max(1, tc.promptTokens)
 			mux.HandleFunc("POST /llm/v1/chat/completions", func(w http.ResponseWriter, _ *http.Request) {
 				call := int(calls.Add(1))
 				if call > fakeCeiling || call > len(contents) {
@@ -122,9 +141,39 @@ func TestSelfHoningAuditCallBoundFixture(t *testing.T) {
 					return
 				}
 				w.Header().Set("Content-Type", "application/json")
-				fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%s}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`, contents[call-1])
+				fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%s}}],"usage":{"prompt_tokens":%d,"completion_tokens":1}}`, contents[call-1], promptTokens)
 			})
-			mux.Handle("/", broker.New(h.cfg, h.st, h.e, signer, nil, hub.New(), nil, nil).Handler())
+			brokerHandler := broker.New(h.cfg, h.st, h.e, signer, nil, hub.New(), nil, nil).Handler()
+			if tc.inputLimit > 0 {
+				// Opt in at the runner's bundle boundary so the regression can run
+				// before flow.Limits and strict flow YAML support input_tokens.
+				mux.HandleFunc("POST /v1/exchange", func(w http.ResponseWriter, r *http.Request) {
+					rec := httptest.NewRecorder()
+					brokerHandler.ServeHTTP(rec, r)
+					if rec.Code != http.StatusOK {
+						http.Error(w, rec.Body.String(), rec.Code)
+						return
+					}
+					var bundle map[string]any
+					dec := json.NewDecoder(rec.Body)
+					dec.UseNumber()
+					if err := dec.Decode(&bundle); err != nil {
+						http.Error(w, err.Error(), http.StatusInternalServerError)
+						return
+					}
+					llm, _ := bundle["llm"].(map[string]any)
+					config, _ := llm["config"].(map[string]any)
+					limits, ok := config["limits"].(map[string]any)
+					if !ok {
+						http.Error(w, "fixture exchange is missing llm.config.limits", http.StatusInternalServerError)
+						return
+					}
+					limits["input_tokens"] = tc.inputLimit
+					w.Header().Set("Content-Type", "application/json")
+					_ = json.NewEncoder(w).Encode(bundle)
+				})
+			}
+			mux.Handle("/", brokerHandler)
 			srv := httptest.NewServer(mux)
 			defer srv.Close()
 			h.cfg.Env.Server.PodURL = srv.URL
@@ -187,13 +236,26 @@ with open(result, 'w') as f:
 				return string(b)
 			}
 			attempts := strings.Count(read("result.json.attempts"), "\n")
-			if attempts != tc.work {
-				t.Errorf("fake pi attempted %d requests; want %d", attempts, tc.work)
-			}
 			if got := strings.Count(read("result.json.invocations"), "\n"); got != 1 || len(h.l.launched) != 1 {
 				t.Errorf("audit retried: harness invocations = %d, job launches = %d; want one each", got, len(h.l.launched))
 			}
 			dispatched := int(calls.Load())
+			if tc.inputLimit > 0 {
+				if dispatched != tc.upstream {
+					t.Errorf("audit dispatched %d calls (%d input tokens); want %d calls at the %d-token ceiling, with the crossing call never dispatched", dispatched, dispatched*promptTokens, tc.upstream, tc.inputLimit)
+				}
+				if attempts < tc.upstream || attempts > tc.upstream+1 {
+					t.Errorf("fake pi attempted %d calls; want %d admitted calls and at most one rejected attempt, with no further investigation", attempts, tc.upstream)
+				}
+				r = h.run(r.ID)
+				if r.Status != store.RunFailed || r.TerminalCause != flow.LimitBudgetExceeded || len(children) != 0 {
+					t.Errorf("want terminal input-budget failure without follow-up work: status=%s cause=%q spawned=%d", r.Status, r.TerminalCause, len(children))
+				}
+				return
+			}
+			if attempts != tc.work {
+				t.Errorf("fake pi attempted %d requests; want %d", attempts, tc.work)
+			}
 			if dispatched != tc.upstream || dispatched > cap {
 				t.Errorf("audit dispatched %d fake model calls; want %d and at most %d", dispatched, tc.upstream, cap)
 			}
