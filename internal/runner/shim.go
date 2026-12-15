@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -257,16 +258,22 @@ func (s *Shim) Complete(ctx context.Context, body map[string]any) (map[string]an
 	var out map[string]any
 	if stream {
 		content, usage, err := llm.ReadStream(ctx, resp.Body)
+		// Match json.Unmarshal's number types for recordUsage and callers.
+		usageResp := map[string]any{
+			"prompt_tokens": float64(usage.PromptTokens), "completion_tokens": float64(usage.CompletionTokens),
+			"total_tokens": float64(usage.PromptTokens + usage.CompletionTokens),
+		}
 		if err != nil {
+			// Charge the last observed snapshot before runLLM considers a retry,
+			// without treating the failed response as a completion.
+			if l := s.limits(); l != nil && l.InputTokens != nil && errors.Is(err, llm.ErrStreamInterrupted) {
+				s.recordUsage(map[string]any{"usage": usageResp})
+			}
 			return nil, fmt.Errorf("llm: %w", err)
 		}
 		out = map[string]any{
 			"choices": []any{map[string]any{"message": map[string]any{"role": "assistant", "content": content}}},
-			// Match json.Unmarshal's number types for recordUsage and callers.
-			"usage": map[string]any{
-				"prompt_tokens": float64(usage.PromptTokens), "completion_tokens": float64(usage.CompletionTokens),
-				"total_tokens": float64(usage.PromptTokens + usage.CompletionTokens),
-			},
+			"usage":   usageResp,
 		}
 	} else {
 		raw, err := io.ReadAll(resp.Body)

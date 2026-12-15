@@ -256,7 +256,10 @@ the shim compares recorded cumulative input tokens (including cached input,
 excluding output) for the visit against this ceiling. A call admitted below
 the ceiling may cross it and still finish; there is no prompt-size estimate or
 reservation for in-flight calls. Once recorded usage reaches the ceiling, the
-next dispatch is denied without retry or grace. This uses the same typed
+next dispatch is denied without retry or grace. For a retried LLM stream,
+usage observed before the interruption counts even though the reply is
+rejected. Direct-upstream agent harnesses cannot enforce this ceiling and
+reject the option before starting. This uses the same typed
 `budget_exceeded` result and routing, with `outputs.input_token_limit` in place
 of `outputs.model_call_limit` when the input ceiling is the cause.
 

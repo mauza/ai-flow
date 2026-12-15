@@ -175,7 +175,8 @@ func (l *Limits) DispatchLimits() [2]struct {
 }
 
 // ValidateDispatchLimitHarness checks that the configured harness uses the shim
-// for model calls. Custom opencode settings can replace the generated routing.
+// for model calls. Direct-upstream harnesses (such as Antigravity) are not
+// supported. Custom opencode settings can replace the generated routing.
 func ValidateDispatchLimitHarness(limit, name string, settings map[string]any) error {
 	switch name {
 	case "pi", "codex":

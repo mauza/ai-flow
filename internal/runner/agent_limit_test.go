@@ -60,6 +60,18 @@ func agyLimitRunner(t *testing.T, stderr string, onLimit map[string]*flow.OnLimi
 	}
 }
 
+func TestAgentAntigravityRejectsInputTokenCapBeforeStarting(t *testing.T) {
+	r, reports, runs := agyLimitRunner(t, agyQuotaStderr, nil)
+	r.b.LLM.Config.Limits = &flow.Limits{InputTokens: new(12)}
+	res := r.runAgent(context.Background())
+	if res.Error != `harness "antigravity" cannot enforce input_tokens` || res.Outcome != "" {
+		t.Fatalf("expected an input_tokens configuration error, got %+v", res)
+	}
+	if runs() != 0 || len(*reports) != 0 {
+		t.Fatalf("unsupported cap started the direct harness: %d runs, %d reports", runs(), len(*reports))
+	}
+}
+
 func TestAgentAntigravityQuotaExhaustedIsALimit(t *testing.T) {
 	r, reports, runs := agyLimitRunner(t, agyQuotaStderr, nil)
 	res := r.runAgent(context.Background())

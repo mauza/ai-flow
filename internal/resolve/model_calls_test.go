@@ -76,9 +76,7 @@ spec:
 	}
 }
 
-func TestModelCallCapRejectsAutoSelectedDirectHarness(t *testing.T) {
-	cfg := antigravityTestConfig(t)
-	cfg.Catalog.Models["gemini-4-neon-high"].LLM = &flow.LLMConfig{Limits: &flow.Limits{ModelCalls: new(3)}}
+func TestDispatchLimitRejectsAutoSelectedDirectHarness(t *testing.T) {
 	f, err := flow.Parse([]byte(`apiVersion: ai-flow/v1alpha1
 kind: Flow
 metadata: {name: model-cap, project: sandbox}
@@ -95,11 +93,23 @@ spec:
 	if err != nil {
 		t.Fatal(err)
 	}
-	issues := Validate(Resolve(f, cfg), cfg)
-	for _, i := range issues {
-		if i.Severity == Error && i.Node == "work" && i.Field == "llm.limits.model_calls" && strings.Contains(i.Message, "antigravity") {
-			return
-		}
+	for _, tc := range []struct {
+		field  string
+		limits flow.Limits
+	}{
+		{"model_calls", flow.Limits{ModelCalls: new(3)}},
+		{"input_tokens", flow.Limits{InputTokens: new(3)}},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			cfg := antigravityTestConfig(t)
+			cfg.Catalog.Models["gemini-4-neon-high"].LLM = &flow.LLMConfig{Limits: &tc.limits}
+			issues := Validate(Resolve(f, cfg), cfg)
+			for _, i := range issues {
+				if i.Severity == Error && i.Node == "work" && i.Field == "llm.limits."+tc.field && i.Message == `harness "antigravity" cannot enforce `+tc.field {
+					return
+				}
+			}
+			t.Fatalf("expected a %s issue for antigravity, got %v", tc.field, issues)
+		})
 	}
-	t.Fatalf("expected a model_calls issue for antigravity, got %v", issues)
 }
