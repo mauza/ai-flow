@@ -1001,7 +1001,7 @@ templates:
         next: { ok: audit, alert: audit, unavailable: audit }
       audit:
         uses: preset/codebase-audit
-        llm: { limits: { model_calls: 16 } }
+        llm: { limits: { model_calls: 16, input_tokens: 100000 } }
         next: { proposed: spawn, clean: $out.clean }
       spawn:
         uses: preset/spawn-improvement-tasks

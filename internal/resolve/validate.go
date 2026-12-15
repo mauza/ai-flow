@@ -222,19 +222,25 @@ func (v *validator) checkNode(n *Node, raw *flow.Node) {
 		v.warnf(id, "on_exhausted", "has no effect without max_visits")
 	}
 
-	if n.LLM != nil && n.LLM.Limits != nil && n.LLM.Limits.ModelCalls != nil {
-		if *n.LLM.Limits.ModelCalls <= 0 {
-			v.errf(id, "llm.limits.model_calls", "must be a positive integer")
-		}
-		switch n.Type {
-		case flow.TypeAgent:
-			if err := flow.ValidateModelCallHarness(n.Harness, cat.Harnesses[n.Harness].Settings); err != nil {
-				v.errf(id, "llm.limits.model_calls", "%s", err)
+	if n.LLM != nil && n.LLM.Limits != nil {
+		for _, limit := range n.LLM.Limits.DispatchLimits() {
+			if limit.Value == nil {
+				continue
 			}
-		case flow.TypeLLM:
-			// LLM nodes use the limit shim directly, without an agent harness.
-		default:
-			v.errf(id, "llm.limits.model_calls", "only supported on llm and agent nodes")
+			field := "llm.limits." + limit.Name
+			if *limit.Value <= 0 {
+				v.errf(id, field, "must be a positive integer")
+			}
+			switch n.Type {
+			case flow.TypeAgent:
+				if err := flow.ValidateDispatchLimitHarness(limit.Name, n.Harness, cat.Harnesses[n.Harness].Settings); err != nil {
+					v.errf(id, field, "%s", err)
+				}
+			case flow.TypeLLM:
+				// LLM nodes use the shim directly.
+			default:
+				v.errf(id, field, "only supported on llm and agent nodes")
+			}
 		}
 	}
 

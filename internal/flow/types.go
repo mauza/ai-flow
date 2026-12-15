@@ -156,15 +156,28 @@ type LLMConfig struct {
 }
 
 type Limits struct {
-	Tokens     int     `json:"tokens,omitempty"`
-	USD        float64 `json:"usd,omitempty"`
-	Turns      int     `json:"turns,omitempty"`
-	ModelCalls *int    `json:"model_calls,omitempty"` // nil means unset, not zero
+	Tokens      int     `json:"tokens,omitempty"`
+	USD         float64 `json:"usd,omitempty"`
+	Turns       int     `json:"turns,omitempty"`
+	ModelCalls  *int    `json:"model_calls,omitempty"`  // nil means unset, not zero
+	InputTokens *int    `json:"input_tokens,omitempty"` // nil means unset, not zero
 }
 
-// ValidateModelCallHarness checks that the configured harness uses the shim
-// for model calls. Custom opencode settings can replace the generated routing.
-func ValidateModelCallHarness(name string, settings map[string]any) error {
+// DispatchLimits lists the optional limits enforced before dispatch.
+func (l *Limits) DispatchLimits() [2]struct {
+	Name  string
+	Value *int
+} {
+	return [2]struct {
+		Name  string
+		Value *int
+	}{{"model_calls", l.ModelCalls}, {"input_tokens", l.InputTokens}}
+}
+
+// ValidateDispatchLimitHarness checks that the configured harness uses the shim
+// for model calls. Direct-upstream harnesses (such as Antigravity) are not
+// supported. Custom opencode settings can replace the generated routing.
+func ValidateDispatchLimitHarness(limit, name string, settings map[string]any) error {
 	switch name {
 	case "pi", "codex":
 		return nil
@@ -172,9 +185,9 @@ func ValidateModelCallHarness(name string, settings map[string]any) error {
 		if len(settings) == 0 {
 			return nil
 		}
-		return fmt.Errorf("model_calls requires opencode without custom harness settings")
+		return fmt.Errorf("%s requires opencode without custom harness settings", limit)
 	default:
-		return fmt.Errorf("harness %q cannot enforce model_calls", name)
+		return fmt.Errorf("harness %q cannot enforce %s", name, limit)
 	}
 }
 

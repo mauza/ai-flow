@@ -48,16 +48,21 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 	if b.LLM == nil || len(b.LLM.Models) == 0 {
 		return &protocol.Result{Error: "agent node has no model"}
 	}
-	if cfg := b.LLM.Config; cfg != nil && cfg.Limits != nil && cfg.Limits.ModelCalls != nil {
-		if *cfg.Limits.ModelCalls <= 0 {
-			return &protocol.Result{Error: "model_calls must be a positive integer"}
-		}
+	if cfg := b.LLM.Config; cfg != nil && cfg.Limits != nil {
 		var settings map[string]any
 		if b.Agent != nil {
 			settings = b.Agent.Settings
 		}
-		if err := flow.ValidateModelCallHarness(name, settings); err != nil {
-			return &protocol.Result{Error: err.Error()}
+		for _, limit := range cfg.Limits.DispatchLimits() {
+			if limit.Value == nil {
+				continue
+			}
+			if *limit.Value <= 0 {
+				return &protocol.Result{Error: limit.Name + " must be a positive integer"}
+			}
+			if err := flow.ValidateDispatchLimitHarness(limit.Name, name, settings); err != nil {
+				return &protocol.Result{Error: err.Error()}
+			}
 		}
 	}
 	shim := NewShim(b.LLM, b.Grant)
@@ -137,7 +142,7 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 	limitTries, limitWaited := map[string]int{}, time.Duration(0)
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
-			if shim.checkModelCall(false) != nil {
+			if shim.checkDispatchBudget(false) != nil {
 				break
 			}
 			prompt = fmt.Sprintf("You have not called %s yet. Call %s now with the outcome (one of: %s), a short summary, and the outputs.", finish, finish, strings.Join(b.Outcomes, ", "))

@@ -328,3 +328,45 @@ func TestRunLLMRetriesInterruptedStream(t *testing.T) {
 		t.Fatalf("after %d calls: expected budget exhaustion, got %+v", calls.Load(), res)
 	}
 }
+
+func TestRunLLMInterruptedStreamChargesInputTokens(t *testing.T) {
+	for _, tc := range []struct {
+		name, tail string
+		abort      bool
+	}{
+		{name: "unterminated event", tail: `data: {"choices":`},
+		{name: "transport error", abort: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			defer func(d func(int) time.Duration) { streamRetryDelay = d }(streamRetryDelay)
+			streamRetryDelay = func(int) time.Duration {
+				t.Error("scheduled stream retry after exhausting the input-token cap")
+				return 0
+			}
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if calls.Add(1) != 1 {
+					writeCompletionStream(w, structuredReply, streamStopUsage)
+					return
+				}
+				writeCompletionStream(w, structuredReply, streamStopUsage+tc.tail)
+				if tc.abort {
+					panic(http.ErrAbortHandler)
+				}
+			}))
+			defer server.Close()
+			r := runtimeRunner(t)
+			r.b.Node, r.b.Outcomes = "verify", []string{"done", flow.OutcomeLimit}
+			r.b.LLM = &protocol.LLMAccess{BaseURL: server.URL, Models: []protocol.ModelInfo{{Name: "fake"}},
+				Config: &flow.LLMConfig{
+					Limits:  &flow.Limits{InputTokens: new(12)},
+					OnLimit: map[string]*flow.OnLimit{flow.LimitBudgetExceeded: {Action: flow.ActOutcome}},
+				}}
+			res := r.runLLM(context.Background())
+			if calls.Load() != 1 || res.Outcome != flow.OutcomeLimit || res.Error != "" ||
+				res.Outputs["limit"] != flow.LimitBudgetExceeded || res.Outputs["input_token_limit"] != 12 || res.Outputs["step_id"] != "verify" {
+				t.Fatalf("after %d provider calls: expected typed input-token budget stop, got %+v", calls.Load(), res)
+			}
+		})
+	}
+}

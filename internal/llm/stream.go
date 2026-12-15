@@ -15,17 +15,18 @@ const (
 	maxStreamOutputBytes = 16 << 20
 )
 
-// ReadStream collects a single text choice from an OpenAI-compatible SSE body.
-// The caller owns the reader and must tie blocking reads to ctx (for example,
-// by using the body of an HTTP request created with that context).
-// A clean EOF is accepted only after
-// finish_reason=stop; otherwise [DONE] is required. Keep reading after stop for
-// final usage and late errors. Never return partial text on failure.
 // ErrStreamInterrupted marks a stream whose transport broke mid-response
 // (e.g. the control plane's LLM proxy restarted): the request is worth
 // repeating, unlike a reply the model got wrong.
 var ErrStreamInterrupted = errors.New("stream")
 
+// ReadStream collects a single text choice from an OpenAI-compatible SSE body.
+// The caller owns the reader and must tie blocking reads to ctx (for example,
+// by using the body of an HTTP request created with that context).
+// A clean EOF is accepted only after finish_reason=stop; otherwise [DONE] is
+// required. Keep reading after stop for final usage and late errors. On
+// ErrStreamInterrupted, return the last observed usage for retry admission,
+// but never return partial text on failure.
 func ReadStream(ctx context.Context, r io.Reader) (string, Usage, error) {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, 4096), maxStreamEventBytes)
@@ -145,10 +146,10 @@ func ReadStream(ctx context.Context, r io.Reader) (string, Usage, error) {
 		return "", Usage{}, err
 	}
 	if err := scanner.Err(); err != nil {
-		return "", Usage{}, fmt.Errorf("%w: reading events: %w", ErrStreamInterrupted, err)
+		return "", usage, fmt.Errorf("%w: reading events: %w", ErrStreamInterrupted, err)
 	}
 	if data.Len() != 0 || event != "" {
-		return "", Usage{}, fmt.Errorf("%w: unterminated event", ErrStreamInterrupted)
+		return "", usage, fmt.Errorf("%w: unterminated event", ErrStreamInterrupted)
 	}
 	if !finished {
 		return "", Usage{}, fmt.Errorf("stream: interrupted before completion")
