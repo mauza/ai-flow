@@ -306,11 +306,7 @@ func TestContinuousAuditDispatchLimitOptIn(t *testing.T) {
 }
 
 func TestAuditInvestigationDispatchLimit(t *testing.T) {
-	const (
-		audit          = "sweep_audit"
-		ceiling        = 100
-		attemptsWanted = 3
-	)
+	const ceiling = 100
 	for _, tc := range []struct {
 		name                  string
 		limit                 *int
@@ -321,69 +317,104 @@ func TestAuditInvestigationDispatchLimit(t *testing.T) {
 		{"uncapped", nil, ceiling + 25, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t)
-			h.cfg.Env.Metrics.URL = ""
-			h.cfg.Projects["sandbox"].Spec.Repo = ""
-			// Override the shipped ceiling to exercise the dispatch boundary and opt-out.
-			h.cfg.Catalog.Templates["continuous-audit"].Nodes["audit"].LLM.Limits.InputTokens = tc.limit
-			var spawned int
-			h.e.SetTaskCreator(func(_ context.Context, c engine.ChildTask) (string, bool, error) {
-				spawned++
-				return c.Key, true, nil
-			})
-			must(t, h.st.CreateTask(h.ctx, &store.Task{
-				ID: "t-audit", Source: "manual", Title: "Audit fleet failures", Project: "sandbox",
-			}))
-			_, err := h.st.SaveFlow(h.ctx, &store.FlowVersion{Name: "f", Project: "sandbox", TaskID: "t-audit", YAML: header + `  start: sweep
+			testAuditInvestigationDispatch(t, tc.limit, [3]int{40, tc.total - 40, 1}, tc.wantDispatches)
+		})
+	}
+}
+
+func TestAuditInvestigationInputTokenBudget(t *testing.T) {
+	const ceiling = 100
+	// Both cases attempt a third call; only the below-ceiling case admits it.
+	t.Run("at_ceiling", func(t *testing.T) {
+		testAuditInvestigationDispatch(t, new(ceiling), [3]int{40, 60, 1}, 2)
+	})
+	t.Run("below_ceiling", func(t *testing.T) {
+		testAuditInvestigationDispatch(t, new(ceiling), [3]int{40, 58, 1}, 3)
+	})
+}
+
+func testAuditInvestigationDispatch(t *testing.T, limit *int, prompts [3]int, wantDispatches int) {
+	t.Helper()
+	const (
+		audit        = "sweep_audit"
+		fakeCeiling  = 3 // Independent of the audit's configured limits.
+		outputTokens = 150
+	)
+	h := newHarness(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	h.ctx = ctx
+	h.cfg.Env.Metrics.URL = ""
+	h.cfg.Projects["sandbox"].Spec.Repo = ""
+	h.cfg.Projects["sandbox"].Spec.Budget = nil
+
+	// Keep the real broker usage accounting, but make its only upstream local.
+	var calls atomic.Int32
+	providerMux := http.NewServeMux()
+	providerMux.HandleFunc("POST /chat/completions", func(w http.ResponseWriter, _ *http.Request) {
+		call := int(calls.Add(1))
+		if call > fakeCeiling {
+			http.Error(w, "fixture script exhausted", http.StatusBadRequest)
+			return
+		}
+		prompt := prompts[call-1]
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":"continue"}}],"usage":{"prompt_tokens":%d,"completion_tokens":%d,"prompt_tokens_details":{"cached_tokens":%d}}}`, prompt, outputTokens, prompt)
+	})
+	provider := httptest.NewServer(providerMux)
+	defer provider.Close()
+	model := h.cfg.Catalog.Models[testModel]
+	model.InputPer1M, model.OutputPer1M = 0, 0
+	h.cfg.Env.LLM.Upstreams = map[string]config.Upstream{model.Upstream: {BaseURL: provider.URL}}
+
+	// Override the shipped ceiling to exercise the dispatch boundary and opt-out.
+	h.cfg.Catalog.Templates["continuous-audit"].Nodes["audit"].LLM.Limits.InputTokens = limit
+	var spawned int
+	h.e.SetTaskCreator(func(_ context.Context, c engine.ChildTask) (string, bool, error) {
+		spawned++
+		return c.Key, true, nil
+	})
+	must(t, h.st.CreateTask(h.ctx, &store.Task{
+		ID: "t-audit", Source: "manual", Title: "Audit fleet failures", Project: "sandbox",
+	}))
+	_, err := h.st.SaveFlow(h.ctx, &store.FlowVersion{Name: "f", Project: "sandbox", TaskID: "t-audit", YAML: header + `  start: sweep
   nodes:
     sweep:
       uses: template/continuous-audit
       model: ` + testModel + `
       next: { created: $success, clean: $success }
 `})
-			must(t, err)
-			r, err := h.e.CreateRun(h.ctx, "f", 0, "")
-			must(t, err)
-			for range 3 {
-				h.e.Tick(h.ctx)
-			}
-			v, err := h.st.LastVisit(h.ctx, r.ID)
-			must(t, err)
-			if v == nil || v.Node != audit || v.LaunchState != "launched" {
-				t.Fatalf("expected launched %s, got %+v (path: %s)", audit, v, h.path(r.ID))
-			}
-			res, err := h.e.Resolved(h.ctx, h.run(r.ID))
-			must(t, err)
-			l := res.Nodes[audit].LLM.Limits
-			if l == nil || !reflect.DeepEqual(l.InputTokens, tc.limit) || l.ModelCalls == nil || *l.ModelCalls < attemptsWanted {
-				t.Fatalf("expected fixture input ceiling and a model-call cap allowing all attempts; got %+v", l)
-			}
+	must(t, err)
+	r, err := h.e.CreateRun(h.ctx, "f", 0, "")
+	must(t, err)
+	for range 3 {
+		h.e.Tick(h.ctx)
+	}
+	v, err := h.st.LastVisit(h.ctx, r.ID)
+	must(t, err)
+	if v == nil || v.Node != audit || v.LaunchState != "launched" {
+		t.Fatalf("expected launched %s, got %+v (path: %s)", audit, v, h.path(r.ID))
+	}
+	res, err := h.e.Resolved(h.ctx, h.run(r.ID))
+	must(t, err)
+	l := res.Nodes[audit].LLM.Limits
+	if l == nil || !reflect.DeepEqual(l.InputTokens, limit) ||
+		l.ModelCalls == nil || *l.ModelCalls < fakeCeiling ||
+		(l.Turns > 0 && l.Turns < fakeCeiling) ||
+		(l.Tokens > 0 && l.Tokens < fakeCeiling*outputTokens) {
+		t.Fatalf("expected fixture input ceiling with other limits allowing the whole script; got %+v", l)
+	}
 
-			signer := grant.New([]byte("test-signing-key"))
-			token, err := signer.Mint(grant.Claims{Kind: "launch", Run: r.ID, Seq: v.Seq}, time.Minute)
-			must(t, err)
-			mux := http.NewServeMux()
-			var calls atomic.Int32
-			mux.HandleFunc("POST /llm/v1/chat/completions", func(w http.ResponseWriter, _ *http.Request) {
-				// The second successful response reaches or overshoots the ceiling.
-				prompt := 1
-				switch calls.Add(1) {
-				case 1:
-					prompt = 40
-				case 2:
-					prompt = tc.total - 40
-				}
-				w.Header().Set("Content-Type", "application/json")
-				fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":"continue"}}],"usage":{"prompt_tokens":%d,"completion_tokens":150,"prompt_tokens_details":{"cached_tokens":%d}}}`, prompt, prompt)
-			})
-			mux.Handle("/", broker.New(h.cfg, h.st, h.e, signer, nil, hub.New(), nil, nil).Handler())
-			srv := httptest.NewServer(mux)
-			defer srv.Close()
-			h.cfg.Env.Server.PodURL = srv.URL
+	signer := grant.New([]byte("test-signing-key"))
+	token, err := signer.Mint(grant.Claims{Kind: "launch", Run: r.ID, Seq: v.Seq}, time.Minute)
+	must(t, err)
+	srv := httptest.NewServer(broker.New(h.cfg, h.st, h.e, signer, nil, hub.New(), nil, nil).Handler())
+	defer srv.Close()
+	h.cfg.Env.Server.PodURL = srv.URL
 
-			work := t.TempDir()
-			pi := filepath.Join(work, "fake-pi")
-			must(t, os.WriteFile(pi, []byte(`#!/usr/bin/env python3
+	work := t.TempDir()
+	pi := filepath.Join(work, "fake-pi")
+	must(t, os.WriteFile(pi, []byte(fmt.Sprintf(`#!/usr/bin/env python3
 import json, os, urllib.request
 result = os.environ['AI_FLOW_RESULT']
 with open(result + '.attempts', 'x') as attempts:
@@ -393,7 +424,7 @@ with open(result + '.attempts', 'x') as attempts:
         data=b'{"messages":[{"role":"user","content":"continue the audit"}]}',
         headers={'Content-Type': 'application/json'})
     used = 0
-    for _ in range(3):
+    for _ in range(%d):
         attempts.write(str(used) + '\n')
         attempts.flush()
         with urllib.request.urlopen(request, timeout=2) as response:
@@ -402,49 +433,55 @@ with open(result, 'w') as f:
     json.dump({'outcome': 'proposed', 'summary': 'Audit completed', 'outputs': {'proposals': [
         {'key': 'disk-pressure', 'title': 'Report disk pressure', 'body': 'Report storage warnings before race compilation runs out of space.'}
     ]}}, f)
-`), 0o700))
-			t.Setenv("AI_FLOW_PI", pi)
-			t.Setenv(runner.EnvPodURL, srv.URL)
-			t.Setenv(runner.EnvLaunchToken, token)
-			t.Setenv(runner.EnvWorkDir, work)
-			ctx, cancel := context.WithTimeout(h.ctx, 10*time.Second)
-			defer cancel()
-			must(t, runner.Main(ctx))
-			for range 3 {
-				h.e.Tick(h.ctx)
-			}
+`, fakeCeiling)), 0o700))
+	t.Setenv("AI_FLOW_PI", pi)
+	t.Setenv(runner.EnvPodURL, srv.URL)
+	t.Setenv(runner.EnvLaunchToken, token)
+	t.Setenv(runner.EnvWorkDir, work)
+	must(t, runner.Main(ctx))
+	for range 3 {
+		h.e.Tick(h.ctx)
+	}
 
-			attempts, err := os.ReadFile(filepath.Join(work, "flow", "result.json.attempts"))
-			must(t, err)
-			if string(attempts) != fmt.Sprintf("0\n40\n%d\n", tc.total) {
-				t.Fatalf("expected attempts at cumulative prompt usage 0, 40, and %d; got %q", tc.total, attempts)
-			}
-			r = h.run(r.ID)
-			t.Logf("attempted=3 dispatched=%d status=%s terminal_cause=%q spawned=%d", calls.Load(), r.Status, r.TerminalCause, spawned)
-			if got := int(calls.Load()); got != tc.wantDispatches {
-				t.Fatalf("fake provider received %d requests; want %d", got, tc.wantDispatches)
-			}
-			v, err = h.st.GetVisit(h.ctx, r.ID, v.Seq)
-			must(t, err)
-			if tc.limit == nil {
-				if r.Status != store.RunSucceeded || v.Status != store.VisitSucceeded || v.Outcome != "proposed" || spawned != 1 {
-					t.Errorf("uncapped audit did not complete: status=%s visit=%s outcome=%q error=%q spawned=%d", r.Status, v.Status, v.Outcome, v.Error, spawned)
-				}
-				return
-			}
-			if r.Status != store.RunFailed || r.TerminalCause != flow.LimitBudgetExceeded || spawned != 0 || len(h.l.launched) != 1 {
-				t.Errorf("want terminal budget failure without retries or follow-up work: status=%s cause=%q launches=%d spawned=%d", r.Status, r.TerminalCause, len(h.l.launched), spawned)
-			}
-			wantErr := fmt.Sprintf("budget_exceeded: input-token limit %d reached", ceiling)
-			if v.Status != store.VisitError || v.Outcome != "" || v.Error != wantErr {
-				t.Errorf("want deterministic exhaustion: status=%s outcome=%q error=%q", v.Status, v.Outcome, v.Error)
-			}
-			var out map[string]any
-			must(t, json.Unmarshal(v.Outputs, &out))
-			want := map[string]any{"limit": flow.LimitBudgetExceeded, "step_id": audit, "input_token_limit": float64(ceiling)}
-			if !reflect.DeepEqual(out, want) {
-				t.Errorf("want typed exhaustion details %v, got %s", want, v.Outputs)
-			}
-		})
+	attempts, err := os.ReadFile(filepath.Join(work, "flow", "result.json.attempts"))
+	must(t, err)
+	wantAttempts := fmt.Sprintf("0\n%d\n%d\n", prompts[0], prompts[0]+prompts[1])
+	must(t, ctx.Err())
+	if string(attempts) != wantAttempts {
+		t.Fatalf("audit attempts at cumulative input usage = %q; want %q", attempts, wantAttempts)
+	}
+	r = h.run(r.ID)
+	v, err = h.st.GetVisit(h.ctx, r.ID, v.Seq)
+	must(t, err)
+	gotCalls := int(calls.Load())
+	t.Logf("attempted=%d dispatched=%d accounted_input=%d status=%s terminal_cause=%q", fakeCeiling, gotCalls, v.TokensIn, r.Status, r.TerminalCause)
+	if gotCalls != wantDispatches {
+		t.Errorf("fake provider received %d requests; want %d (the scripted follow-up must not dispatch once the input budget is exhausted)", gotCalls, wantDispatches)
+	}
+	var wantInput int64
+	for _, prompt := range prompts[:wantDispatches] {
+		wantInput += int64(prompt)
+	}
+	if v.TokensIn != wantInput {
+		t.Errorf("accounted input tokens = %d; want %d", v.TokensIn, wantInput)
+	}
+	if wantDispatches == fakeCeiling {
+		if r.Status != store.RunSucceeded || v.Status != store.VisitSucceeded || v.Outcome != "proposed" || spawned != 1 {
+			t.Errorf("audit with budget remaining did not complete: status=%s visit=%s outcome=%q error=%q spawned=%d", r.Status, v.Status, v.Outcome, v.Error, spawned)
+		}
+		return
+	}
+	if r.Status != store.RunFailed || r.TerminalCause != flow.LimitBudgetExceeded || spawned != 0 || len(h.l.launched) != 1 {
+		t.Errorf("want terminal budget failure without retries or follow-up work: status=%s cause=%q launches=%d spawned=%d", r.Status, r.TerminalCause, len(h.l.launched), spawned)
+	}
+	wantErr := fmt.Sprintf("budget_exceeded: input-token limit %d reached", *limit)
+	if v.Status != store.VisitError || v.Outcome != "" || v.Error != wantErr {
+		t.Errorf("want deterministic exhaustion: status=%s outcome=%q error=%q", v.Status, v.Outcome, v.Error)
+	}
+	var out map[string]any
+	must(t, json.Unmarshal(v.Outputs, &out))
+	want := map[string]any{"limit": flow.LimitBudgetExceeded, "step_id": audit, "input_token_limit": float64(*limit)}
+	if !reflect.DeepEqual(out, want) {
+		t.Errorf("want typed exhaustion details %v, got %s", want, v.Outputs)
 	}
 }
