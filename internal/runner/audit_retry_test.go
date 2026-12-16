@@ -9,12 +9,67 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mauza/ai-flow/internal/flow"
 	"github.com/mauza/ai-flow/internal/protocol"
 )
+
+func TestAuditInputBudgetRetryBoundary(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	const (
+		audit   = "sweep_audit"
+		ceiling = 17 + 12 // Interrupted stream plus the successful retry's final usage.
+	)
+	const done = "data: [DONE]\r\n\r\n"
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch requests.Add(1) {
+		case 1:
+			tail := strings.Replace(streamStopUsage, `"prompt_tokens":12`, `"prompt_tokens":17`, 1)
+			writeCompletionStream(w, structuredReply, tail+`data: {"choices":`)
+		case 2:
+			// Finish the stream successfully, but omit the required output so
+			// runLLM requests a reply repair on the same shim.
+			writeCompletionStream(w, `{"outcome":"done"}`, streamStopUsage+done)
+		case 3:
+			// If wrongly admitted, let the repair succeed so the ceiling
+			// assertion detects the regression rather than a provider error.
+			writeCompletionStream(w, structuredReply, streamStopUsage+done)
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+
+	var retries []int
+	defer func(d func(int) time.Duration) { streamRetryDelay = d }(streamRetryDelay)
+	streamRetryDelay = func(n int) time.Duration {
+		retries = append(retries, n)
+		return 0
+	}
+	r := runtimeRunner(t)
+	r.b.Node, r.b.Outcomes = audit, []string{"done", flow.OutcomeLimit}
+	r.b.Outputs = map[string]any{"verified": "boolean"}
+	r.b.LLM = &protocol.LLMAccess{BaseURL: server.URL + "/v1", Models: []protocol.ModelInfo{{Name: "fake"}},
+		Config: &flow.LLMConfig{
+			Limits:  &flow.Limits{InputTokens: new(ceiling)},
+			OnLimit: map[string]*flow.OnLimit{flow.LimitBudgetExceeded: {Action: flow.ActOutcome}},
+		}}
+	res := r.runLLM(ctx)
+	gotRequests := requests.Load()
+	if !slices.Equal(retries, []int{1}) || gotRequests < 2 {
+		t.Fatalf("expected one stream retry and its provider request, got retries %v, %d requests, result %+v", retries, gotRequests, res)
+	}
+	if res.Error != "" || res.Outcome != flow.OutcomeLimit || res.Outputs["limit"] != flow.LimitBudgetExceeded ||
+		res.Outputs["input_token_limit"] != ceiling || res.Outputs["step_id"] != audit || gotRequests != 2 {
+		t.Fatalf("expected budget exhaustion at %d input tokens before a third dispatch; got %+v with %d provider requests", ceiling, res, gotRequests)
+	}
+}
 
 func TestAuditRetryUsageAccounting(t *testing.T) {
 	// runLLM owns the shim's counters. Bracket each exact charged total:
