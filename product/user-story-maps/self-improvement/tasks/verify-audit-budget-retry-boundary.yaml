@@ -4,7 +4,7 @@ release: r1-measure-and-stop-waste
 order: 12
 persona: ai-flow
 story: As ai-flow I want an offline test to verify input usage observed before a retry counts toward the audit dispatch ceiling so that retries cannot bypass the investigation work bound.
-description: PR #97 shipped observed stream usage accounting before audit retries. Add a focused regression at the audit dispatch-limit seam that proves the ceiling includes usage from a failed or retried stream; use scripted local responses and no live provider calls.
+description: PR
 acceptance:
   - A focused offline regression demonstrates that usage observed from a stream before retry is included in cumulative input-budget accounting.
   - The fixture demonstrates that the next dispatch is stopped when prior observed usage reaches the configured ceiling.
@@ -12,11 +12,11 @@ acceptance:
   - The focused test passes and fails if pre-retry observed usage is no longer charged.
 metrics:
   - self-r1-done
-status: todo
-depends_on: [enforce-audit-investigation-dispatch-limit]
+status: done
+depends_on:
+  - enforce-audit-investigation-dispatch-limit
 hypothesis: A retry-boundary fixture will prevent stream retries from allowing cumulative audit input usage to evade the configured dispatch ceiling.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ''
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/98
