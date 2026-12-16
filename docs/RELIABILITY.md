@@ -360,3 +360,31 @@ evaluation scores need deployment-level verification. The evaluation fixtures
 are synthetic; see [EVALUATIONS.md](EVALUATIONS.md) for capturing and scoring real
 runs. CI is defined in `.github/workflows/ci.yml`; a hosted Actions run happens
 only after the changes are pushed.
+
+### Focused audit-budget fixture
+
+From the repository root, run:
+
+```sh
+python3 scripts/verify_audit_budget.py
+```
+
+Use a POSIX runner with Python 3, Go 1.26.0 or newer on `PATH`, writable Go
+caches and temporary space, and loopback HTTP support. Dependencies must be in
+the Go module cache or reachable through the public Go module proxy and checksum
+database. The verifier uses the installed toolchain without downloading a new
+one. The fixture uses local doubles only: no live provider, provider credentials,
+or cluster is needed.
+
+The verifier runs only `github.com/mauza/ai-flow/internal/runner` with
+`-run '^TestAuditInputBudgetRetryBoundary$'` and `-count=1`. One three-minute
+wall-clock budget covers the version check, dependency resolution, build, test,
+and timeout cleanup. On timeout the verifier kills the subprocess group. The
+result line records the package, test, Go version (if known), and status.
+
+| Exit | Meaning |
+| --- | --- |
+| `0` | Go succeeded and explicitly reported the named fixture passed. |
+| `1` | Verification failed: Go could not run, the build or test failed, or no explicit fixture pass was reported (including skips and zero matches). |
+| `77` | Go is missing from `PATH`. The environment is the blocker; no fixture ran. |
+| `124` | The verification timed out; this is not a fixture failure. |
