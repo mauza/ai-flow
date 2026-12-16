@@ -12,11 +12,11 @@ acceptance:
   - The focused test fails if observed stream usage is charged only after retries or is omitted from cumulative input accounting.
 metrics:
   - self-r1-done
-status: todo
-depends_on: [enforce-audit-investigation-dispatch-limit]
+status: done
+depends_on:
+  - enforce-audit-investigation-dispatch-limit
 hypothesis: A deterministic scripted regression test will ensure retry paths preserve cumulative input-token enforcement after the observed-stream accounting fix.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ''
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/97

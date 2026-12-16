@@ -1,0 +1,22 @@
+title: Make audit-budget fixture review reproducible with available tooling
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 13
+persona: ai-flow
+story: As ai-flow I want the focused audit-budget fixture to be independently reviewable with the available runner tools so that missing test tooling does not strand a small verified change.
+description: The fixture attempt passed tests in a Go-enabled repair runner but stalled when the review runner lacked Go. Define a small, reproducible verification path for the audit-budget fixture and ensure review can assess its evidence without broad suites or live provider calls.
+acceptance:
+  - The focused fixture has a documented or automated command that runs in a runner with Go available and completes within an explicit bound.
+  - The review evidence includes the focused test result and relevant diff, and does not claim tests ran in an environment without Go.
+  - Verification requires no live provider calls and does not run broad unrelated suites.
+  - A focused check confirms the verification path reports missing Go as an environment limitation rather than an implementation defect.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: [enforce-audit-investigation-dispatch-limit]
+hypothesis: An explicit, bounded verification path will keep the audit-budget fixture reviewable when runner capabilities differ.
+open_questions: []
+value: medium
+confidence: medium
+outcome: inconclusive
+outcome_note: ''

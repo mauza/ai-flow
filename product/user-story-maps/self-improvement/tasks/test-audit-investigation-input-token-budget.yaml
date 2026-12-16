@@ -4,7 +4,7 @@ release: r1-measure-and-stop-waste
 order: 11
 persona: ai-flow
 story: As ai-flow I want an offline fixture to verify the audit investigation token budget so that budget enforcement remains effective without spending live provider tokens.
-description: Add a small offline regression fixture for the cumulative audit investigation input-token limit. Exercise both stopping at the configured ceiling and completing below it, using scripted usage records and no live provider calls. Keep the fixture and verification bounded; avoid repeated full-suite runs.
+description: The implementation attempt passed focused tests in a Go-enabled repair runner, but review stalled because Go was unavailable in the review runner and the run left review findings unresolved. Do not repeat the broad attempt unchanged; the follow-ups separately cover retry-boundary accounting and a bounded, reviewable fixture change.
 acceptance:
   - An offline fixture demonstrates that investigation stops when cumulative input usage reaches the configured limit and does not exceed it.
   - The fixture demonstrates that an investigation below the limit can complete normally.
@@ -12,11 +12,11 @@ acceptance:
   - Focused tests pass and the fixture fails if budget enforcement is removed or the boundary behavior changes.
 metrics:
   - self-r1-done
-status: todo
+status: blocked
 depends_on: [enforce-audit-investigation-dispatch-limit]
 hypothesis: A deterministic offline fixture will catch regressions in cumulative input-token enforcement without repeating expensive live investigations.
 open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ''
+outcome_note: "Attempt exhausted in run r-6d89170c96: focused tests passed in the Go-enabled repair runner, but Go was unavailable to the review runner and review findings remained unresolved. Blocked pending a review path that can evaluate the focused change without repeating the broad, high-token attempt."
