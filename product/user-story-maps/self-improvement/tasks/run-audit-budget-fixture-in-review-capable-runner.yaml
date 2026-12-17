@@ -12,11 +12,11 @@ acceptance:
   - A focused check confirms the verification path reports missing Go as an environment limitation rather than an implementation defect.
 metrics:
   - self-r1-done
-status: todo
-depends_on: [enforce-audit-investigation-dispatch-limit]
+status: done
+depends_on:
+  - enforce-audit-investigation-dispatch-limit
 hypothesis: An explicit, bounded verification path will keep the audit-budget fixture reviewable when runner capabilities differ.
-open_questions: []
 value: medium
 confidence: medium
 outcome: inconclusive
-outcome_note: ''
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/99

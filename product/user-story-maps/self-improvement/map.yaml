@@ -62,6 +62,10 @@ releases:
     title: R4 — Reduce self-honing audit input waste
     goal: Measure and reduce avoidable self-honing audit context while retaining the evidence needed for sound decisions.
     status: released
+  - id: r5-enforce-audit-step-input-bounds
+    title: R5 — Enforce audit step input bounds
+    goal: Audit steps that declare cumulative input-token limits stop admitting calls at the configured ceiling, with focused offline coverage for verifier execution.
+    status: in_progress
 metrics:
   - id: self-r1-done
     title: R1 completion
@@ -96,6 +100,15 @@ metrics:
     kind: delivery
     measure: done_ratio
     release: r4-efficient-audit-context
+    target: 100
+    direction: up
+    unit: '%'
+  - id: self-r5-done
+    title: R5 completion
+    description: Percentage of R5 tasks marked done.
+    kind: delivery
+    measure: done_ratio
+    release: r5-enforce-audit-step-input-bounds
     target: 100
     direction: up
     unit: '%'

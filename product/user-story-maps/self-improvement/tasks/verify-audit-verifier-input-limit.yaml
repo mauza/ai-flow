@@ -1,0 +1,22 @@
+title: Verify the audit verifier input-token dispatch limit
+activity: efficient-honing
+release: r5-enforce-audit-step-input-bounds
+order: 1
+persona: ai-flow
+story: As ai-flow I want the audit verifier's declared input-token limit enforced at call dispatch so that verification work stops admitting calls at its configured ceiling.
+description: The latest review-capable audit-budget fixture run used 112,542 input tokens in five calls despite an instruction to stay within 100,000. The continuous-audit investigation limit is wired and covered, but the run grade does not establish whether the verifier step uses that same limit. Trace only the verifier step configuration and runner dispatch path, then add a focused offline regression at the actual seam if the limit is missing or bypassed. A call admitted below the ceiling may finish above it; do not claim a strict total-spend cap.
+acceptance:
+  - A focused offline test demonstrates whether the audit verifier step's configured cumulative input-token limit reaches dispatch enforcement.
+  - If a wiring gap exists, a regression test proves that once recorded input reaches the ceiling no additional verifier call is dispatched; otherwise record the code and test evidence showing enforcement is already connected and stop without duplicating it.
+  - The test uses scripted usage, requires no live provider, and has an explicit execution bound.
+  - The result distinguishes dispatch admission enforcement from a strict total-token ceiling, since a call admitted below the limit may complete above it.
+metrics:
+  - self-r5-done
+status: todo
+depends_on: []
+hypothesis: The graded verifier overrun may reflect missing or bypassed input-limit wiring on the verifier step; a focused offline check will establish whether there is an actionable gap.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ""
