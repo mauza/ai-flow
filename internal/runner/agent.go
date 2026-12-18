@@ -142,7 +142,7 @@ func (r *Runner) runAgent(ctx context.Context) *protocol.Result {
 	limitTries, limitWaited := map[string]int{}, time.Duration(0)
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
-			if shim.checkDispatchBudget(false) != nil {
+			if shim.checkDispatchBudget() != nil {
 				break
 			}
 			prompt = fmt.Sprintf("You have not called %s yet. Call %s now with the outcome (one of: %s), a short summary, and the outputs.", finish, finish, strings.Join(b.Outcomes, ", "))

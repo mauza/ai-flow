@@ -23,19 +23,20 @@ func TestAuditInputBudgetRetryBoundary(t *testing.T) {
 
 	const (
 		audit   = "sweep_audit"
-		ceiling = 17 + 12 // Interrupted stream plus the successful retry's final usage.
+		ceiling = 100 + 160 // Interrupted stream plus the successful retry's final usage.
 	)
 	const done = "data: [DONE]\r\n\r\n"
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		switch requests.Add(1) {
 		case 1:
-			tail := strings.Replace(streamStopUsage, `"prompt_tokens":12`, `"prompt_tokens":17`, 1)
+			tail := strings.Replace(streamStopUsage, `"prompt_tokens":12`, `"prompt_tokens":100`, 1)
 			writeCompletionStream(w, structuredReply, tail+`data: {"choices":`)
 		case 2:
 			// Finish the stream successfully, but omit the required output so
 			// runLLM requests a reply repair on the same shim.
-			writeCompletionStream(w, `{"outcome":"done"}`, streamStopUsage+done)
+			tail := strings.Replace(streamStopUsage, `"prompt_tokens":12`, `"prompt_tokens":160`, 1)
+			writeCompletionStream(w, `{"outcome":"done"}`, tail+done)
 		case 3:
 			// If wrongly admitted, let the repair succeed so the ceiling
 			// assertion detects the regression rather than a provider error.
@@ -73,13 +74,17 @@ func TestAuditInputBudgetRetryBoundary(t *testing.T) {
 
 func TestAuditRetryUsageAccounting(t *testing.T) {
 	// runLLM owns the shim's counters. Bracket each exact charged total:
-	// a cap at the total must stop; one more token must admit the next call.
+	// the next call must fit after all interrupted usage has been added.
+	// Exact estimate for the small request's serialized fixture (including
+	// model and stream options). Retries send the same request.
+	const estimate = 125
 	for _, tc := range []struct {
 		cap, dispatches int
 	}{
-		{12, 1}, {13, 2},
-		{29, 2}, {30, 3},
-		{48, 3}, {49, 4},
+		{0, 4}, // No limit: all retries are dispatched.
+		{estimate + 11, 1}, {estimate + 12, 2},
+		{estimate + 28, 2}, {estimate + 29, 3},
+		{estimate + 47, 3}, {estimate + 48, 4},
 	} {
 		t.Run(fmt.Sprintf("cap_%d", tc.cap), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
@@ -99,6 +104,9 @@ func TestAuditRetryUsageAccounting(t *testing.T) {
 					t.Errorf("unexpected provider dispatch %d with input cap %d", call, tc.cap)
 					w.WriteHeader(http.StatusBadRequest)
 					return
+				}
+				if got := (req.ContentLength + 3) / 4; got != estimate {
+					t.Errorf("fixture request estimate is %d, want %d", got, estimate)
 				}
 				var body struct {
 					Model  string
@@ -134,9 +142,12 @@ func TestAuditRetryUsageAccounting(t *testing.T) {
 			r.b.Node, r.b.Outcomes = audit, []string{"done", flow.OutcomeLimit}
 			r.b.LLM = &protocol.LLMAccess{BaseURL: server.URL + "/v1", Models: []protocol.ModelInfo{{Name: "fake"}},
 				Config: &flow.LLMConfig{
-					Limits:  &flow.Limits{InputTokens: new(tc.cap)},
+					Limits:  &flow.Limits{},
 					OnLimit: map[string]*flow.OnLimit{flow.LimitBudgetExceeded: {Action: flow.ActOutcome}},
 				}}
+			if tc.cap != 0 {
+				r.b.LLM.Config.Limits.InputTokens = new(tc.cap)
+			}
 			res := r.runLLM(ctx)
 			var want []string
 			for i := 1; i <= tc.dispatches; i++ {
@@ -144,6 +155,9 @@ func TestAuditRetryUsageAccounting(t *testing.T) {
 					want = append(want, fmt.Sprintf("retry %d", i-1))
 				}
 				want = append(want, fmt.Sprintf("dispatch %d", i))
+			}
+			if tc.dispatches < len(inputs) {
+				want = append(want, fmt.Sprintf("retry %d", tc.dispatches))
 			}
 			mu.Lock()
 			if !slices.Equal(sequence, want) {

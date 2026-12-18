@@ -252,14 +252,22 @@ fails the step with a `budget_exceeded` error; to route the stop, use
 
 `llm.limits.input_tokens` is a separate opt-in positive integer for the same
 node and harness types. Before each dispatch, including retries and fallbacks,
-the shim compares recorded cumulative input tokens (including cached input,
-excluding output) for the visit against this ceiling. A call admitted below
-the ceiling may cross it and still finish; there is no prompt-size estimate or
-reservation for in-flight calls. Once recorded usage reaches the ceiling, the
-next dispatch is denied without retry or grace. For a retried LLM stream,
-usage observed before the interruption counts even though the reply is
-rejected. Direct-upstream agent harnesses cannot enforce this ceiling and
-reject the option before starting. This uses the same typed
+the shim estimates input from the actual outbound JSON (one token per four
+bytes, rounded up). It rejects the dispatch if the estimate exceeds the
+remaining budget after subtracting recorded input and outstanding reservations,
+or if recorded input has already reached the limit. Admission and reservation
+are atomic across concurrent calls. Reservations are reconciled with observed
+usage or released when the attempt ends; estimates never count as observed usage.
+Observed input includes cached input, excludes output, and includes usage seen
+before a retried LLM stream was interrupted.
+
+If no estimate is available (no serialized bytes), the shim applies only the
+existing recorded-usage check for this cap. Missing usage is not replaced with
+an estimate. The byte heuristic is not a model tokenizer: an overestimate can
+reject a request early, and an underestimate can let an admitted request exceed
+the limit and still finish. This is not an exact spend ceiling. Rejection does
+not allow retry or grace. Direct-upstream agent harnesses reject the option
+before starting. This uses the same typed
 `budget_exceeded` result and routing, with `outputs.input_token_limit` in place
 of `outputs.model_call_limit` when the input ceiling is the cause.
 

@@ -330,6 +330,7 @@ func TestRunLLMRetriesInterruptedStream(t *testing.T) {
 }
 
 func TestRunLLMInterruptedStreamChargesInputTokens(t *testing.T) {
+	const cap = 256
 	for _, tc := range []struct {
 		name, tail string
 		abort      bool
@@ -349,7 +350,8 @@ func TestRunLLMInterruptedStreamChargesInputTokens(t *testing.T) {
 					writeCompletionStream(w, structuredReply, streamStopUsage)
 					return
 				}
-				writeCompletionStream(w, structuredReply, streamStopUsage+tc.tail)
+				usage := strings.Replace(streamStopUsage, `"prompt_tokens":12`, fmt.Sprintf(`"prompt_tokens":%d`, cap), 1)
+				writeCompletionStream(w, structuredReply, usage+tc.tail)
 				if tc.abort {
 					panic(http.ErrAbortHandler)
 				}
@@ -359,12 +361,12 @@ func TestRunLLMInterruptedStreamChargesInputTokens(t *testing.T) {
 			r.b.Node, r.b.Outcomes = "verify", []string{"done", flow.OutcomeLimit}
 			r.b.LLM = &protocol.LLMAccess{BaseURL: server.URL, Models: []protocol.ModelInfo{{Name: "fake"}},
 				Config: &flow.LLMConfig{
-					Limits:  &flow.Limits{InputTokens: new(12)},
+					Limits:  &flow.Limits{InputTokens: new(cap)},
 					OnLimit: map[string]*flow.OnLimit{flow.LimitBudgetExceeded: {Action: flow.ActOutcome}},
 				}}
 			res := r.runLLM(context.Background())
 			if calls.Load() != 1 || res.Outcome != flow.OutcomeLimit || res.Error != "" ||
-				res.Outputs["limit"] != flow.LimitBudgetExceeded || res.Outputs["input_token_limit"] != 12 || res.Outputs["step_id"] != "verify" {
+				res.Outputs["limit"] != flow.LimitBudgetExceeded || res.Outputs["input_token_limit"] != cap || res.Outputs["step_id"] != "verify" {
 				t.Fatalf("after %d provider calls: expected typed input-token budget stop, got %+v", calls.Load(), res)
 			}
 		})
