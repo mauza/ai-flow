@@ -42,7 +42,8 @@ type Shim struct {
 	mu           sync.Mutex
 	current      int
 	calls        int
-	dispatches   int // upstream attempts, including retries and fallbacks
+	dispatches   int   // upstream attempts, including retries and fallbacks
+	reservedIn   int64 // estimated input not yet reconciled with observed usage
 	tokensIn     int64
 	tokensOut    int64
 	tokensCached int64
@@ -241,6 +242,20 @@ type upstreamErr struct {
 	message string
 }
 
+type dispatchResponse struct {
+	*http.Response
+	reservedIn int64 // owned by the goroutine consuming the response
+}
+
+func (s *Shim) releaseInput(reserved *int64) {
+	if *reserved != 0 {
+		s.mu.Lock()
+		s.reservedIn -= *reserved
+		*reserved = 0
+		s.mu.Unlock()
+	}
+}
+
 // Complete sends one chat completion through the shim logic. It defaults to
 // non-streaming; stream=true collects SSE into the same completion shape.
 // Used by llm nodes, which don't go through a harness.
@@ -254,6 +269,7 @@ func (s *Shim) Complete(ctx context.Context, body map[string]any) (map[string]an
 	if uerr != nil {
 		return nil, fmt.Errorf("llm %s: %s", uerr.kind, uerr.message)
 	}
+	defer s.releaseInput(&resp.reservedIn)
 	defer resp.Body.Close()
 	var out map[string]any
 	if stream {
@@ -267,7 +283,7 @@ func (s *Shim) Complete(ctx context.Context, body map[string]any) (map[string]an
 			// Charge the last observed snapshot before runLLM considers a retry,
 			// without treating the failed response as a completion.
 			if l := s.limits(); l != nil && l.InputTokens != nil && errors.Is(err, llm.ErrStreamInterrupted) {
-				s.recordUsage(map[string]any{"usage": usageResp})
+				s.recordUsage(map[string]any{"usage": usageResp}, &resp.reservedIn, true)
 			}
 			return nil, fmt.Errorf("llm: %w", err)
 		}
@@ -284,7 +300,7 @@ func (s *Shim) Complete(ctx context.Context, body map[string]any) (map[string]an
 			return nil, fmt.Errorf("llm: bad response: %w", err)
 		}
 	}
-	s.recordUsage(out)
+	s.recordUsage(out, &resp.reservedIn, true)
 	s.checkBudget()
 	return out, nil
 }
@@ -316,6 +332,7 @@ func (s *Shim) proxy(w http.ResponseWriter, r *http.Request, path string) {
 		w.Write(uerr.body)
 		return
 	}
+	defer s.releaseInput(&resp.reservedIn)
 	defer resp.Body.Close()
 	for k, v := range resp.Header {
 		if strings.EqualFold(k, "content-length") {
@@ -328,7 +345,9 @@ func (s *Shim) proxy(w http.ResponseWriter, r *http.Request, path string) {
 		raw, _ := io.ReadAll(resp.Body)
 		var out map[string]any
 		if json.Unmarshal(raw, &out) == nil {
-			s.recordUsage(out)
+			s.recordUsage(out, &resp.reservedIn, true)
+		} else {
+			s.releaseInput(&resp.reservedIn)
 		}
 		w.Write(raw)
 		s.checkBudget()
@@ -342,7 +361,7 @@ func (s *Shim) proxy(w http.ResponseWriter, r *http.Request, path string) {
 		if bytes.HasPrefix(line, []byte("data: {")) {
 			var chunk map[string]any
 			if json.Unmarshal(line[6:], &chunk) == nil {
-				s.recordUsage(chunk)
+				s.recordUsage(chunk, &resp.reservedIn, false)
 			}
 		}
 		w.Write(line)
@@ -351,6 +370,7 @@ func (s *Shim) proxy(w http.ResponseWriter, r *http.Request, path string) {
 			flusher.Flush()
 		}
 	}
+	s.releaseInput(&resp.reservedIn)
 	if flusher != nil {
 		flusher.Flush()
 	}
@@ -359,7 +379,7 @@ func (s *Shim) proxy(w http.ResponseWriter, r *http.Request, path string) {
 
 // do sends body upstream, applying on_limit until it succeeds, gives up, or
 // the node is stopped. A non-nil *upstreamErr is a final error to pass back.
-func (s *Shim) do(ctx context.Context, body map[string]any, path string) (*http.Response, *upstreamErr, error) {
+func (s *Shim) do(ctx context.Context, body map[string]any, path string) (*dispatchResponse, *upstreamErr, error) {
 	s.mu.Lock()
 	if ue := s.dispatchStopLocked(); ue != nil {
 		s.mu.Unlock()
@@ -402,11 +422,18 @@ outer:
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+s.grant)
-		if ue := s.checkDispatchBudget(true); ue != nil {
+		var reserved int64
+		if l := s.limits(); l != nil && l.InputTokens != nil && len(raw) > 0 {
+			// Roughly four bytes per token, rounded up, using the actual
+			// outbound JSON (including history and schemas) in constant time.
+			reserved = int64((len(raw)-1)/4 + 1)
+		}
+		if ue := s.dispatchBudget(true, reserved); ue != nil {
 			return nil, ue, nil
 		}
 		resp, err := s.client.Do(req)
 		if err != nil {
+			s.releaseInput(&reserved)
 			if ctx.Err() != nil {
 				return nil, nil, ctx.Err()
 			}
@@ -416,12 +443,14 @@ outer:
 		if resp.StatusCode < 400 {
 			if resp.StatusCode >= 300 && s.client.CheckRedirect != nil {
 				resp.Body.Close()
+				s.releaseInput(&reserved)
 				return nil, nil, fmt.Errorf("LLM proxy returned unexpected status %d", resp.StatusCode)
 			}
-			return resp, nil, nil
+			return &dispatchResponse{Response: resp, reservedIn: reserved}, nil, nil
 		}
 		errRaw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
+		s.releaseInput(&reserved)
 		ue := classify(resp.StatusCode, errRaw, resp.Header)
 		if ue.kind == "" {
 			return nil, ue, nil // not a limit: pass the error through
@@ -531,7 +560,7 @@ func (s *Shim) dispatchStopLocked() *upstreamErr {
 }
 
 func (s *Shim) waitForDispatch(ctx context.Context, d time.Duration) (*upstreamErr, error) {
-	if stop := s.checkDispatchBudget(false); stop != nil {
+	if stop := s.checkDispatchBudget(); stop != nil {
 		return stop, nil
 	}
 	if s.dispatchBudgetUsed == nil {
@@ -544,15 +573,18 @@ func (s *Shim) waitForDispatch(ctx context.Context, d time.Duration) (*upstreamE
 	stopWake := context.AfterFunc(s.dispatchBudgetUsed, cancel)
 	defer stopWake()
 	err := s.sleep(waitCtx, d)
-	if stop := s.checkDispatchBudget(false); stop != nil {
+	if stop := s.checkDispatchBudget(); stop != nil {
 		return stop, nil
 	}
 	return nil, err
 }
 
-// Check recorded usage and the call cap before dispatch or backoff.
-// Only the model-call cap reserves a slot at dispatch.
-func (s *Shim) checkDispatchBudget(dispatch bool) *upstreamErr {
+func (s *Shim) checkDispatchBudget() *upstreamErr {
+	return s.dispatchBudget(false, 0)
+}
+
+// Check recorded usage and atomically reserve budget for a new dispatch.
+func (s *Shim) dispatchBudget(dispatch bool, estimate int64) *upstreamErr {
 	l := s.limits()
 	if l == nil || (l.ModelCalls == nil && l.InputTokens == nil) {
 		return nil
@@ -564,6 +596,14 @@ func (s *Shim) checkDispatchBudget(dispatch bool) *upstreamErr {
 	}
 	if s.stopped != nil {
 		return stoppedError(s.stopped)
+	}
+	if dispatch && l.InputTokens != nil && estimate > 0 {
+		remaining := int64(*l.InputTokens) - s.tokensIn - s.reservedIn
+		if estimate > remaining {
+			s.markDispatchBudgetUsed()
+			return s.budgetStopLocked(fmt.Sprintf("request exceeds remaining input-token budget (limit %d)", *l.InputTokens), 0, *l.InputTokens)
+		}
+		s.reservedIn += estimate
 	}
 	if dispatch && l.ModelCalls != nil {
 		s.dispatches++
@@ -598,13 +638,23 @@ func (s *Shim) checkBudget() {
 	}
 }
 
-func (s *Shim) recordUsage(resp map[string]any) {
+func (s *Shim) recordUsage(resp map[string]any, reserved *int64, final bool) {
 	in, out, ok := UsageTokens(resp)
 	if !ok {
+		if final {
+			s.releaseInput(reserved)
+		}
 		return
 	}
 	cached := UsageCachedTokens(resp)
 	s.mu.Lock()
+	// Replace the observed portion of the estimate without counting both.
+	reconciled := min(*reserved, max(0, int64(in)))
+	if final {
+		reconciled = *reserved
+	}
+	*reserved -= reconciled
+	s.reservedIn -= reconciled
 	s.tokensIn += int64(in)
 	s.tokensOut += int64(out)
 	s.tokensCached += int64(cached)

@@ -372,7 +372,62 @@ func TestAuditInputBudgetRejectsOversizedDispatch(t *testing.T) {
 	}
 }
 
+func TestShimInputTokenCapConcurrentAdmission(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	defer finish()
+	u := &upstream{script: []func(http.ResponseWriter){func(w http.ResponseWriter) {
+		close(entered)
+		<-release
+		ok(7)(w)
+	}}}
+	// One estimated request fits, but not two. The provider has not reported
+	// any usage when the overlapping request is rejected.
+	s, _ := newTestShim(t, u, &flow.LLMConfig{Limits: &flow.Limits{InputTokens: new(12)}}, "fake")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	complete := func() error {
+		_, err := s.Complete(ctx, map[string]any{"messages": []any{}})
+		return err
+	}
+	result := make(chan error, 1)
+	go func() { result <- complete() }()
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal("first request did not reach the provider")
+	}
+	if in, _, _ := s.Usage(); in != 0 {
+		t.Errorf("reservation appeared as observed input: %d", in)
+	}
+	if err := complete(); err == nil || s.StopInfo() == nil || s.StopInfo().inputTokenLimit != 12 {
+		t.Errorf("overlapping request should hit the input budget, got %v (stop %+v)", err, s.StopInfo())
+	}
+	finish()
+	if err := <-result; err != nil {
+		t.Errorf("admitted request should finish: %v", err)
+	}
+	if in, out, _ := s.Usage(); in != 7 || out != 7 || s.reservedIn != 0 || len(u.models) != 1 {
+		t.Errorf("want one dispatch with 7 input and 7 output tokens and no reservation; got %d dispatches, usage %d/%d, reserved %d", len(u.models), in, out, s.reservedIn)
+	}
+}
+
+func TestShimInputTokenCapReleasesFailedAttempt(t *testing.T) {
+	u := &upstream{script: []func(http.ResponseWriter){fail(429, "", "slow down"), ok(5)}}
+	s, _ := newTestShim(t, u, &flow.LLMConfig{
+		Limits:  &flow.Limits{InputTokens: new(12)},
+		OnLimit: map[string]*flow.OnLimit{flow.LimitRateLimited: {Action: flow.ActRetry}},
+	}, "fake")
+	if err := call(s); err != nil {
+		t.Fatalf("retry should fit after releasing the first attempt's reservation: %v", err)
+	}
+	if in, out, _ := s.Usage(); in != 5 || out != 5 || s.reservedIn != 0 || len(u.models) != 2 {
+		t.Errorf("want two dispatches with 5 input and 5 output tokens and no reservation; got %d dispatches, usage %d/%d, reserved %d", len(u.models), in, out, s.reservedIn)
+	}
+}
+
 func TestShimInputTokenCapBlocksRedispatch(t *testing.T) {
+	const cap = 32
 	for _, action := range []string{flow.ActRetry, flow.ActWait, flow.ActFallback} {
 		t.Run(action, func(t *testing.T) {
 			pending := make(chan struct{})
@@ -385,9 +440,9 @@ func TestShimInputTokenCapBlocksRedispatch(t *testing.T) {
 					<-release
 				}
 				fail(429, "", "slow down")(w)
-			}}}
+			}, ok(cap)}}
 			s, _ := newTestShim(t, u, &flow.LLMConfig{
-				Limits: &flow.Limits{InputTokens: new(10)},
+				Limits: &flow.Limits{InputTokens: new(cap)},
 				OnLimit: map[string]*flow.OnLimit{
 					flow.LimitRateLimited:    {Action: action},
 					flow.LimitBudgetExceeded: {Action: flow.ActOutcome},
@@ -415,7 +470,7 @@ func TestShimInputTokenCapBlocksRedispatch(t *testing.T) {
 			}
 			releaseOnce()
 			err := <-result
-			if ctx.Err() != nil || err == nil || err.Error() != "llm budget_exceeded: input-token limit 10 reached" || len(u.models) != 2 {
+			if ctx.Err() != nil || err == nil || err.Error() != "llm budget_exceeded: input-token limit 32 reached" || len(u.models) != 2 {
 				t.Errorf("want input-token exhaustion with two dispatches, got %v (context: %v, dispatches: %v)", err, ctx.Err(), u.models)
 			}
 			st := s.StopInfo()

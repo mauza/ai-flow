@@ -82,7 +82,7 @@ Reply with a single JSON object and nothing else. It must match this JSON Schema
 			return st.result(b.Node)
 		}
 		if errors.Is(err, llm.ErrStreamInterrupted) && interrupted < 3 {
-			if shim.checkDispatchBudget(false) != nil {
+			if shim.checkDispatchBudget() != nil {
 				return shim.StopInfo().result(b.Node)
 			}
 			// A control-plane restart cuts streams through the LLM proxy; the
