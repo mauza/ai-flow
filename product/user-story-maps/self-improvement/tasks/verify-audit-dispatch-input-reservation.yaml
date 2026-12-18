@@ -1,0 +1,22 @@
+title: Verify audit input reservation at the dispatch boundary
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 13
+persona: ai-flow
+story: As ai-flow I want an offline fixture for audit input reservation so that future changes cannot admit a request that exceeds the remaining configured input budget.
+description: Add a focused offline regression fixture for the request-estimate admission rule after the dispatch reservation implementation lands. Cover both rejection at the remaining-budget boundary and normal admission below it, while retaining coverage that observed usage is charged across retries.
+acceptance:
+  - A scripted offline fixture proves a request estimated above the remaining budget is rejected before provider dispatch.
+  - The fixture proves a request estimated within the remaining budget can complete and observed input usage is recorded.
+  - Boundary cases and any estimate limitation are explicit; the fixture has an execution bound and requires no live provider calls.
+  - Focused tests pass and the fixture fails if pre-dispatch reservation is removed or bypassed.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: [enforce-audit-dispatch-input-reservation]
+hypothesis: A focused offline fixture will catch regressions in pre-dispatch input reservation without requiring expensive live audits.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ""

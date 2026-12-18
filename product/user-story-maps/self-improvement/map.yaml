@@ -65,7 +65,7 @@ releases:
   - id: r5-enforce-audit-step-input-bounds
     title: R5 — Enforce audit step input bounds
     goal: Audit steps that declare cumulative input-token limits stop admitting calls at the configured ceiling, with focused offline coverage for verifier execution.
-    status: in_progress
+    status: released
 metrics:
   - id: self-r1-done
     title: R1 completion

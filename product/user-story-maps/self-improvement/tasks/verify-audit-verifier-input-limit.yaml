@@ -12,11 +12,8 @@ acceptance:
   - The result distinguishes dispatch admission enforcement from a strict total-token ceiling, since a call admitted below the limit may complete above it.
 metrics:
   - self-r5-done
-status: todo
-depends_on: []
+status: done
 hypothesis: The graded verifier overrun may reflect missing or bypassed input-limit wiring on the verifier step; a focused offline check will establish whether there is an actionable gap.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ""
