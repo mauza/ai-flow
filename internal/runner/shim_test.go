@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -323,6 +324,51 @@ func TestShimModelCallCapInterruptsBackoff(t *testing.T) {
 				t.Fatalf("want immediate model-call exhaustion with two dispatches, got %v (context: %v, dispatches: %v)", err, ctx.Err(), u.models)
 			}
 		})
+	}
+}
+
+func TestAuditInputBudgetRejectsOversizedDispatch(t *testing.T) {
+	const (
+		audit   = "sweep_audit"
+		ceiling = 4096
+		charged = 4064
+	)
+	// Both scripted replies succeed so a provider error cannot mask admission.
+	u := &upstream{script: []func(http.ResponseWriter){ok(charged), ok(64)}}
+	s, _ := newTestShim(t, u, &flow.LLMConfig{
+		Limits:  &flow.Limits{InputTokens: new(ceiling)},
+		OnLimit: map[string]*flow.OnLimit{flow.LimitBudgetExceeded: {Action: flow.ActOutcome}},
+	}, "fake")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	complete := func(prompt string) error {
+		_, err := s.Complete(ctx, map[string]any{"messages": []any{
+			map[string]any{"role": "user", "content": prompt},
+		}})
+		return err
+	}
+	if err := complete("Audit this."); err != nil {
+		t.Fatalf("initial request failed: %v", err)
+	}
+	if in, _, calls := s.Usage(); in != charged || calls != 1 {
+		t.Fatalf("expected one completion charging %d input tokens, got %d calls and %d tokens", charged, calls, in)
+	}
+
+	// This prompt should fit the full cap but is far larger than the 32 tokens left.
+	err := complete(strings.Repeat("Please review this audit evidence. ", 64))
+	u.mu.Lock()
+	dispatches := len(u.models)
+	u.mu.Unlock()
+	if dispatches != 1 {
+		t.Errorf("oversized request reached the scripted provider with %d input tokens remaining: got %d total dispatches, want 1 (completion error: %v)", ceiling-charged, dispatches, err)
+	}
+	st := s.StopInfo()
+	if st == nil || err == nil {
+		t.Fatalf("expected typed budget stop, got stop %+v and completion error %v", st, err)
+	}
+	if res := st.result(audit); res.Error != "" || res.Outcome != flow.OutcomeLimit ||
+		res.Outputs["limit"] != flow.LimitBudgetExceeded || res.Outputs["input_token_limit"] != ceiling || res.Outputs["step_id"] != audit {
+		t.Errorf("expected typed budget-exceeded outcome for %s at cap %d, got %+v", audit, ceiling, res)
 	}
 }
 
