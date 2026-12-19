@@ -12,11 +12,9 @@ acceptance:
   - Estimation limitations are documented in the code or task outcome; tests use scripted providers and require no live provider calls.
 metrics:
   - self-r1-done
-status: todo
-depends_on: []
+status: done
 hypothesis: Checking a bounded request-input estimate against the remaining cumulative budget before dispatch will prevent oversized audit calls from crossing the configured ceiling without weakening observed-usage accounting.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ""
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/100

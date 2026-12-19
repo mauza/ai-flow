@@ -1,0 +1,22 @@
+title: Measure audit dispatch estimate error at the input-budget boundary
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 14
+persona: ai-flow
+story: As ai-flow I want to know how request estimates compare with observed input usage so that audit calls admitted near the budget ceiling do not repeatedly consume the remaining budget before findings are produced.
+description: Recent self-honing runs exhausted the 100,000-token input limit after dispatch reservation was shipped. The reservation prevents requests estimated above the remaining budget, but admitted calls can still exceed the ceiling when actual usage is higher than the estimate. Use bounded local records or a scripted provider fixture to establish the size and repeatability of that gap before proposing a change; do not weaken the existing limit or run live audits.
+acceptance:
+  - A bounded fixture or available run-record analysis compares estimated and observed input usage for audit dispatches, including an admitted request near the remaining-budget boundary.
+  - Evidence states whether estimation error can explain the recent budget-exhausted runs, using available records and clearly noting missing data.
+  - If a deterministic, actionable code seam is demonstrated, add a focused offline regression test for it; otherwise record the evidence and stop without speculative implementation.
+  - Verification uses no live provider calls, has explicit execution bounds, and preserves the existing dispatch-limit behavior.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: [enforce-audit-dispatch-input-reservation]
+hypothesis: Comparing pre-dispatch estimates with observed usage will establish whether estimation error is a repeatable cause of budget exhaustion and identify whether a safe fix is warranted.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ""
