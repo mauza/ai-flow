@@ -12,11 +12,11 @@ acceptance:
   - Focused tests pass and the fixture fails if pre-dispatch reservation is removed or bypassed.
 metrics:
   - self-r1-done
-status: todo
-depends_on: [enforce-audit-dispatch-input-reservation]
+status: done
+depends_on:
+  - enforce-audit-dispatch-input-reservation
 hypothesis: A focused offline fixture will catch regressions in pre-dispatch input reservation without requiring expensive live audits.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ""
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/101

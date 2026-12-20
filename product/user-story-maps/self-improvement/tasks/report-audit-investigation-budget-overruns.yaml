@@ -1,0 +1,22 @@
+title: Report audit investigation budget overruns honestly
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 12
+persona: ai-flow
+story: As ai-flow I want audit results to disclose when investigation exceeded its stated bounds so that reviewers can distinguish valid evidence from work that violated its budget.
+description: Recent audit and verification runs exceeded explicit call or input-token bounds while summaries reported findings or success without disclosing the overrun. Add a narrow reporting guard at the result/grade seam so an over-bound investigation cannot be presented as compliant; preserve the underlying evidence and do not broaden into token attribution work.
+acceptance:
+  - A focused offline fixture supplies an investigation result with recorded calls or input tokens above its configured bound and verifies that the overrun is surfaced in the result.
+  - A result within both configured bounds retains its current reporting behavior.
+  - The reporting includes the observed and configured values and does not claim that a completed finding was within budget.
+  - Focused tests pass without live provider calls, and the change is limited to the relevant result or grade reporting seam.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: Explicitly checking recorded usage against pinned investigation bounds will prevent overrun evidence from being omitted in summaries and grades.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: Recent grades provide concrete evidence of undisclosed call and token overruns, including r-06ebe593b7 and r-8e8067c50e; no implementation is claimed.

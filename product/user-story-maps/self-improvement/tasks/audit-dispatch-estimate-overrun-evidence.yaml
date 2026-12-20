@@ -12,11 +12,10 @@ acceptance:
   - Verification uses no live provider calls, has explicit execution bounds, and preserves the existing dispatch-limit behavior.
 metrics:
   - self-r1-done
-status: todo
-depends_on: [enforce-audit-dispatch-input-reservation]
+status: done
+depends_on:
+  - enforce-audit-dispatch-input-reservation
 hypothesis: Comparing pre-dispatch estimates with observed usage will establish whether estimation error is a repeatable cause of budget exhaustion and identify whether a safe fix is warranted.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ""
