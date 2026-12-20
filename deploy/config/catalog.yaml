@@ -312,7 +312,7 @@ presets:
 
   write-failing-test:
     category: implementation
-    when_to_use: A bug needs executable regression coverage before the fix.
+    when_to_use: A bug needs executable regression coverage before the fix. When the behaviour may already hold (verify, require, guard tasks), route already_met to verification and the PR so the added coverage ships instead of failing the run.
     requires: [Project repo write grant, Reproduction details and runnable test dependencies]
     type: agent
     min_size: medium
@@ -323,9 +323,13 @@ presets:
       - Add only the new test case. Never copy or duplicate existing tests.
       - Keep inspection focused on the affected module and its test setup. If the expected failure cannot be reproduced after a focused attempt (at most ~10 tool calls), stop and return cannot_reproduce with the blocker.
       Run the test and confirm it fails for the right reason.
-      Return reproduced only for the expected assertion failure, not a missing tool or broken setup; otherwise cannot_reproduce.
+      Return reproduced only for the expected assertion failure, not a missing tool or broken setup.
+      If already_met is one of your outcomes and the test runs and passes because the current code already does what
+      the task asks, commit the passing test (or say which existing test covers it) and return already_met.
+      Otherwise return cannot_reproduce.
     outputs: { test_name: string, evidence: string }
-    outcomes: [reproduced, cannot_reproduce]
+    outcomes: [reproduced, cannot_reproduce, already_met]
+    optional_outcomes: [already_met]
 
   fix-tests:
     category: implementation
@@ -438,18 +442,21 @@ presets:
   security-review:
     category: review
     when_to_use: Changes touch trust boundaries, credentials, parsing, or permissions.
-    requires: [Branch diff and relevant trust-boundary context supplied as inputs]
-    type: llm
-    llm: { limits: { model_calls: 12 } }
+    requires: [Project repo read access, Branch diff against base]
+    type: agent
     min_size: medium
     max_visits: 3
     on_exhausted: $fail
-    description: Review supplied code for concrete security regressions.
+    description: Read-only agent review of the branch for concrete security regressions, reading the code the diff relies on.
     prompt: |
-      Review the supplied diff and context for injection, authorization errors, secret exposure, and unsafe data handling.
+      You are a read-only security reviewer with full repository read access. Do not edit tracked files.
+      Inspect `git diff origin/${{ run.base }}...HEAD`, then read the code the change relies on: callers, middleware,
+      auth and session helpers, input parsing, storage and query builders, and their tests.
+      Review for injection, authorization errors, secret exposure, and unsafe data handling.
       Report actionable findings with file, scenario, impact, and suggested correction; distinguish assumptions.
       Start each finding with an ID (F1, F2, …) so later passes can say which ones are fixed.
-      Return approve with no supported findings, changes for concrete defects, needs_context if missing code prevents judgment.
+      Return approve with no supported findings, changes for concrete defects. Return needs_context only when the
+      judgment depends on something outside this repository (deployed config, another service); name it.
       Do not claim to have run a scanner or consulted an advisory database.
     outputs: { findings: [string], assumptions: [string], missing_context: [string] }
     outcomes: [approve, changes, needs_context]
@@ -1001,7 +1008,9 @@ templates:
         next: { ok: audit, alert: audit, unavailable: audit }
       audit:
         uses: preset/codebase-audit
-        llm: { limits: { model_calls: 16, input_tokens: 100000 } }
+        # Observed input includes cached tokens re-sent every turn: successful audits used up to
+        # 340K over 15 calls, and a 100K cap failed 6 of 9 audits (2026-12-17..20).
+        llm: { limits: { model_calls: 16, input_tokens: 400000 } }
         next: { proposed: spawn, clean: $out.clean }
       spawn:
         uses: preset/spawn-improvement-tasks
