@@ -31,14 +31,15 @@ const (
 
 // RunReport is a finished run's result in plain language.
 type RunReport struct {
-	RunID    string   `json:"run_id"`
-	Result   string   `json:"result"`
-	Headline string   `json:"headline"`
-	Changes  []string `json:"changes,omitempty"`
-	Checked  string   `json:"checked,omitempty"`
-	Watch    string   `json:"watch,omitempty"`
-	PRURL    string   `json:"pr_url,omitempty"`
-	At       int64    `json:"at"`
+	RunID         string   `json:"run_id"`
+	Result        string   `json:"result"`
+	Headline      string   `json:"headline"`
+	Changes       []string `json:"changes,omitempty"`
+	Checked       string   `json:"checked,omitempty"`
+	Watch         string   `json:"watch,omitempty"`
+	BudgetOverrun string   `json:"budget_overrun,omitempty"`
+	PRURL         string   `json:"pr_url,omitempty"`
+	At            int64    `json:"at"`
 }
 
 // HoneReport records one story-map honing pass that changed files, so daily
@@ -116,17 +117,23 @@ func (a *App) report(ctx context.Context, run *store.Run, result string) *RunRep
 	if t, err := a.Store.GetTask(ctx, run.TaskID); err == nil {
 		rep.Headline = t.Title
 	}
-	if run.Error != "" {
+	quiet := resultStyle[result].priority == 0
+	if !quiet && run.Error != "" {
 		rep.Watch = clip(oneLine(run.Error), 300)
 	}
-	model := graderModel(a.Cfg.Current())
-	if a.LLM == nil || model == "" {
+	evidence, err := a.loadReviewEvidence(ctx, run)
+	if err != nil {
+		slog.Warn("run report evidence", "run", run.ID, "err", err)
 		return rep
 	}
-	record, err := a.runRecord(ctx, run)
-	if err != nil {
-		slog.Warn("run report record", "run", run.ID, "err", err)
+	rep.BudgetOverrun = evidence.budgetDisclosure()
+	model := graderModel(a.Cfg.Current())
+	if quiet || a.LLM == nil || model == "" {
 		return rep
+	}
+	record := a.renderRunRecord(ctx, run, evidence)
+	if rep.BudgetOverrun != "" {
+		record = rep.BudgetOverrun + "\n\n" + record
 	}
 	reply, _, err := a.LLM.Chat(ctx, model, []llm.Message{
 		{Role: "system", Content: reportSystem},
@@ -180,12 +187,7 @@ func (a *App) reportRun(ctx context.Context, run *store.Run) {
 		return
 	}
 	style := resultStyle[result]
-	rep := &RunReport{RunID: run.ID, Result: result, At: store.Now(), Headline: run.FlowName, PRURL: run.PRURL}
-	if style.priority > 0 {
-		rep = a.report(ctx, run, result)
-	} else if t, err := a.Store.GetTask(ctx, run.TaskID); err == nil {
-		rep.Headline = t.Title
-	}
+	rep := a.report(ctx, run, result)
 	b, _ := json.Marshal(rep)
 	// The run may have been resumed while the report was written: its next end
 	// replaces this.
@@ -196,11 +198,18 @@ func (a *App) reportRun(ctx context.Context, run *store.Run) {
 		return
 	}
 	var body []string
+	if rep.BudgetOverrun != "" {
+		body = append(body, rep.BudgetOverrun)
+	}
 	for _, c := range rep.Changes {
 		body = append(body, "• "+c)
 	}
 	if rep.Checked != "" {
-		body = append(body, "Checked: "+rep.Checked)
+		label := "Checked: "
+		if rep.BudgetOverrun != "" {
+			label = "Model assessment: "
+		}
+		body = append(body, label+rep.Checked)
 	}
 	if rep.Watch != "" {
 		body = append(body, "Note: "+rep.Watch)
@@ -377,6 +386,14 @@ func (a *App) collectProjectDigest(ctx context.Context, project string, since in
 	return &projectDigestData{project: project, byResult: byResult, honed: honed, waiting: waiting, counts: counts}, nil
 }
 
+func digestRunLine(rep RunReport, headlineLimit int) string {
+	line := clip(rep.Headline, headlineLimit)
+	if rep.BudgetOverrun != "" {
+		line += " - " + rep.BudgetOverrun
+	}
+	return line
+}
+
 // dailyDigest is what happened in a project since a time and what waits for its
 // owner, or nil when there is nothing to say.
 func (a *App) dailyDigest(ctx context.Context, project string, since int64) (*notify.Message, error) {
@@ -395,7 +412,7 @@ func (a *App) dailyDigest(ctx context.Context, project string, since int64) (*no
 		}
 		body = append(body, strings.ToUpper(group.label[:1])+group.label[1:]+":")
 		for _, rep := range reps {
-			body = append(body, "• "+clip(rep.Headline, 110))
+			body = append(body, "• "+digestRunLine(rep, 110))
 		}
 	}
 	if len(d.honed) > 0 {
@@ -448,7 +465,7 @@ func (a *App) combinedDailyDigest(ctx context.Context, since int64) (*notify.Mes
 			totals[group.result] += len(reps)
 			prefix := strings.ToUpper(group.label[:1]) + group.label[1:]
 			for _, rep := range reps {
-				lines = append(lines, fmt.Sprintf("• %s: %s", prefix, clip(rep.Headline, 100)))
+				lines = append(lines, fmt.Sprintf("• %s: %s", prefix, digestRunLine(rep, 100)))
 			}
 		}
 		for _, hr := range d.honed {

@@ -131,11 +131,11 @@ Reply with one JSON object and nothing else:
 
 func (a *App) retro(ctx context.Context, run *store.Run, model, note string) (*RetroReport, error) {
 	cfg := a.Cfg.Current()
-	record, err := a.runRecord(ctx, run)
+	evidence, err := a.loadReviewEvidence(ctx, run)
 	if err != nil {
 		return nil, err
 	}
-	user := record
+	user := a.renderRunRecord(ctx, run, evidence)
 	if note != "" {
 		user += "\n\nThe owner asks you to focus on: " + note
 	}
@@ -154,6 +154,9 @@ func (a *App) retro(ctx context.Context, run *store.Run, model, note string) (*R
 		}
 		var rep RetroReport
 		if err := json.Unmarshal([]byte(s), &rep); err == nil && rep.Summary != "" {
+			if disclosure := evidence.budgetDisclosure(); disclosure != "" {
+				rep.Summary = disclosure + "\n\nModel assessment: " + rep.Summary
+			}
 			return &rep, nil
 		}
 		msgs = append(msgs, llm.Message{Role: "assistant", Content: reply},
@@ -183,8 +186,72 @@ func buildingBlocks(cfg *config.Config) string {
 	return b.String()
 }
 
+type reviewEvidence struct {
+	visits   []*store.Visit
+	resolved *resolve.Resolved
+	overruns map[int][]string // by visit sequence
+}
+
+func (a *App) loadReviewEvidence(ctx context.Context, run *store.Run) (reviewEvidence, error) {
+	visits, err := a.Store.Visits(ctx, run.ID)
+	if err != nil {
+		return reviewEvidence{}, err
+	}
+	e := reviewEvidence{visits: visits}
+	if a.Engine != nil {
+		e.resolved, _ = a.Engine.PinnedResolved(ctx, run)
+	}
+	if e.resolved == nil {
+		return e, nil
+	}
+	for _, v := range visits {
+		n := e.resolved.Nodes[v.Node]
+		if n == nil || n.LLM == nil || n.LLM.Limits == nil {
+			continue
+		}
+		var over []string
+		if limit := n.LLM.Limits.ModelCalls; limit != nil && v.LLMCalls > int64(*limit) {
+			over = append(over, fmt.Sprintf("model calls: %d used, limit %d", v.LLMCalls, *limit))
+		}
+		if limit := n.LLM.Limits.InputTokens; limit != nil && v.TokensIn > int64(*limit) {
+			over = append(over, fmt.Sprintf("input tokens: %d used, limit %d", v.TokensIn, *limit))
+		}
+		if len(over) > 0 {
+			if e.overruns == nil {
+				e.overruns = make(map[int][]string)
+			}
+			e.overruns[v.Seq] = over
+		}
+	}
+	return e, nil
+}
+
+func (e reviewEvidence) budgetDisclosure() string {
+	if len(e.overruns) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("Recorded budget overrun (contradicts any claim that the flagged visits stayed within budget): ")
+	var details []string
+	for _, v := range e.visits {
+		if over := e.overruns[v.Seq]; len(over) > 0 {
+			details = append(details, fmt.Sprintf("%s (visit #%d): %s", v.Node, v.Seq, strings.Join(over, ", ")))
+		}
+	}
+	b.WriteString(strings.Join(details, "; "))
+	return b.String()
+}
+
 // runRecord renders everything known about a run for the reviewer.
 func (a *App) runRecord(ctx context.Context, run *store.Run) (string, error) {
+	e, err := a.loadReviewEvidence(ctx, run)
+	if err != nil {
+		return "", err
+	}
+	return a.renderRunRecord(ctx, run, e), nil
+}
+
+func (a *App) renderRunRecord(ctx context.Context, run *store.Run, e reviewEvidence) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Run %s of flow %s v%d (project %s): status %s", run.ID, run.FlowName, run.FlowVersion, orNone(run.Project), run.Status)
 	if run.Error != "" {
@@ -216,18 +283,10 @@ func (a *App) runRecord(ctx context.Context, run *store.Run) (string, error) {
 	if fv, err := a.Store.GetFlow(ctx, run.FlowName, run.FlowVersion); err == nil {
 		fmt.Fprintf(&b, "\n## Flow YAML\n%s\n", clip(fv.YAML, 16000))
 	}
-	visits, err := a.Store.Visits(ctx, run.ID)
-	if err != nil {
-		return "", err
-	}
-	var res *resolve.Resolved
-	if a.Engine != nil {
-		res, _ = a.Engine.PinnedResolved(ctx, run)
-	}
 	b.WriteString("\n## Steps, in order\n")
 	budget := 60000
 	transcriptBudget := 6000
-	for _, v := range visits {
+	for _, v := range e.visits {
 		fmt.Fprintf(&b, "\n### #%d %s (%s, visit %d): %s", v.Seq, v.Node, v.Type, v.Visit, v.Status)
 		if v.Outcome != "" {
 			fmt.Fprintf(&b, " → %s", v.Outcome)
@@ -243,25 +302,16 @@ func (a *App) runRecord(ctx context.Context, run *store.Run) (string, error) {
 			fmt.Fprintf(&b, "decided by %s; ", v.DecidedBy)
 		}
 		b.WriteString("\n")
-		overBudget := false
-		if res != nil {
-			if n := res.Nodes[v.Node]; n != nil && n.LLM != nil && n.LLM.Limits != nil {
-				if limit := n.LLM.Limits.ModelCalls; limit != nil && v.LLMCalls > int64(*limit) {
-					fmt.Fprintf(&b, "budget overrun: model calls: %d used, limit %d\n", v.LLMCalls, *limit)
-					overBudget = true
-				}
-				if limit := n.LLM.Limits.InputTokens; limit != nil && v.TokensIn > int64(*limit) {
-					fmt.Fprintf(&b, "budget overrun: input tokens: %d used, limit %d\n", v.TokensIn, *limit)
-					overBudget = true
-				}
-			}
+		over := e.overruns[v.Seq]
+		for _, detail := range over {
+			fmt.Fprintf(&b, "budget overrun: %s\n", detail)
 		}
 		if v.Error != "" {
 			fmt.Fprintf(&b, "error: %s\n", clip(v.Error, 1500))
 		}
 		if v.Summary != "" {
 			label := "summary"
-			if overBudget {
+			if len(over) > 0 {
 				label = "step summary (any budget compliance claim is contradicted by recorded usage)"
 			}
 			fmt.Fprintf(&b, "%s: %s\n", label, clip(v.Summary, 1500))
@@ -285,7 +335,7 @@ func (a *App) runRecord(ctx context.Context, run *store.Run) (string, error) {
 			fmt.Fprintf(&b, "log tail:\n%s\n", tail)
 		}
 	}
-	writeStepInstructions(&b, res, visits)
+	writeStepInstructions(&b, e.resolved, e.visits)
 	events, _ := a.Store.Events(ctx, "run_id", run.ID, 80)
 	if len(events) > 0 {
 		b.WriteString("\n## Events\n")
@@ -293,7 +343,7 @@ func (a *App) runRecord(ctx context.Context, run *store.Run) (string, error) {
 			fmt.Fprintf(&b, "- %s %s %s\n", e.Kind, e.Node, clip(e.Message, 300))
 		}
 	}
-	return b.String(), nil
+	return b.String()
 }
 
 // writeStepInstructions adds the instructions each visited step ran with,
