@@ -799,10 +799,12 @@ func (a *App) GradeRunSync(ctx context.Context, runID string) ([]*store.RunGrade
 	if len(rubrics) == 0 {
 		return nil, fmt.Errorf("no active grading rubrics configured")
 	}
-	record, err := a.runRecord(ctx, run)
+	evidence, err := a.loadReviewEvidence(ctx, run)
 	if err != nil {
 		return nil, err
 	}
+	record := a.renderRunRecord(ctx, run, evidence)
+	disclosure := evidence.budgetDisclosure()
 	var rbText strings.Builder
 	for _, rb := range rubrics {
 		fmt.Fprintf(&rbText, "- %s: %s\n", rb.Name, rb.Criteria)
@@ -859,12 +861,10 @@ func (a *App) GradeRunSync(ctx context.Context, runID string) ([]*store.RunGrade
 
 	// Index node -> preset from the pinned snapshot so we can normalize target if the model only named a node.
 	nodePreset := map[string]string{}
-	if a.Engine != nil {
-		if res, err := a.Engine.PinnedResolved(ctx, run); err == nil && res != nil {
-			for id, n := range res.Nodes {
-				if n.Preset != "" {
-					nodePreset[id] = n.Preset
-				}
+	if evidence.resolved != nil {
+		for id, n := range evidence.resolved.Nodes {
+			if n.Preset != "" {
+				nodePreset[id] = n.Preset
 			}
 		}
 	}
@@ -889,6 +889,11 @@ func (a *App) GradeRunSync(ctx context.Context, runID string) ([]*store.RunGrade
 			} else {
 				reason = "Failed rubric."
 			}
+		}
+		if disclosure != "" && rb.Name == "efficiency" {
+			// An overrun is not necessarily avoidable waste. Keep the rubric verdict,
+			// but distinguish the recorded usage from the grader's assessment.
+			reason = disclosure + "\n\nModel assessment: " + reason
 		}
 		blame, theme, targetKind, target, node := "", "", "", "", strings.TrimSpace(item.Node)
 		if !item.Pass {
