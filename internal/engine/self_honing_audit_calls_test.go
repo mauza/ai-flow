@@ -272,7 +272,7 @@ func TestContinuousAuditDispatchLimitOptIn(t *testing.T) {
 		next             string
 		want             *int
 	}{
-		{"template", "template/continuous-audit", "sweep_audit", "created: $success, clean: $success", new(100_000)},
+		{"template", "template/continuous-audit", "sweep_audit", "created: $success, clean: $success", new(400_000)},
 		{"preset_only", "preset/codebase-audit", "sweep", "proposed: $success, clean: $success", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
