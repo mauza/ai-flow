@@ -19,6 +19,7 @@ import (
 	"github.com/mauza/ai-flow/internal/github"
 	"github.com/mauza/ai-flow/internal/hub"
 	"github.com/mauza/ai-flow/internal/llm"
+	"github.com/mauza/ai-flow/internal/resolve"
 	"github.com/mauza/ai-flow/internal/store"
 )
 
@@ -219,6 +220,10 @@ func (a *App) runRecord(ctx context.Context, run *store.Run) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	var res *resolve.Resolved
+	if a.Engine != nil {
+		res, _ = a.Engine.PinnedResolved(ctx, run)
+	}
 	b.WriteString("\n## Steps, in order\n")
 	budget := 60000
 	transcriptBudget := 6000
@@ -238,11 +243,28 @@ func (a *App) runRecord(ctx context.Context, run *store.Run) (string, error) {
 			fmt.Fprintf(&b, "decided by %s; ", v.DecidedBy)
 		}
 		b.WriteString("\n")
+		overBudget := false
+		if res != nil {
+			if n := res.Nodes[v.Node]; n != nil && n.LLM != nil && n.LLM.Limits != nil {
+				if limit := n.LLM.Limits.ModelCalls; limit != nil && v.LLMCalls > int64(*limit) {
+					fmt.Fprintf(&b, "budget overrun: model calls: %d used, limit %d\n", v.LLMCalls, *limit)
+					overBudget = true
+				}
+				if limit := n.LLM.Limits.InputTokens; limit != nil && v.TokensIn > int64(*limit) {
+					fmt.Fprintf(&b, "budget overrun: input tokens: %d used, limit %d\n", v.TokensIn, *limit)
+					overBudget = true
+				}
+			}
+		}
 		if v.Error != "" {
 			fmt.Fprintf(&b, "error: %s\n", clip(v.Error, 1500))
 		}
 		if v.Summary != "" {
-			fmt.Fprintf(&b, "summary: %s\n", clip(v.Summary, 1500))
+			label := "summary"
+			if overBudget {
+				label = "step summary (any budget compliance claim is contradicted by recorded usage)"
+			}
+			fmt.Fprintf(&b, "%s: %s\n", label, clip(v.Summary, 1500))
 		}
 		if o := string(v.Outputs); o != "" && o != "null" && o != "{}" {
 			fmt.Fprintf(&b, "outputs: %s\n", clip(o, 2000))
@@ -263,7 +285,7 @@ func (a *App) runRecord(ctx context.Context, run *store.Run) (string, error) {
 			fmt.Fprintf(&b, "log tail:\n%s\n", tail)
 		}
 	}
-	writeStepInstructions(&b, a, ctx, run, visits)
+	writeStepInstructions(&b, res, visits)
 	events, _ := a.Store.Events(ctx, "run_id", run.ID, 80)
 	if len(events) > 0 {
 		b.WriteString("\n## Events\n")
@@ -277,12 +299,8 @@ func (a *App) runRecord(ctx context.Context, run *store.Run) (string, error) {
 // writeStepInstructions adds the instructions each visited step ran with,
 // from the run's pinned snapshot: the flow YAML only names presets, and the
 // catalog may have changed since the run.
-func writeStepInstructions(b *strings.Builder, a *App, ctx context.Context, run *store.Run, visits []*store.Visit) {
-	if a.Engine == nil {
-		return
-	}
-	res, err := a.Engine.PinnedResolved(ctx, run)
-	if err != nil {
+func writeStepInstructions(b *strings.Builder, res *resolve.Resolved, visits []*store.Visit) {
+	if res == nil {
 		return
 	}
 	seen := map[string]bool{}
