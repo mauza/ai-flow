@@ -1,0 +1,23 @@
+title: Preserve useful audit findings when the remaining input budget is insufficient
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 12
+persona: ai-flow
+story: As ai-flow I want a continuous audit to stop cleanly when its next request cannot fit the remaining input-token budget so that a budget guard prevents waste without discarding useful findings already collected.
+description: Recent scheduled audits failed with budget_exceeded because a request exceeded the remaining 100,000-token input budget. Add focused handling for this admission failure in the continuous-audit path, preserving the hard dispatch limit and avoiding retries that cannot fit. Keep scope to the typed budget-exceeded path and its immediate result handling; do not change global budget semantics.
+acceptance:
+  - A deterministic offline test exercises a continuous audit whose next request exceeds the remaining input-token budget.
+  - The audit stops without dispatching another provider call or retrying the same request.
+  - Findings collected before exhaustion are returned or recorded through the existing partial-result contract; if no such contract exists, the test identifies the precise limitation without inventing a new output format.
+  - The test uses scripted provider responses, has an explicit timeout, and requires no live provider calls.
+  - Existing hard input-token dispatch limits and budget-exceeded reporting remain intact.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: Handling budget-exceeded admission as a terminal partial-result outcome will prevent repeated scheduled-audit failures from discarding useful work while preserving the dispatch ceiling.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ""

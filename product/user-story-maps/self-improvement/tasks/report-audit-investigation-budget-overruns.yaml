@@ -12,10 +12,8 @@ acceptance:
   - Focused tests pass without live provider calls, and the change is limited to the relevant result or grade reporting seam.
 metrics:
   - self-r1-done
-status: todo
-depends_on: []
+status: done
 hypothesis: Explicitly checking recorded usage against pinned investigation bounds will prevent overrun evidence from being omitted in summaries and grades.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive

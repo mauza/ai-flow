@@ -1,0 +1,23 @@
+title: Verify continuous-audit partial results at the input-budget boundary
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 13
+persona: ai-flow
+story: As ai-flow I want a bounded fixture to verify audit results at the input-budget boundary so that budget exhaustion is reported honestly and does not erase findings from completed work.
+description: Repeated scheduled audits have failed when a request exceeded the remaining 100,000-token budget. Once the runtime handling is defined and implemented, add a focused fixture for the boundary between completed audit work and a rejected next request. Keep this to the continuous-audit result contract and scripted offline usage; do not repeat broad repository investigation.
+acceptance:
+  - An offline fixture scripts one successful audit response followed by a request rejected for insufficient remaining input budget.
+  - The fixture asserts the exact terminal status and whether prior findings are preserved, matching the existing result contract.
+  - The fixture asserts no additional provider dispatch occurs after budget rejection and that the recorded input does not exceed the configured dispatch ceiling.
+  - The focused test has an explicit timeout and uses no live provider calls.
+  - The test fails if the budget rejection is silently treated as success or prior findings are lost contrary to the result contract.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: [handle-audit-budget-exhaustion]
+hypothesis: A focused boundary fixture will prevent regressions where budget exhaustion either hides useful partial findings or permits further dispatch.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ""

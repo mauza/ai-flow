@@ -4,7 +4,7 @@ release: r1-measure-and-stop-waste
 order: 10
 persona: ai-flow
 story: As ai-flow I want audit investigations to stop when their cumulative input-token budget is reached so that an investigation cannot consume more than its declared work bound.
-description: "Recent audit grades show investigation overruns, while the dispatch-limit implementation now blocks calls at or above the configured ceiling and reserves remaining budget before dispatch. The remaining observed gap is estimate error: a request admitted below the ceiling can itself exceed the remaining budget. Focus on this admission boundary rather than repeating the already-shipped cumulative accounting work."
+description: 'Recent audit grades show investigation overruns, while the dispatch-limit implementation now blocks calls at or above the configured ceiling and reserves remaining budget before dispatch. The remaining observed gap is estimate error: a request admitted below the ceiling can itself exceed the remaining budget. Focus on this admission boundary rather than repeating the already-shipped cumulative accounting work.'
 acceptance:
   - A focused offline regression demonstrates a request whose estimated input exceeds the remaining configured budget is rejected before provider dispatch.
   - A request within the remaining budget can dispatch and observed usage is accounted for using the existing limit behavior.
@@ -12,11 +12,9 @@ acceptance:
   - The test uses a scripted provider, makes no live calls, and passes with focused verification.
 metrics:
   - self-r1-done
-status: todo
-depends_on: []
+status: done
 hypothesis: The shipped dispatch reservation may leave a measurable admission gap when estimated request size exceeds the remaining input-token budget; a focused regression can verify and close that seam.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: "Earlier implementation attempts are superseded by shipped dispatch-limit and reservation work (PRs #96 and #100). This task is narrowed to the admission-estimate boundary surfaced by recent overrun evidence; verify the exact behavior before implementation."
+outcome_note: 'Earlier implementation attempts are superseded by shipped dispatch-limit and reservation work (PRs #96 and #100). This task is narrowed to the admission-estimate boundary surfaced by recent overrun evidence; verify the exact behavior before implementation.'
