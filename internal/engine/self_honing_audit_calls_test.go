@@ -448,3 +448,131 @@ with open(result, 'w') as f:
 		})
 	}
 }
+
+func TestAuditInputTokenBudgetAdmission(t *testing.T) {
+	const (
+		audit    = "sweep_audit"
+		firstIn  = 40
+		secondIn = 7
+		// Compact, non-streaming JSON as sent by the shim, including the model.
+		wire     = `{"messages":[{"content":"continue the audit","role":"user"}],"model":"` + testModel + `","stream":false}`
+		estimate = (len(wire) + 3) / 4
+	)
+	for _, tc := range []struct {
+		name      string
+		remaining int
+		wantCalls int64
+	}{
+		{"exceeds_remainder", estimate - 1, 1},
+		{"fits_remainder", estimate, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Using the first request's smaller estimate instead of observed
+			// usage would admit the second request in both cases.
+			ceiling := firstIn + tc.remaining
+			h := newHarness(t)
+			h.cfg.Env.Metrics.URL = ""
+			h.cfg.Projects["sandbox"].Spec.Repo = ""
+			h.cfg.Catalog.Templates["continuous-audit"].Nodes["audit"].LLM.Limits.InputTokens = new(ceiling)
+
+			// Both scripted replies succeed, so a stray dispatch cannot be
+			// mistaken for a budget stop caused by a provider error.
+			var calls atomic.Int64
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /chat/completions", func(w http.ResponseWriter, _ *http.Request) {
+				in := secondIn
+				if calls.Add(1) == 1 {
+					in = firstIn
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":"continue"}}],"usage":{"prompt_tokens":%d,"completion_tokens":1}}`, in)
+			})
+			provider := httptest.NewServer(mux)
+			defer provider.Close()
+			for name := range h.cfg.Env.LLM.Upstreams {
+				h.cfg.Env.LLM.Upstreams[name] = config.Upstream{BaseURL: provider.URL}
+			}
+			signer := grant.New([]byte("test-signing-key"))
+			srv := httptest.NewServer(broker.New(h.cfg, h.st, h.e, signer, nil, hub.New(), nil, nil).Handler())
+			defer srv.Close()
+			h.cfg.Env.Server.PodURL = srv.URL
+
+			id := h.flow(header + `  start: sweep
+  nodes:
+    sweep:
+      uses: template/continuous-audit
+      model: ` + testModel + `
+      next: { created: $success, clean: $success }
+`)
+			h.ticks(2)
+			v, err := h.st.LastVisit(h.ctx, id)
+			must(t, err)
+			if v == nil || v.Node != audit || v.LaunchState != "launched" {
+				t.Fatalf("expected launched %s, got %+v (path: %s)", audit, v, h.path(id))
+			}
+			token, err := signer.Mint(grant.Claims{Kind: "launch", Run: id, Seq: v.Seq}, time.Minute)
+			must(t, err)
+
+			work := t.TempDir()
+			pi := filepath.Join(work, "fake-pi")
+			must(t, os.WriteFile(pi, []byte(fmt.Sprintf(`#!/usr/bin/env python3
+import json, os, urllib.request
+result = os.environ['AI_FLOW_RESULT']
+with open(os.path.join(os.environ['PI_CODING_AGENT_DIR'], 'models.json')) as f:
+    url = json.load(f)['providers']['ai-flow']['baseUrl']
+request = urllib.request.Request(url + '/chat/completions', data=b%q,
+    headers={'Content-Type': 'application/json'})
+with open(result + '.attempts', 'x') as attempts:
+    used = 0
+    for _ in range(2):
+        attempts.write(str(used) + '\n')
+        attempts.flush()
+        with urllib.request.urlopen(request, timeout=2) as response:
+            used += json.load(response)['usage']['prompt_tokens']
+with open(result, 'w') as f:
+    json.dump({'outcome': 'clean', 'summary': 'Audit completed', 'outputs': {}}, f)
+`, wire)), 0o700))
+			t.Setenv("AI_FLOW_PI", pi)
+			t.Setenv(runner.EnvPodURL, srv.URL)
+			t.Setenv(runner.EnvLaunchToken, token)
+			t.Setenv(runner.EnvWorkDir, work)
+			ctx, cancel := context.WithTimeout(h.ctx, 10*time.Second)
+			defer cancel()
+			must(t, runner.Main(ctx))
+			h.ticks(3)
+
+			attempts, err := os.ReadFile(filepath.Join(work, "flow", "result.json.attempts"))
+			must(t, err)
+			if want := fmt.Sprintf("0\n%d\n", firstIn); string(attempts) != want {
+				t.Fatalf("audit attempts by observed input: got %q, want %q", attempts, want)
+			}
+			r := h.run(id)
+			v, err = h.st.GetVisit(h.ctx, id, v.Seq)
+			must(t, err)
+			t.Logf("ceiling=%d observed_before_second=%d remaining=%d estimate=%d dispatched=%d recorded_input=%d run=%s cause=%q", ceiling, firstIn, tc.remaining, estimate, calls.Load(), v.TokensIn, r.Status, r.TerminalCause)
+			if got := calls.Load(); got != tc.wantCalls {
+				t.Errorf("provider received %d dispatches; want %d", got, tc.wantCalls)
+			}
+			wantIn := firstIn + (tc.wantCalls-1)*secondIn
+			if v.TokensIn != wantIn || v.LLMCalls != tc.wantCalls {
+				t.Errorf("visit recorded %d input tokens across %d calls; want %d across %d", v.TokensIn, v.LLMCalls, wantIn, tc.wantCalls)
+			}
+			if tc.wantCalls == 2 {
+				if r.Status != store.RunSucceeded || v.Status != store.VisitSucceeded || v.Outcome != "clean" {
+					t.Errorf("within-remainder audit did not complete: run=%s visit=%s outcome=%q error=%q", r.Status, v.Status, v.Outcome, v.Error)
+				}
+				return
+			}
+			wantErr := fmt.Sprintf("budget_exceeded: request exceeds remaining input-token budget (limit %d)", ceiling)
+			if r.Status != store.RunFailed || r.TerminalCause != flow.LimitBudgetExceeded || v.Status != store.VisitError || v.Outcome != "" || v.Error != wantErr {
+				t.Errorf("want terminal input-budget stop: run=%s cause=%q visit=%s outcome=%q error=%q", r.Status, r.TerminalCause, v.Status, v.Outcome, v.Error)
+			}
+			var out map[string]any
+			must(t, json.Unmarshal(v.Outputs, &out))
+			want := map[string]any{"limit": flow.LimitBudgetExceeded, "step_id": audit, "input_token_limit": float64(ceiling)}
+			if !reflect.DeepEqual(out, want) {
+				t.Errorf("want typed input-budget details %v, got %s", want, v.Outputs)
+			}
+		})
+	}
+}
