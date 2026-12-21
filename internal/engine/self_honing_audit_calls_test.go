@@ -458,6 +458,11 @@ func TestAuditInputTokenBudgetAdmission(t *testing.T) {
 		wire     = `{"messages":[{"content":"continue the audit","role":"user"}],"model":"` + testModel + `","stream":false}`
 		estimate = (len(wire) + 3) / 4
 	)
+	// The fit case must fit both at admission and after recording the reply.
+	// Keep its remainder exactly equal to the estimate to test the boundary.
+	if secondIn > estimate {
+		t.Fatalf("invalid fit fixture: second reply reports %d input tokens, exceeding the %d-token remainder", secondIn, estimate)
+	}
 	for _, tc := range []struct {
 		name      string
 		remaining int
@@ -558,6 +563,9 @@ with open(result, 'w') as f:
 				t.Errorf("visit recorded %d input tokens across %d calls; want %d across %d", v.TokensIn, v.LLMCalls, wantIn, tc.wantCalls)
 			}
 			if tc.wantCalls == 2 {
+				if v.TokensIn > int64(ceiling) {
+					t.Errorf("within-remainder audit recorded %d input tokens above ceiling %d", v.TokensIn, ceiling)
+				}
 				if r.Status != store.RunSucceeded || v.Status != store.VisitSucceeded || v.Outcome != "clean" {
 					t.Errorf("within-remainder audit did not complete: run=%s visit=%s outcome=%q error=%q", r.Status, v.Status, v.Outcome, v.Error)
 				}
