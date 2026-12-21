@@ -2,6 +2,55 @@
 
 <!-- Written by ai-flow from its own records, newest entry first. Do not edit by hand: the whole file is regenerated. -->
 
+## 2026-12-14 to 2026-12-20
+
+This period focused on making self-audits safer and less wasteful: the shipped changes measure and bound audit context, reserve and account for input-token budgets across dispatches and retries, and report overruns honestly. That advances ai-flow’s goal of shipping verified improvements while reducing quota waste and preventing unbounded work. The next problem to fix is the recurring audit budget overruns shown in failed runs, by verifying that the new dispatch and accounting safeguards stop them in practice.
+
+### Shipped
+
+- [Measure self-honing audit context size with a bounded fixture](https://github.com/mauza/ai-flow/pull/94) (card self-improvement/measure-audit-context-size)
+- [Guard self-honing audit context size against regressions](https://github.com/mauza/ai-flow/pull/95) (card self-improvement/guard-audit-context-size-regressions)
+- [Stop audit investigation calls at the cumulative input-token ceiling](https://github.com/mauza/ai-flow/pull/96) (card self-improvement/enforce-audit-investigation-dispatch-limit)
+- [Verify observed stream usage is charged before audit retries](https://github.com/mauza/ai-flow/pull/97) (card self-improvement/verify-audit-retry-usage-accounting)
+- [Verify audit input-budget accounting across retries](https://github.com/mauza/ai-flow/pull/98) (card self-improvement/verify-audit-budget-retry-boundary)
+- [Make audit-budget fixture review reproducible with available tooling](https://github.com/mauza/ai-flow/pull/99) (card self-improvement/run-audit-budget-fixture-in-review-capable-runner)
+- [Reserve remaining audit input budget before dispatch](https://github.com/mauza/ai-flow/pull/100) (card self-improvement/enforce-audit-dispatch-input-reservation)
+- [Verify audit input reservation at the dispatch boundary](https://github.com/mauza/ai-flow/pull/101) (card self-improvement/verify-audit-dispatch-input-reservation)
+- [Report audit investigation budget overruns honestly](https://github.com/mauza/ai-flow/pull/102) (card self-improvement/report-audit-investigation-budget-overruns)
+
+### Failed runs, by cause
+
+- audit_audit: budget_exceeded: input-token limit # reached (1 run(s): r-aa5aab59db)
+- collect_failure: rate_limited: litellm.InternalServerError: InternalServerError: OpenAIException - Connection error. (1 run(s): r-cfe18ba9c0)
+- continuous_audit_audit: budget_exceeded: request exceeds remaining input-token budget (limit #) (2 run(s): r-515c131e06, r-b3a47a98da)
+- enforce_limit## → stuck: The offline regression reproduced the overrun: the audit dispatched four calls totaling # input tokens against a … (truncated) (1 run(s): r-6a0b7fbe0c)
+- repair_fixture## → stuck: The focused audit-budget tests passed in the Go-enabled repair runner. The only reported blocker was missing Go … (truncated) (1 run(s): r-6d89170c96)
+- verify_offline: flow token budget of # is used up (# used, cached tokens excluded) (1 run(s): r-9b71e2ea8c)
+
+### Stalled schedules (state when written)
+
+- hone-storymaps: No changes made. The newly created budget-overrun reporting task is already in flight, and the remaining actionable budget task is in retry cooldown; scheduling… (truncated)
+- storymap-self-improvement: no ready todo user tasks in storymap
+
+### Improvement ledger
+
+- [applied] Bound discovery to the affected contracts and test seams: Runs r-78a6f1baac, r-6d89170c96, and r-83bafb7ff2 spent disproportionate input context on narrowly scoped test or fixture work; r-f02828ea11 continued read-only discovery despite an explicit contract-mapping stopping point. The current instruction to look around has no scope or stopping condition. B… (truncated) (proposal imp-bf51a3e451 on preset:implement, hash cee36ca4bb -> 90d8ba33f0)
+- [insufficient evidence] Bound discovery to the affected contracts and test seams: frozen baseline has too few graded runs (proposal imp-bf51a3e451: graded runs 0 -> 0 (need 2 per cohort); success rate unknown -> unknown; targeted failure rate (unbounded-scoped-investigation) unknown -> unknown; mean tokens per graded run unknown -> unknown (usage known for 0 -> 0))
+- [applied] Cap repository investigation budgets and hand off partial findings: Runs r-9e634de8c4, r-8a673f4928, and r-8ad0086030 spent 17–32 model calls and 616,791–1,572,809 input tokens on bounded repository investigation. The existing scope and stopping guidance did not prevent this recurring overhead; explicit call and cumulative-input budgets with a partial-findings h… (truncated) (proposal imp-ef35370ce1 on planner:guidance, hash 64d32c8f16 -> 0a57b9feb7)
+- [kept] Cap repository investigation budgets and hand off partial findings: no metric regressed (proposal imp-ef35370ce1: graded runs 2 -> 2 (need 2 per cohort); success rate 0.00% -> 50.00%; targeted failure rate (unbounded-repository-investigation) 0.00% -> 0.00%; mean tokens per graded run 4837758.00 -> 740121.00 (usage known for 2 -> 2))
+- [shipped] Report audit investigation budget overruns honestly https://github.com/mauza/ai-flow/pull/102
+- [shipped] Measure audit dispatch estimate error at the input-budget boundary
+- [shipped] Verify audit input reservation at the dispatch boundary https://github.com/mauza/ai-flow/pull/101
+- [shipped] Reserve remaining audit input budget before dispatch https://github.com/mauza/ai-flow/pull/100
+- [shipped] Verify the audit verifier input-token dispatch limit
+- [shipped] Make audit-budget fixture review reproducible with available tooling https://github.com/mauza/ai-flow/pull/99
+- [shipped] Verify audit input-budget accounting across retries https://github.com/mauza/ai-flow/pull/98
+- [shipped] Verify observed stream usage is charged before audit retries https://github.com/mauza/ai-flow/pull/97
+- [shipped] Stop audit investigation calls at the cumulative input-token ceiling https://github.com/mauza/ai-flow/pull/96
+- [shipped] Guard self-honing audit context size against regressions https://github.com/mauza/ai-flow/pull/95
+- [shipped] Reduce demonstrated self-honing audit context overhead
+- [shipped] Measure self-honing audit context size with a bounded fixture https://github.com/mauza/ai-flow/pull/94
+
 ## 2026-12-07 to 2026-12-13
 
 This period shipped five story-map improvements that bound LLM calls and self-honing audit context, investigation, and verification, advancing the goal of safe, measurable self-improvement while reducing waste. The ledger reports that the audit investigation bound cut mean tokens per graded run from 254,432.50 to 65,720.50 with no measured regression, though that comparison covers only two runs per cohort. Several runs still stalled or failed because of missing operator evidence, timeouts, model errors, runner disk exhaustion, and inconclusive investigation. The biggest problem to fix next is making blocked work resolve or surface reliably, especially when a run depends on operator receipts or infrastructure.
