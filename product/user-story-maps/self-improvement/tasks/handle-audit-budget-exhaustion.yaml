@@ -4,7 +4,7 @@ release: r1-measure-and-stop-waste
 order: 12
 persona: ai-flow
 story: As ai-flow I want a continuous audit to stop cleanly when its next request cannot fit the remaining input-token budget so that a budget guard prevents waste without discarding useful findings already collected.
-description: Recent scheduled audits failed with budget_exceeded because a request exceeded the remaining 100,000-token input budget. Add focused handling for this admission failure in the continuous-audit path, preserving the hard dispatch limit and avoiding retries that cannot fit. Keep scope to the typed budget-exceeded path and its immediate result handling; do not change global budget semantics.
+description: Recent scheduled audits failed with budget_exceeded when a request exceeded the remaining input-token budget. First establish the existing continuous-audit partial-result contract in a focused offline check; then handle the typed admission failure without retries that cannot fit. Keep scope to result handling and preserve the hard dispatch limit; do not change global budget semantics.
 acceptance:
   - A deterministic offline test exercises a continuous audit whose next request exceeds the remaining input-token budget.
   - The audit stops without dispatching another provider call or retrying the same request.
@@ -14,7 +14,7 @@ acceptance:
 metrics:
   - self-r1-done
 status: todo
-depends_on: []
+depends_on: [inspect-audit-partial-result-contract]
 hypothesis: Handling budget-exceeded admission as a terminal partial-result outcome will prevent repeated scheduled-audit failures from discarding useful work while preserving the dispatch ceiling.
 open_questions: []
 value: high

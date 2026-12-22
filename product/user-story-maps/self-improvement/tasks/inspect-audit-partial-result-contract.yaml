@@ -1,0 +1,23 @@
+title: Establish the continuous-audit partial-result contract at budget rejection
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 14
+persona: ai-flow
+story: As ai-flow I want the existing continuous-audit result contract verified at budget rejection so that any exhaustion handling preserves findings without inventing new output semantics.
+description: Recent scheduled audits failed when a request exceeded the remaining input-token budget, and the proposed follow-up depends on knowing how completed findings are represented. Inspect only the continuous-audit result types and their focused offline tests, then add a small scripted fixture that records the current behavior when a subsequent request is rejected. Do not implement new result handling in this task.
+acceptance:
+  - A focused offline fixture scripts one successful audit response followed by rejection of a request that cannot fit the remaining input-token budget.
+  - The fixture records the exact existing terminal status and whether prior findings are preserved, without changing the result contract.
+  - The fixture asserts no provider dispatch occurs after budget rejection and has an explicit timeout.
+  - The focused test uses no live provider calls and passes.
+  - The outcome note identifies the concrete result type or handling path that a follow-up implementation must use.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: A narrow fixture of the current contract will let the budget-exhaustion follow-up preserve completed findings while maintaining honest terminal reporting.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ""
