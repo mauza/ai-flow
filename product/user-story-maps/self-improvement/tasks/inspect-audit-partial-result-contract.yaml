@@ -4,20 +4,21 @@ release: r1-measure-and-stop-waste
 order: 14
 persona: ai-flow
 story: As ai-flow I want the existing continuous-audit result contract verified at budget rejection so that any exhaustion handling preserves findings without inventing new output semantics.
-description: Recent scheduled audits failed when a request exceeded the remaining input-token budget, and the proposed follow-up depends on knowing how completed findings are represented. Inspect only the continuous-audit result types and their focused offline tests, then add a small scripted fixture that records the current behavior when a subsequent request is rejected. Do not implement new result handling in this task.
+description: The prior investigation exceeded its 300,000-token budget after 14 calls and failed before recording the result contract. Re-scope to the continuous-audit result types and existing focused tests only; do not run a broad repository audit or live provider calls. If the contract cannot be established within the focused scope, record the exact evidence and stop.
 acceptance:
-  - A focused offline fixture scripts one successful audit response followed by rejection of a request that cannot fit the remaining input-token budget.
-  - The fixture records the exact existing terminal status and whether prior findings are preserved, without changing the result contract.
-  - The fixture asserts no provider dispatch occurs after budget rejection and has an explicit timeout.
-  - The focused test uses no live provider calls and passes.
-  - The outcome note identifies the concrete result type or handling path that a follow-up implementation must use.
+  - A focused offline check scripts one successful audit response followed by rejection of a request that cannot fit the remaining input-token budget.
+  - The check records the exact existing terminal status and whether prior findings are preserved, without changing the result contract.
+  - The check asserts no provider dispatch occurs after budget rejection and has an explicit timeout.
+  - The focused check uses no live provider calls and passes.
+  - The outcome note identifies the concrete result type or handling path needed by a follow-up implementation.
+  - Investigation stays within eight model calls and 100,000 cumulative input tokens; stop and record partial evidence if either bound is reached.
 metrics:
   - self-r1-done
 status: todo
 depends_on: []
-hypothesis: A narrow fixture of the current contract will let the budget-exhaustion follow-up preserve completed findings while maintaining honest terminal reporting.
+hypothesis: A narrowly scoped offline check of the existing result path will identify how to preserve completed findings after budget rejection without repeating an unbounded investigation.
 open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ""
+outcome_note: "The previous run r-ef9d3f0224 exceeded its 300,000-token budget after 14 calls and did not establish the contract. This re-scope limits investigation to the specific result types and focused offline tests."
