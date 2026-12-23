@@ -25,13 +25,32 @@ import (
 	"github.com/mauza/ai-flow/internal/store"
 )
 
+type auditCallCase struct {
+	name           string
+	work, upstream int
+}
+
 func TestSelfHoningAuditCallBoundFixture(t *testing.T) {
+	const shippedCap = 16
+	testContinuousAuditCallBound(t, shippedCap, false, []auditCallCase{
+		{"exhausted", 17, 16},
+		{"completed", 3, 3},
+	})
+}
+
+func TestContinuousAuditConfiguredCallLimit(t *testing.T) {
+	testContinuousAuditCallBound(t, 2, true, []auditCallCase{
+		{"over_limit", 3, 2},
+		{"below_limit", 1, 1},
+	})
+}
+
+func testContinuousAuditCallBound(t *testing.T, wantCap int, overrideCap bool, cases []auditCallCase) {
+	t.Helper()
 	const (
-		wantCap     = 16
-		fakeCeiling = 17 // Independent of the catalog cap.
-		audit       = "sweep_audit"
-		projectMap  = "SQLite takes an exclusive lock before enabling WAL."
-		mapCommit   = "abc1234"
+		audit      = "sweep_audit"
+		projectMap = "SQLite takes an exclusive lock before enabling WAL."
+		mapCommit  = "abc1234"
 	)
 	type candidate struct {
 		Key   string `json:"key"`
@@ -43,15 +62,12 @@ func TestSelfHoningAuditCallBoundFixture(t *testing.T) {
 		{"quota-reset", "Report quota reset", "The harness reported a 40-minute reset but the display showed zero; inspect quota.go and verify with go test -run TestResetTime."},
 		{"stale-summary", "Refresh stale summary", "A report kept the old status after reconciliation; inspect summary.go and verify with go test -run TestRefreshStatus."},
 	}
-	for _, tc := range []struct {
-		name           string
-		work, upstream int
-	}{
-		{"exhausted", wantCap + 1, wantCap},
-		{"completed", 3, 3},
-	} {
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
+			if overrideCap {
+				h.cfg.Catalog.Templates["continuous-audit"].Nodes["audit"].LLM.Limits.ModelCalls = new(wantCap)
+			}
 			// No real telemetry, checkout, model provider, or task creation.
 			h.cfg.Env.Metrics.URL = ""
 			h.cfg.Projects["sandbox"].Spec.Repo = ""
@@ -96,14 +112,15 @@ func TestSelfHoningAuditCallBoundFixture(t *testing.T) {
 				t.Errorf("resolved %s model-call cap = %d; want %d", audit, cap, wantCap)
 			}
 
-			// Reserve the final candidate for request tc.work: request 3 on
-			// completion, request 17 (which must not reach the provider) on exhaustion.
-			// The intervening null replies represent tracing without new evidence.
+			// The configured-cap cases have no proposals; the shipped-cap cases
+			// reserve the final candidate for the last scripted request.
 			replies := make([]*candidate, tc.work)
-			for i := range proposals[:len(proposals)-1] {
-				replies[i] = &proposals[i]
+			if !overrideCap {
+				for i := range proposals[:len(proposals)-1] {
+					replies[i] = &proposals[i]
+				}
+				replies[tc.work-1] = &proposals[len(proposals)-1]
 			}
-			replies[tc.work-1] = &proposals[len(proposals)-1]
 			contents := make([][]byte, len(replies))
 			for i, reply := range replies {
 				b, err := json.Marshal(reply)
@@ -119,7 +136,7 @@ func TestSelfHoningAuditCallBoundFixture(t *testing.T) {
 			var calls atomic.Int32
 			mux.HandleFunc("POST /llm/v1/chat/completions", func(w http.ResponseWriter, _ *http.Request) {
 				call := int(calls.Add(1))
-				if call > fakeCeiling || call > len(contents) {
+				if call > len(contents) {
 					http.Error(w, "fixture script exhausted", http.StatusBadRequest)
 					return
 				}
@@ -131,10 +148,15 @@ func TestSelfHoningAuditCallBoundFixture(t *testing.T) {
 			defer srv.Close()
 			h.cfg.Env.Server.PodURL = srv.URL
 
-			// Fake pi drives the real shim and builds the result from the replies.
+			// Fake pi drives the real shim with a fixed request count, ignoring
+			// prompt guidance and building the result only after all replies arrive.
+			outcome := "proposed"
+			outputs := map[string]any{"project_map": projectMap, "map_commit": mapCommit}
+			if overrideCap {
+				outcome, outputs = "clean", map[string]any{}
+			}
 			result, err := json.Marshal(map[string]any{
-				"outcome": "proposed", "summary": "Audit fixture completed",
-				"outputs": map[string]any{"project_map": projectMap, "map_commit": mapCommit},
+				"outcome": outcome, "summary": "Audit fixture completed", "outputs": outputs,
 			})
 			must(t, err)
 			work := t.TempDir()
@@ -160,17 +182,12 @@ for i in range(1, %d + 1):
         proposal = json.loads(json.load(response)['choices'][0]['message']['content'])
     if proposal is not None:
         proposals.append(proposal)
-        if len(proposals) == %d:
-            if i != %d:
-                raise SystemExit(f'fixture script completed at unexpected request {i}')
-            break
-else:
-    raise SystemExit('fixture call ceiling reached without evidence')
 completed = json.loads(%q)
-completed['outputs']['proposals'] = proposals
+if proposals:
+    completed['outputs']['proposals'] = proposals
 with open(result, 'w') as f:
     json.dump(completed, f)
-`, fakeCeiling, len(proposals), tc.work, string(result))), 0o700))
+`, tc.work, string(result))), 0o700))
 			t.Setenv("AI_FLOW_PI", pi)
 			t.Setenv(runner.EnvPodURL, srv.URL)
 			t.Setenv(runner.EnvLaunchToken, token)
@@ -206,7 +223,7 @@ with open(result, 'w') as f:
 			if r.Status == store.RunSucceeded {
 				stop = "completed"
 			}
-			t.Logf("attempted=%d fake_model_calls=%d configured_cap=%d fake_ceiling=%d stop=%q visit_error=%q", attempts, dispatched, cap, fakeCeiling, stop, v.Error)
+			t.Logf("attempted=%d fake_model_calls=%d configured_cap=%d stop=%q visit_error=%q", attempts, dispatched, cap, stop, v.Error)
 			if tc.work > wantCap {
 				wantErr := fmt.Sprintf("budget_exceeded: model-call limit %d reached", wantCap)
 				if v.Status != store.VisitError || v.Outcome != "" || v.Error != wantErr {
@@ -231,8 +248,11 @@ with open(result, 'w') as f:
 				return
 			}
 
-			if r.Status != store.RunSucceeded || v.Status != store.VisitSucceeded || v.Outcome != "proposed" {
+			if r.Status != store.RunSucceeded || v.Status != store.VisitSucceeded || v.Outcome != outcome {
 				t.Fatalf("under-cap audit did not complete: run=%s visit=%s outcome=%q error=%q (path: %s)", r.Status, v.Status, v.Outcome, v.Error, h.path(r.ID))
+			}
+			if overrideCap {
+				return
 			}
 			system := read("system.md")
 			for _, evidence := range []string{"## Project map", projectMap, "git diff --stat " + mapCommit + "..HEAD", "## Fleet evidence (7d)", proposals[0].Body, proposals[1].Body} {
