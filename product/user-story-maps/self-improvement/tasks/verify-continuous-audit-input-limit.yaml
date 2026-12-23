@@ -1,0 +1,22 @@
+title: Verify scheduled continuous audits enforce the configured input-token limit
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 16
+persona: ai-flow
+story: As ai-flow I want the scheduled continuous-audit path verified against its configured input-token limit so that repeated budget-exceeded failures are distinguished from expected admission rejection.
+description: Scheduled continuous audits have repeatedly failed on input-token budget rejection despite shipped dispatch reservation, accounting, and reporting safeguards. Use a small scripted offline fixture to verify that the continuous-audit configuration reaches the dispatch boundary and rejects an over-limit request without another provider launch. Do not duplicate the shipped reservation/accounting tests or claim the byte-based estimate is an exact tokenizer.
+acceptance:
+  - A focused offline fixture exercises the continuous-audit path with a small configured input-token limit and a request that cannot fit the remaining budget.
+  - The fixture asserts typed budget rejection and no provider dispatch after rejection.
+  - A fitting request is admitted, and the observed recorded input remains within the fixture's configured ceiling.
+  - The test has an explicit timeout, uses no live provider calls, and is scoped to configuration propagation through the continuous-audit path.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: A focused configuration-to-dispatch fixture will reveal whether scheduled audits use the shipped admission safeguards and prevent regressions in that wiring.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ""

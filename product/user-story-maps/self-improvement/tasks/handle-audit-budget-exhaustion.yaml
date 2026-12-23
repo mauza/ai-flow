@@ -13,11 +13,11 @@ acceptance:
   - Existing hard input-token dispatch limits and budget-exceeded reporting remain intact.
 metrics:
   - self-r1-done
-status: todo
+status: blocked
 depends_on: []
 hypothesis: Handling budget-exceeded admission as a terminal partial-result outcome will prevent repeated scheduled-audit failures from discarding useful work while preserving the dispatch ceiling.
 open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: "The prior prerequisite investigation exceeded its call and token bounds; this task remains independently schedulable and must first verify the existing result contract within its own focused offline scope."
+outcome_note: "Attempt-exhausted after two failures: run r-5b28b9d535 used all 8 model calls in initial investigation and failed before handing off partial evidence. Do not retry unchanged; a smaller bounded verification path is now tracked separately."

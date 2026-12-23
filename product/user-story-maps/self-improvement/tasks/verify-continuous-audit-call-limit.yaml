@@ -1,0 +1,22 @@
+title: Verify continuous audits stop at their configured model-call limit
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 15
+persona: ai-flow
+story: As ai-flow I want the continuous-audit call limit verified at its execution boundary so that scheduled audits cannot consume unbounded model calls when investigation instructions are ignored.
+description: Recent audit grades show work exceeding stated investigation call bounds, including eight calls exhausted before useful evidence was handed off. Verify with a focused offline fixture that the continuous-audit runtime enforces the configured model-call limit, rather than relying on prompt instructions. Do not broaden into token accounting or change the limit value.
+acceptance:
+  - A scripted offline fixture configures a small model-call limit and demonstrates that no call beyond the limit is dispatched.
+  - The fixture asserts the resulting terminal status or limit signal using the existing contract.
+  - A below-limit case completes normally, and the fixture uses no live provider calls.
+  - The test has an explicit timeout and stays scoped to continuous-audit call-limit wiring and enforcement.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: A boundary fixture will establish whether continuous-audit runtime enforcement matches its configured call limit and prevent repeated call-limit exhaustion.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ""
