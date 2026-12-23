@@ -4,7 +4,7 @@ release: r1-measure-and-stop-waste
 order: 14
 persona: ai-flow
 story: As ai-flow I want the existing continuous-audit result contract verified at budget rejection so that any exhaustion handling preserves findings without inventing new output semantics.
-description: The prior investigation exceeded its 300,000-token budget after 14 calls and failed before recording the result contract. Re-scope to the continuous-audit result types and existing focused tests only; do not run a broad repository audit or live provider calls. If the contract cannot be established within the focused scope, record the exact evidence and stop.
+description: "Repeated focused attempts failed before establishing the result contract: r-ef9d3f0224 exceeded a 300,000-token budget after 14 calls, and r-cf9ff6f08c used 99,681 input tokens across six calls before exceeding a 100,000-token budget. Further unchanged investigation is not scheduler-actionable; retain this card as blocked pending a smaller externally actionable evidence path."
 acceptance:
   - A focused offline check scripts one successful audit response followed by rejection of a request that cannot fit the remaining input-token budget.
   - The check records the exact existing terminal status and whether prior findings are preserved, without changing the result contract.
@@ -14,11 +14,11 @@ acceptance:
   - Investigation stays within eight model calls and 100,000 cumulative input tokens; stop and record partial evidence if either bound is reached.
 metrics:
   - self-r1-done
-status: todo
+status: blocked
 depends_on: []
 hypothesis: A narrowly scoped offline check of the existing result path will identify how to preserve completed findings after budget rejection without repeating an unbounded investigation.
 open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: "The previous run r-ef9d3f0224 exceeded its 300,000-token budget after 14 calls and did not establish the contract. This re-scope limits investigation to the specific result types and focused offline tests."
+outcome_note: "Attempt-exhausted after repeated failures: r-ef9d3f0224 used 14 calls and 277,851 recorded input tokens; r-cf9ff6f08c used 99,681 input tokens across six calls and still exceeded the remaining 100,000-token budget. The specified investigation bounds were not viable in the supplied runs; do not retry unchanged."
