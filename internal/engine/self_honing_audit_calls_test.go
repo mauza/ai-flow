@@ -604,3 +604,115 @@ with open(result, 'w') as f:
 		})
 	}
 }
+
+func TestScheduledContinuousAuditInputLimit(t *testing.T) {
+	const (
+		audit   = "sweep_audit"
+		ceiling = 512
+	)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	h := newHarness(t)
+	h.ctx = ctx
+	h.cfg.Env.Metrics.URL = ""
+	h.cfg.Projects["sandbox"].Spec.Repo = ""
+	h.cfg.Catalog.Templates["continuous-audit"].Nodes["audit"].LLM.Limits.InputTokens = new(ceiling)
+
+	var calls atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /chat/completions", func(w http.ResponseWriter, _ *http.Request) {
+		in := 1
+		if calls.Add(1) == 1 {
+			in = 256
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":"continue"}}],"usage":{"prompt_tokens":%d,"completion_tokens":1}}`, in)
+	})
+	provider := httptest.NewServer(mux)
+	defer provider.Close()
+	for name := range h.cfg.Env.LLM.Upstreams {
+		h.cfg.Env.LLM.Upstreams[name] = config.Upstream{BaseURL: provider.URL}
+	}
+	signer := grant.New([]byte("test-signing-key"))
+	srv := httptest.NewServer(broker.New(h.cfg, h.st, h.e, signer, nil, hub.New(), nil, nil).Handler())
+	defer srv.Close()
+	h.cfg.Env.Server.PodURL = srv.URL
+
+	// Seed the scheduler's task and the planner's saved template invocation.
+	must(t, h.st.CreateTask(ctx, &store.Task{
+		ID: "t-audit", Source: "schedule", Title: "Audit fleet failures",
+		Body: "Use template/continuous-audit.", Project: "sandbox",
+	}))
+	_, err := h.st.SaveFlow(ctx, &store.FlowVersion{Name: "f", Project: "sandbox", TaskID: "t-audit", YAML: header + `  start: sweep
+  nodes:
+    sweep:
+      uses: template/continuous-audit
+      model: ` + testModel + `
+      next: { created: $success, clean: $success }
+`})
+	must(t, err)
+	r, err := h.e.CreateRun(ctx, "f", 0, "t-audit")
+	must(t, err)
+	h.ticks(3)
+	v, err := h.st.LastVisit(ctx, r.ID)
+	must(t, err)
+	if v == nil || v.Node != audit || v.LaunchState != "launched" {
+		t.Fatalf("expected launched %s, got %+v (path: %s)", audit, v, h.path(r.ID))
+	}
+	token, err := signer.Mint(grant.Claims{Kind: "launch", Run: r.ID, Seq: v.Seq}, time.Minute)
+	must(t, err)
+
+	// The second payload estimates roughly 375 tokens: below the full cap,
+	// but well above the remainder after the first reply reports usage.
+	work := t.TempDir()
+	pi := filepath.Join(work, "fake-pi")
+	must(t, os.WriteFile(pi, []byte(`#!/usr/bin/env python3
+import json, os, urllib.request
+result = os.environ['AI_FLOW_RESULT']
+with open(os.path.join(os.environ['PI_CODING_AGENT_DIR'], 'models.json')) as f:
+    url = json.load(f)['providers']['ai-flow']['baseUrl']
+def send(content):
+    request = urllib.request.Request(url + '/chat/completions',
+        data=json.dumps({'messages': [{'role': 'user', 'content': content}]}).encode(),
+        headers={'Content-Type': 'application/json'})
+    with urllib.request.urlopen(request, timeout=2) as response:
+        return json.load(response)
+used = send('start the audit')['usage']['prompt_tokens']
+with open(result + '.before-second', 'x') as f:
+    json.dump(used, f)
+send('x' * 1450)
+with open(result, 'w') as f:
+    json.dump({'outcome': 'clean', 'summary': 'Audit completed', 'outputs': {}}, f)
+`), 0o700))
+	t.Setenv("AI_FLOW_PI", pi)
+	t.Setenv(runner.EnvPodURL, srv.URL)
+	t.Setenv(runner.EnvLaunchToken, token)
+	t.Setenv(runner.EnvWorkDir, work)
+	must(t, runner.Main(ctx))
+	h.ticks(3)
+
+	marker, err := os.ReadFile(filepath.Join(work, "flow", "result.json.before-second"))
+	must(t, err)
+	var observed int64
+	must(t, json.Unmarshal(marker, &observed))
+	r = h.run(r.ID)
+	v, err = h.st.GetVisit(ctx, r.ID, v.Seq)
+	must(t, err)
+	t.Logf("ceiling=%d first_reply_input=%d recorded_input=%d dispatches=%d status=%s cause=%q", ceiling, observed, v.TokensIn, calls.Load(), r.Status, r.TerminalCause)
+	if got := calls.Load(); got != 1 {
+		t.Errorf("provider received %d dispatches; want only the fitting request to be dispatched", got)
+	}
+	if v.TokensIn != observed || v.TokensIn <= 0 || v.TokensIn >= ceiling {
+		t.Errorf("visit recorded %d input tokens; want first reply usage %d, positive and below ceiling %d", v.TokensIn, observed, ceiling)
+	}
+	wantErr := fmt.Sprintf("%s: request exceeds remaining input-token budget (limit %d)", flow.LimitBudgetExceeded, ceiling)
+	if r.Status != store.RunFailed || r.TerminalCause != flow.LimitBudgetExceeded || v.Status != store.VisitError || v.Error != wantErr {
+		t.Errorf("want terminal admission rejection %q: run=%s cause=%q visit=%s error=%q", wantErr, r.Status, r.TerminalCause, v.Status, v.Error)
+	}
+	var out map[string]any
+	must(t, json.Unmarshal(v.Outputs, &out))
+	want := map[string]any{"limit": flow.LimitBudgetExceeded, "step_id": audit, "input_token_limit": float64(ceiling)}
+	if !reflect.DeepEqual(out, want) {
+		t.Errorf("want typed input-budget rejection %v, got %s", want, v.Outputs)
+	}
+}
