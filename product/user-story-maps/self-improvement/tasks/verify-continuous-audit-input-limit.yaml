@@ -12,11 +12,9 @@ acceptance:
   - The test has an explicit timeout, uses no live provider calls, and is scoped to configuration propagation through the continuous-audit path.
 metrics:
   - self-r1-done
-status: todo
-depends_on: []
+status: done
 hypothesis: A focused configuration-to-dispatch fixture will reveal whether scheduled audits use the shipped admission safeguards and prevent regressions in that wiring.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ""
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/106

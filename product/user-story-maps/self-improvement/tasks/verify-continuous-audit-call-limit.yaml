@@ -12,11 +12,9 @@ acceptance:
   - The test has an explicit timeout and stays scoped to continuous-audit call-limit wiring and enforcement.
 metrics:
   - self-r1-done
-status: todo
-depends_on: []
+status: done
 hypothesis: A boundary fixture will establish whether continuous-audit runtime enforcement matches its configured call limit and prevent repeated call-limit exhaustion.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ""
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/105
