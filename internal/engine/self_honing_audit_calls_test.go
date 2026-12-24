@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -606,11 +607,34 @@ with open(result, 'w') as f:
 }
 
 func TestScheduledContinuousAuditInputLimit(t *testing.T) {
+	const childEnv = "AI_FLOW_SCHEDULED_AUDIT_FIXTURE_CHILD"
+	if os.Getenv(childEnv) != "1" {
+		// A context inside the fixture cannot interrupt store setup or server
+		// cleanup. Bound the whole test in a child, with time to print Go's
+		// timeout stack trace before the parent kills it as a backstop.
+		bin, err := os.Executable()
+		must(t, err)
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, bin, "-test.run=^TestScheduledContinuousAuditInputLimit$", "-test.timeout=15s", "-test.v")
+		cmd.Env = append(os.Environ(), childEnv+"=1")
+		cmd.WaitDelay = time.Second
+		out, err := cmd.CombinedOutput()
+		if ctx.Err() != nil {
+			t.Fatalf("scheduled audit fixture timed out: %v\n%s", ctx.Err(), out)
+		}
+		if err != nil {
+			t.Fatalf("scheduled audit fixture failed: %v\n%s", err, out)
+		}
+		t.Logf("scheduled audit fixture output:\n%s", out)
+		return
+	}
+
 	const (
 		audit   = "sweep_audit"
 		ceiling = 512
 	)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	h := newHarness(t)
 	h.ctx = ctx
