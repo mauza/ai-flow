@@ -13,7 +13,7 @@ acceptance:
 metrics:
   - self-r1-done
 status: todo
-depends_on: []
+depends_on: [enforce-audit-trace-step-dispatch-limits]
 hypothesis: A direct scheduled-trace dispatch fixture will catch a gap between declared audit work limits and actual provider calls before it recurs in production runs.
 open_questions: []
 value: high
