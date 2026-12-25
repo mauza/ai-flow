@@ -1,0 +1,22 @@
+title: Enforce dispatch limits on the scheduled audit trace step
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 15
+persona: ai-flow
+story: As ai-flow I want the scheduled audit trace step to enforce its declared model-call and input-token limits at dispatch so that investigation cannot overrun its work budget when prompt instructions are ignored.
+description: A recent scheduled audit input-limit verification run recorded 18 model calls and 439198 input tokens in its trace step despite an eight-call instruction. Establish whether those limits are configured as runtime dispatch limits on the step; wire the supported limits at the narrowest configuration seam if they are not. Do not add another prompt-only instruction or duplicate existing broker accounting and reservation coverage.
+acceptance:
+  - The scheduled audit trace step has explicit runtime-enforced model-call and cumulative input-token limits, not only prompt instructions.
+  - A focused offline fixture demonstrates dispatch stops at each configured limit and makes no subsequent provider call.
+  - Existing reservation, retry-accounting, and typed budget-exceeded behavior remain unchanged.
+  - The focused test uses scripted usage, has an explicit timeout, and requires no live provider calls.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: Applying supported dispatch limits to the scheduled audit trace step will prevent the instruction-versus-runtime overrun seen in recent grades.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ""

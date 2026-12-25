@@ -1,0 +1,22 @@
+title: Verify scheduled audit trace limits through dispatch
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 16
+persona: ai-flow
+story: As ai-flow I want a bounded fixture to verify scheduled audit trace limits at the provider-dispatch boundary so that regressions cannot let a trace step exceed its configured work budget.
+description: Recent grades show a scheduled audit trace step using 18 model calls and 439198 input tokens despite an eight-call instruction. Add a narrow offline fixture that exercises the scheduled trace step's configured runtime limits through the real dispatch path. Keep the test separate from existing reservation and retry-accounting fixtures, and do not assert exact tokenizer behavior.
+acceptance:
+  - A scripted scheduled-audit trace fixture configures finite model-call and input-token dispatch limits.
+  - Assertions prove no call is dispatched after the model-call ceiling and no request is admitted when it cannot fit the remaining input-token budget.
+  - The fixture checks typed budget rejection and a successful case that completes within both limits.
+  - The focused test has an explicit timeout, requires no live provider calls, and does not duplicate existing reservation or retry-accounting assertions.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: A direct scheduled-trace dispatch fixture will catch a gap between declared audit work limits and actual provider calls before it recurs in production runs.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ""
