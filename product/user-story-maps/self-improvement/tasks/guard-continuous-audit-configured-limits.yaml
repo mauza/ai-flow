@@ -12,11 +12,9 @@ acceptance:
   - The test uses no live provider calls and passes with the repository's focused Go test command.
 metrics:
   - self-r1-done
-status: todo
-depends_on: []
+status: done
 hypothesis: A configuration-level regression test will catch accidental removal or misplacement of the embedded audit limits before scheduled runs can overrun them.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ""
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/107

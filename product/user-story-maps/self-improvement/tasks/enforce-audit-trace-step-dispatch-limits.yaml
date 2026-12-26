@@ -12,11 +12,11 @@ acceptance:
   - The focused test uses scripted usage, has an explicit timeout, and requires no live provider calls.
 metrics:
   - self-r1-done
-status: todo
+status: blocked
 depends_on: []
 hypothesis: Applying supported dispatch limits to the scheduled audit trace step will prevent the instruction-versus-runtime overrun seen in recent grades.
 open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ""
+outcome_note: "Attempt-exhausted after two failed attempts. Independent reviews found the fixture only verified sweep_audit and did not establish that it was the reported scheduled trace step; it also treated existing 16/400000 limits as expected rather than proving intended step limits. Blocked pending an evidence-backed identification of the concrete trace step and intended caps. Do not retry the broad implementation unchanged or duplicate the existing continuous-audit configuration guard."

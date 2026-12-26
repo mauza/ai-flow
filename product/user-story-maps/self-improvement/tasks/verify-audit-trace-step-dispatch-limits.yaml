@@ -12,11 +12,11 @@ acceptance:
   - The focused test has an explicit timeout, requires no live provider calls, and does not duplicate existing reservation or retry-accounting assertions.
 metrics:
   - self-r1-done
-status: todo
+status: blocked
 depends_on: [enforce-audit-trace-step-dispatch-limits]
 hypothesis: A direct scheduled-trace dispatch fixture will catch a gap between declared audit work limits and actual provider calls before it recurs in production runs.
 open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ""
+outcome_note: "Blocked on enforce-audit-trace-step-dispatch-limits: the intended scheduled trace step and its runtime caps have not been established. Resume only after that prerequisite identifies the concrete step and limits; do not duplicate existing continuous-audit dispatch coverage."
