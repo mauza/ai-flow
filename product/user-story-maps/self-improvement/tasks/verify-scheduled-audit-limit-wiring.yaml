@@ -12,11 +12,9 @@ acceptance:
   - The test has explicit time bounds, uses no live provider calls, and does not duplicate retry or reservation accounting coverage.
 metrics:
   - self-r1-done
-status: todo
-depends_on: []
+status: done
 hypothesis: Verifying scheduled routing to dispatch will expose wiring gaps that seeded engine invocation fixtures cannot detect.
-open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ""
+outcome_note: Shipped via https://github.com/mauza/ai-flow/pull/108
