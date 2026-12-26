@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,6 +29,13 @@ import (
 )
 
 func TestScheduledAuditLimitWiring(t *testing.T) {
+	// The runner kills the harness on a hard stop, so assert the exact HTTP
+	// response separately from result delivery, using a fresh run for each.
+	t.Run("dispatch", func(t *testing.T) { verifyScheduledAuditLimits(t, false) })
+	t.Run("result", func(t *testing.T) { verifyScheduledAuditLimits(t, true) })
+}
+
+func verifyScheduledAuditLimits(t *testing.T, reportResult bool) {
 	const (
 		project      = "sandbox"
 		schedule     = "daily-audit"
@@ -36,11 +45,12 @@ func TestScheduledAuditLimitWiring(t *testing.T) {
 	for _, tc := range []struct {
 		name                  string
 		calls, input, allowed int
-		rejection             string
+		rejection, outputKey  string
+		ceiling               int
 	}{
-		{"model_calls", 3, 4096, 3, "model-call limit 3 reached"},
+		{"model_calls", 3, 4096, 3, "model-call limit 3 reached", "model_call_limit", 3},
 		// Each small request fits on its own; two completed replies spend 512 tokens.
-		{"input_tokens", 10, 512, 2, "input-token limit 512 reached"},
+		{"input_tokens", 10, 512, 2, "input-token limit 512 reached", "input_token_limit", 512},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
@@ -172,39 +182,100 @@ spec:
 				t.Fatalf("expected launched audit visit for %s, got visit %+v and launch %+v", run.ID, v, launch.spec)
 			}
 
-			// Stand in for the pod and its agent, but exchange the real launch grant
-			// and feed the broker's bundle unmodified to the runner's dispatch shim.
 			token, err := signer.Mint(grant.Claims{Kind: "launch", Run: run.ID, Seq: v.Seq, Node: audit}, time.Minute)
 			must(err)
-			var bundle protocol.Bundle
-			status := postScheduledAuditJSON(t, ctx, pod.URL+"/v1/exchange", token, nil, &bundle)
-			if status != http.StatusOK || bundle.RunID != run.ID || bundle.Seq != v.Seq || bundle.Node != audit || bundle.LLM == nil {
-				t.Fatalf("expected broker bundle for %s/%s visit %d, got HTTP %d for %s/%s visit %d (LLM present: %t)", run.ID, audit, v.Seq, status, bundle.RunID, bundle.Node, bundle.Seq, bundle.LLM != nil)
-			}
-			shim := runner.NewShim(bundle.LLM, bundle.Grant)
-			url, err := shim.Start()
-			must(err)
-			t.Cleanup(shim.Close)
-			const payload = `{"messages":[{"role":"user","content":"Continue the audit"}]}`
-			for call := 1; call <= tc.allowed+1; call++ {
-				var reply struct {
-					Choices []struct{ Message struct{ Content string } }
-					Error   struct{ Type, Message string }
+			if reportResult {
+				runScheduledAuditAgent(t, ctx, pod.URL, token, tc.allowed)
+				e.Tick(ctx)
+				finished, err := st.LastVisit(ctx, run.ID)
+				must(err)
+				if finished == nil || finished.Seq != v.Seq || finished.Node != audit {
+					t.Fatalf("want the launched %s visit (seq %d) to remain last; got %+v", audit, v.Seq, finished)
 				}
-				status := postScheduledAuditJSON(t, ctx, url+"/chat/completions", "", strings.NewReader(payload), &reply)
-				if call <= tc.allowed {
-					if status != http.StatusOK || len(reply.Choices) != 1 || reply.Choices[0].Message.Content != fmt.Sprintf("audit reply %d", call) {
-						t.Fatalf("call %d: want successful scripted reply, got HTTP %d %+v", call, status, reply)
-					}
-				} else if status != http.StatusTooManyRequests || reply.Error.Type != flow.LimitBudgetExceeded || reply.Error.Message != tc.rejection {
-					t.Errorf("call %d: want typed %s rejection %q, got HTTP %d %+v", call, flow.LimitBudgetExceeded, tc.rejection, status, reply)
+				v = finished
+				run, err = st.GetRun(ctx, run.ID)
+				must(err)
+				wantErr := flow.LimitBudgetExceeded + ": " + tc.rejection
+				if v.Status != store.VisitError || v.Outcome != "" || v.Error != wantErr ||
+					run.Status != store.RunFailed || run.TerminalCause != flow.LimitBudgetExceeded {
+					t.Errorf("want terminal rejection %q: visit=%s outcome=%q error=%q, run=%s cause=%q", wantErr, v.Status, v.Outcome, v.Error, run.Status, run.TerminalCause)
 				}
+				var outputs map[string]any
+				must(json.Unmarshal(v.Outputs, &outputs))
+				want := map[string]any{"limit": flow.LimitBudgetExceeded, "step_id": audit, tc.outputKey: float64(tc.ceiling)}
+				if !reflect.DeepEqual(outputs, want) {
+					t.Errorf("want persisted typed limit outputs %v, got %v", want, outputs)
+				}
+				t.Logf("persisted visit=%s run=%s cause=%q outputs=%v", v.Status, run.Status, run.TerminalCause, outputs)
+			} else {
+				checkScheduledAuditDispatch(t, ctx, pod.URL, token, run.ID, v.Seq, audit, tc.allowed, tc.rejection)
 			}
 			if got := int(auditCalls.Load()); got != tc.allowed {
 				t.Errorf("fake provider received %d audit requests, want exactly %d", got, tc.allowed)
 			}
 			t.Logf("%s: %d provider requests after %d attempts (ceiling: %s)", audit, auditCalls.Load(), tc.allowed+1, tc.rejection)
 		})
+	}
+}
+
+func checkScheduledAuditDispatch(t *testing.T, ctx context.Context, podURL, token, runID string, seq int, audit string, allowed int, rejection string) {
+	t.Helper()
+	// Exchange the real launch grant and give the shim the bundle unmodified.
+	var bundle protocol.Bundle
+	status := postScheduledAuditJSON(t, ctx, podURL+"/v1/exchange", token, nil, &bundle)
+	if status != http.StatusOK || bundle.RunID != runID || bundle.Seq != seq || bundle.Node != audit || bundle.LLM == nil {
+		t.Fatalf("expected broker bundle for %s/%s visit %d, got HTTP %d for %s/%s visit %d (LLM present: %t)", runID, audit, seq, status, bundle.RunID, bundle.Node, bundle.Seq, bundle.LLM != nil)
+	}
+	shim := runner.NewShim(bundle.LLM, bundle.Grant)
+	url, err := shim.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(shim.Close)
+	const payload = `{"messages":[{"role":"user","content":"Continue the audit"}]}`
+	for call := 1; call <= allowed+1; call++ {
+		var reply struct {
+			Choices []struct{ Message struct{ Content string } }
+			Error   struct{ Type, Message string }
+		}
+		status := postScheduledAuditJSON(t, ctx, url+"/chat/completions", "", strings.NewReader(payload), &reply)
+		if call <= allowed {
+			if status != http.StatusOK || len(reply.Choices) != 1 || reply.Choices[0].Message.Content != fmt.Sprintf("audit reply %d", call) {
+				t.Fatalf("call %d: want successful scripted reply, got HTTP %d %+v", call, status, reply)
+			}
+		} else if status != http.StatusTooManyRequests || reply.Error.Type != flow.LimitBudgetExceeded || reply.Error.Message != rejection {
+			t.Errorf("call %d: want typed %s rejection %q, got HTTP %d %+v", call, flow.LimitBudgetExceeded, rejection, status, reply)
+		}
+	}
+}
+
+func runScheduledAuditAgent(t *testing.T, ctx context.Context, podURL, token string, allowed int) {
+	t.Helper()
+	work := t.TempDir()
+	fakePi := filepath.Join(work, "fake-pi")
+	// Only the agent is faked. In particular, it writes no result: the real
+	// runner must translate the hard stop and deliver it to the broker.
+	script := fmt.Sprintf(`#!/usr/bin/env python3
+import json, os, urllib.request
+with open(os.path.join(os.environ['PI_CODING_AGENT_DIR'], 'models.json')) as f:
+    url = json.load(f)['providers']['ai-flow']['baseUrl']
+for n in range(1, %d):
+    req = urllib.request.Request(url + '/chat/completions',
+        data=b'{"messages":[{"role":"user","content":"Continue the audit"}]}',
+        headers={'Content-Type': 'application/json'})
+    with urllib.request.urlopen(req, timeout=2) as reply:
+        if json.load(reply)['choices'][0]['message']['content'] != f'audit reply {n}':
+            raise RuntimeError('unexpected scripted reply')
+`, allowed+2)
+	if err := os.WriteFile(fakePi, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AI_FLOW_PI", fakePi)
+	t.Setenv(runner.EnvPodURL, podURL)
+	t.Setenv(runner.EnvLaunchToken, token)
+	t.Setenv(runner.EnvWorkDir, work)
+	if err := runner.Main(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
 
