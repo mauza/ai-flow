@@ -61,6 +61,7 @@ eval-demo:
 lint: helm-check
 	go vet ./...
 	@test -z "$$(gofmt -l cmd internal | tee /dev/stderr)" || (echo "run gofmt -w on the files above"; exit 1)
+	@git diff --check && git diff --cached --check || { echo "lint: remove trailing whitespace and conflict markers from the changes above"; exit 1; }
 
 # Offline only: render both storage modes and both Garage secret branches.
 # Existing names are dummy references; no secret values or cluster are needed.
@@ -78,9 +79,9 @@ images: build-linux
 	docker build -f deploy/images/agent-go.Dockerfile -t ai-flow-agent-go:dev .
 	docker build -f deploy/images/agent-web.Dockerfile -t ai-flow-agent-web:dev .
 
-# Tags the dev images as $(REGISTRY)/<name>:$(VERSION) and pushes them. Refuses a
-# dirty tree so a pushed tag always names a commit.
-release: release-check images
+# Check the source before starting any image build, including with make -j.
+release: release-check
+	$(MAKE) images
 	@for img in ai-flow ai-flow-agent ai-flow-agent-go ai-flow-agent-web; do \
 		docker tag $$img:dev $(REGISTRY)/$$img:$(VERSION) && docker push $(REGISTRY)/$$img:$(VERSION) || exit 1; \
 	done
@@ -88,7 +89,10 @@ release: release-check images
 
 release-check:
 	@[ -n "$(REGISTRY)" ] || { echo "release: set REGISTRY (e.g. make release REGISTRY=registry.example.com/library)"; exit 1; }
-	@case "$(VERSION)" in *-dirty|dev) echo "release: commit first (VERSION=$(VERSION))"; exit 1;; esac
+	@case "$(VERSION)" in *-dirty|dev) echo "release: use a clean checkout and a release version that identifies the commit"; exit 1;; esac
+	@status=$$(git status --porcelain) && [ -z "$$status" ] || { echo "release: commit intended changes and remove untracked files so the image matches its commit"; exit 1; }
+	@git merge-base --is-ancestor HEAD origin/main || { echo "release: fetch origin and use a commit already on origin/main to avoid publishing unmerged code"; exit 1; }
+	@[ "$(COMMIT)" = "$$(git rev-parse HEAD)" ] || { echo "release: use the full SHA of the checked-out commit for COMMIT so the image version endpoint matches the source"; exit 1; }
 
 # kind switches the current kube-context; switch back so nothing else moves.
 kind-up:
