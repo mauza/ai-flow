@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	yamlv3 "go.yaml.in/yaml/v3"
 	"sigs.k8s.io/yaml"
 )
 
@@ -269,6 +270,9 @@ func Parse(data []byte) (*Flow, error) {
 	if err := yaml.UnmarshalStrict(data, &f); err != nil {
 		return nil, fmt.Errorf("parse flow: %w", cleanYAMLError(err))
 	}
+	if err := checkOutcomeNames(data); err != nil {
+		return nil, fmt.Errorf("parse flow: %w", err)
+	}
 	if f.Spec.Nodes == nil {
 		f.Spec.Nodes = map[string]*Node{}
 	}
@@ -278,6 +282,76 @@ func Parse(data []byte) (*Flow, error) {
 		}
 	}
 	return &f, nil
+}
+
+// YAMLBool reports whether an unquoted s loses its spelling because YAML 1.1
+// reads it as a boolean: yes, no, on, off, y, n and their case variants.
+func YAMLBool(s string) bool {
+	var v any
+	if s == "true" || s == "false" || yaml.Unmarshal([]byte(s), &v) != nil {
+		return false
+	}
+	_, ok := v.(bool)
+	return ok
+}
+
+// checkOutcomeNames rejects unquoted outcomes such as yes, which would
+// otherwise silently become "true".
+func checkOutcomeNames(data []byte) error {
+	var doc yamlv3.Node
+	if err := yamlv3.Unmarshal(data, &doc); err != nil || len(doc.Content) == 0 {
+		return nil // Parse has already accepted the document
+	}
+	spec := yamlField(doc.Content[0], "spec")
+	nodes := []*yamlv3.Node{yamlField(spec, "defaults")}
+	if m := yamlField(spec, "nodes"); m != nil {
+		for i := 1; i < len(m.Content); i += 2 {
+			nodes = append(nodes, m.Content[i])
+		}
+	}
+	for _, n := range nodes {
+		names := []*yamlv3.Node{yamlField(n, "default")}
+		if l := yamlField(n, "outcomes"); l != nil {
+			names = append(names, l.Content...)
+		}
+		if m := yamlField(n, "next"); m != nil {
+			for i := 0; i < len(m.Content); i += 2 {
+				names = append(names, m.Content[i])
+			}
+		}
+		if m := yamlField(n, "exit_codes"); m != nil {
+			for i := 1; i < len(m.Content); i += 2 {
+				names = append(names, m.Content[i])
+			}
+		}
+		if l := yamlField(n, "cases"); l != nil {
+			for _, c := range l.Content {
+				names = append(names, yamlField(c, "outcome"))
+			}
+		}
+		for _, o := range names {
+			if o != nil && o.Kind == yamlv3.ScalarNode && o.Style == 0 && YAMLBool(o.Value) {
+				return fmt.Errorf("line %d: write the outcome as %q, in quotes; YAML reads a bare %s as true or false", o.Line, o.Value, o.Value)
+			}
+		}
+	}
+	return nil
+}
+
+// yamlField returns the value of key in a mapping, or nil.
+func yamlField(n *yamlv3.Node, key string) *yamlv3.Node {
+	if n != nil && n.Kind == yamlv3.AliasNode {
+		n = n.Alias
+	}
+	if n == nil || n.Kind != yamlv3.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			return n.Content[i+1]
+		}
+	}
+	return nil
 }
 
 func cleanYAMLError(err error) error {

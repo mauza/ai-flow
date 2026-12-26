@@ -120,7 +120,7 @@ func TestSaveFlowRepairsInterruptedPlanning(t *testing.T) {
 	if _, err := st.SaveFlow(ctx, &store.FlowVersion{Name: "saved", Project: "sandbox", TaskID: "task", YAML: "spec: ["}); err != nil {
 		t.Fatal(err)
 	}
-	src := "apiVersion: ai-flow/v1alpha1\nkind: Flow\nmetadata: {name: saved, project: sandbox}\nspec:\n  start: ask\n  nodes:\n    ask:\n      type: gate\n      prompt: Proceed?\n      outcomes: [yes]\n      next: {yes: $success}\n"
+	src := "apiVersion: ai-flow/v1alpha1\nkind: Flow\nmetadata: {name: saved, project: sandbox}\nspec:\n  start: ask\n  nodes:\n    ask:\n      type: gate\n      prompt: Proceed?\n      outcomes: [approve]\n      next: {approve: $success}\n"
 	if _, _, err := a.SaveFlow(ctx, "saved", src, "ui", "Repair"); err != nil {
 		t.Fatal(err)
 	}

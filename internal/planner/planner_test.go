@@ -40,9 +40,33 @@ func TestRenderRoundTrip(t *testing.T) {
 	}
 }
 
+func TestRenderQuotesNamesYAMLReadsAsBooleans(t *testing.T) {
+	src := `spec:
+  start: "on"
+  nodes:
+    "on": {type: gate, prompt: Proceed, outcomes: ["yes", "no"], next: {"yes": "off", "no": $fail}}
+    "off": {type: check, run: make, exit_codes: {"0": "y", "1": "n"}, next: {"y": $success, "n": "on"}}
+`
+	f, err := flow.Parse([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := Render(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := flow.Parse([]byte(out))
+	if err != nil {
+		t.Fatalf("rendered YAML does not parse: %v\n%s", err, out)
+	}
+	if !reflect.DeepEqual(f.Spec, back.Spec) {
+		t.Errorf("round trip changed the flow:\n%s", out)
+	}
+}
+
 func TestConvergeLastCandidateDiagnostics(t *testing.T) {
 	invalid := "apiVersion: ai-flow/v1alpha1\nkind: Flow\nspec: {start: absent, nodes: {}}\n"
-	valid := "apiVersion: ai-flow/v1alpha1\nkind: Flow\nspec:\n  start: ask\n  nodes:\n    ask:\n      type: gate\n      prompt: Proceed?\n      outcomes: [yes]\n      next: {yes: $success}\n"
+	valid := "apiVersion: ai-flow/v1alpha1\nkind: Flow\nspec:\n  start: ask\n  nodes:\n    ask:\n      type: gate\n      prompt: Proceed?\n      outcomes: [approve]\n      next: {approve: $success}\n"
 	fence := func(body string) string { return "Latest explanation.\n```yaml\n" + body + "```" }
 	for _, tc := range []struct {
 		name    string

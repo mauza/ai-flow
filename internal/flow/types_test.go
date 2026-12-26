@@ -2,6 +2,8 @@ package flow
 
 import (
 	"encoding/json"
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -42,5 +44,32 @@ func TestNodeIDsVisitBranchesBeforeTheJoin(t *testing.T) {
 	}
 	if got := strings.Join(f.NodeIDs(), ","); got != "checks,lint,stats,gather,report" {
 		t.Errorf("order %s", got)
+	}
+}
+
+func TestParseRejectsOutcomesYAMLReadsAsBooleans(t *testing.T) {
+	const flow = "spec:\n  start: a\n  nodes:\n    a: {%s}\n"
+	for _, name := range []string{"yes", "no", "on", "off", "y", "n", "No", "True"} {
+		for _, field := range []string{
+			"outcomes: [%s]", "next: {%s: b}", "exit_codes: {0: %s}", "default: %s", "cases: [{when: x, outcome: %s}]",
+		} {
+			bare := fmt.Sprintf(flow, fmt.Sprintf(field, name))
+			if _, err := Parse([]byte(bare)); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("line 4: write the outcome as %q", name)) {
+				t.Errorf("%s: got %v", bare, err)
+			}
+			quoted := fmt.Sprintf(flow, fmt.Sprintf(field, strconv.Quote(name)))
+			if _, err := Parse([]byte(quoted)); err != nil {
+				t.Errorf("%s: %v", quoted, err)
+			}
+		}
+	}
+	// These keep their spelling, and real booleans are not outcomes.
+	for _, body := range []string{"outcomes: [true, false]", "outcomes: [done], fail_fast: yes", "with: {default: no}", "outputs: {no: string}"} {
+		if _, err := Parse([]byte(fmt.Sprintf(flow, body))); err != nil {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+	if _, err := Parse([]byte("spec:\n  defaults: {outcomes: [yes]}\n")); err == nil {
+		t.Error("defaults: unquoted yes accepted")
 	}
 }

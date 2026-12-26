@@ -44,7 +44,6 @@ Manual fallback, for emergencies:
 - SQLite is on `nfs-client` on purpose. After a node dies the new pod waits about 90 s for the NFS lease.
 - Catalog and projects live in the DB (UI-editable); a changed home-k8s config.yaml entry replaces its DB entry.
   Reseed = delete the `config/` kv keys.
-- Flow YAML is parsed by `sigs.k8s.io/yaml`: outcomes `yes`/`no` become booleans; quote them.
 - Prod GITHUB_TOKEN can't read Checks, so CI status comes from Actions jobs.
 - Stacked PRs: merging the base with `--delete-branch` closes the stacked PR; retarget first.
 - Inside an ai-flow step (any project) the flow owns commits, PRs, merges and deploys, and the clone can't

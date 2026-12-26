@@ -17,7 +17,7 @@ import (
 )
 
 func TestConvergeStreamConfiguration(t *testing.T) {
-	const reply = "A confirmation gate.\n```yaml\nspec:\n  start: ask\n  nodes:\n    ask:\n      type: gate\n      prompt: Proceed?\n      outcomes: [yes]\n      next: {yes: $success}\n```"
+	const reply = "A confirmation gate.\n```yaml\nspec:\n  start: ask\n  nodes:\n    ask:\n      type: gate\n      prompt: Proceed?\n      outcomes: [approve]\n      next: {approve: $success}\n```"
 	for _, tc := range []struct {
 		name, setting     string
 		stream, truncated bool

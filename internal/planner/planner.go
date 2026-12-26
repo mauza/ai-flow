@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -279,13 +280,13 @@ func Render(f *flow.Flow) (string, error) {
 		b, _ := yaml.Marshal(map[string]any{kv.k: kv.v})
 		sb.WriteString(indent(string(b), "  "))
 	}
-	fmt.Fprintf(&sb, "  start: %s\n  nodes:\n", spec.Start)
+	fmt.Fprintf(&sb, "  start: %s\n  nodes:\n", yamlName(spec.Start))
 	for i, id := range f.NodeIDs() {
 		n := f.Spec.Nodes[id]
 		if i > 0 {
 			sb.WriteString("\n")
 		}
-		fmt.Fprintf(&sb, "    %s:\n", id)
+		fmt.Fprintf(&sb, "    %s:\n", yamlName(id))
 		sb.WriteString(renderNode(n, "      "))
 	}
 	return sb.String(), nil
@@ -369,17 +370,25 @@ func inline(v any) string {
 		sort.Strings(keys)
 		parts := make([]string, len(keys))
 		for i, k := range keys {
-			parts[i] = k + ": " + inline(t[k])
+			parts[i] = yamlName(k) + ": " + inline(t[k])
 		}
 		return "{" + strings.Join(parts, ", ") + "}" // matches the UI's YAML writer
 	case string:
 		if plainRe.MatchString(t) && t != "true" && t != "false" && t != "null" {
-			return t
+			return yamlName(t)
 		}
 		return fmt.Sprintf("%q", t)
 	default:
 		return fmt.Sprint(t)
 	}
+}
+
+// yamlName quotes a node or outcome name that YAML would read as a boolean.
+func yamlName(s string) string {
+	if flow.YAMLBool(s) {
+		return strconv.Quote(s)
+	}
+	return s
 }
 
 func writeField(sb *strings.Builder, ind, k, s string) {

@@ -110,7 +110,7 @@ spec:
       inputs: { test: "${{ nodes.reproduce.outputs.test_name }}" }
       prompt: |                     # llm/agent instructions; gate question
       outputs: { summary: string, files: [string], count: number }
-      outcomes: [done, stuck]
+      outcomes: [done, stuck]       # quote yes, no, on, off, y and n: bare ones are rejected
       next: { done: test, stuck: $fail }
       max_visits: 3                 # required on some node of every loop (gates count too)
       on_exhausted: escalate        # default $fail

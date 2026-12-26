@@ -6,7 +6,8 @@ import { Document, isMap, isScalar, parseDocument, Scalar, YAMLMap } from "yaml"
 const toStringOpts = { lineWidth: 0, indent: 2, flowCollectionPadding: false } as const;
 
 function load(text: string): Document {
-  const doc = parseDocument(text, { keepSourceTokens: false });
+  // The server reads YAML 1.1, so quote names such as yes and no when writing.
+  const doc = parseDocument(text, { keepSourceTokens: false, compat: "yaml-1.1" });
   if (doc.errors.length) throw new Error(doc.errors[0].message);
   return doc;
 }
