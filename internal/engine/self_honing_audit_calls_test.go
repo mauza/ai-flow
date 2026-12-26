@@ -740,3 +740,137 @@ with open(result, 'w') as f:
 		t.Errorf("want typed input-budget rejection %v, got %s", want, v.Outputs)
 	}
 }
+
+func TestScheduledAuditTraceDispatchLimits(t *testing.T) {
+	const audit = "sweep_audit"
+	for _, limitKey := range []string{"model_call_limit", "input_token_limit"} {
+		t.Run(limitKey, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			h := newHarness(t)
+			h.ctx = ctx
+			h.cfg.Env.Metrics.URL = ""
+			h.cfg.Projects["sandbox"].Spec.Repo = ""
+
+			mux := http.NewServeMux()
+			provider := httptest.NewServer(mux)
+			defer provider.Close()
+			for name := range h.cfg.Env.LLM.Upstreams {
+				h.cfg.Env.LLM.Upstreams[name] = config.Upstream{BaseURL: provider.URL}
+			}
+			signer := grant.New([]byte("test-signing-key"))
+			srv := httptest.NewServer(broker.New(h.cfg, h.st, h.e, signer, nil, hub.New(), nil, nil).Handler())
+			defer srv.Close()
+			h.cfg.Env.Server.PodURL = srv.URL
+
+			// Seed the scheduler's task and the planner's saved template
+			// invocation without overriding the catalog's dispatch limits.
+			must(t, h.st.CreateTask(ctx, &store.Task{
+				ID: "t-audit", Source: "schedule", Title: "Audit fleet failures",
+				Body: "Use template/continuous-audit.", Project: "sandbox",
+			}))
+			_, err := h.st.SaveFlow(ctx, &store.FlowVersion{Name: "f", Project: "sandbox", TaskID: "t-audit", YAML: header + `  start: sweep
+  nodes:
+    sweep:
+      uses: template/continuous-audit
+      model: ` + testModel + `
+      next: { created: $success, clean: $success }
+`})
+			must(t, err)
+			r, err := h.e.CreateRun(ctx, "f", 0, "t-audit")
+			must(t, err)
+			h.ticks(3)
+			v, err := h.st.LastVisit(ctx, r.ID)
+			must(t, err)
+			if v == nil || v.Node != audit || v.LaunchState != "launched" {
+				t.Fatalf("expected launched %s, got %+v (path: %s)", audit, v, h.path(r.ID))
+			}
+			res, err := h.e.Resolved(ctx, h.run(r.ID))
+			must(t, err)
+			limits := res.Nodes[audit].LLM.Limits
+			if limits == nil || limits.ModelCalls == nil || *limits.ModelCalls <= 0 ||
+				limits.InputTokens == nil || *limits.InputTokens <= 0 {
+				t.Fatalf("resolved %s lacks explicit positive model-call and input-token caps", audit)
+			}
+			callCap, inputCap := *limits.ModelCalls, *limits.InputTokens
+			wantCalls, wantLimit, wantUsed := callCap, callCap, callCap
+			wantErr := fmt.Sprintf("budget_exceeded: model-call limit %d reached", callCap)
+			if limitKey == "input_token_limit" {
+				// Two replies exhaust recorded input while a call slot remains.
+				wantCalls, wantLimit, wantUsed = 2, inputCap, inputCap
+				if wantCalls >= callCap {
+					t.Fatalf("input fixture needs two replies below the model-call cap %d", callCap)
+				}
+				wantErr = fmt.Sprintf("budget_exceeded: input-token limit %d reached", inputCap)
+			}
+
+			var calls atomic.Int32
+			mux.HandleFunc("POST /chat/completions", func(w http.ResponseWriter, _ *http.Request) {
+				call := calls.Add(1)
+				in := 1
+				if limitKey == "input_token_limit" {
+					switch call {
+					case 1:
+						in = inputCap / 2
+					case 2:
+						in = inputCap - inputCap/2
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":"continue"}}],"usage":{"prompt_tokens":%d,"completion_tokens":1}}`, in)
+			})
+			token, err := signer.Mint(grant.Claims{Kind: "launch", Run: r.ID, Seq: v.Seq}, time.Minute)
+			must(t, err)
+
+			work := t.TempDir()
+			pi := filepath.Join(work, "fake-pi")
+			must(t, os.WriteFile(pi, []byte(fmt.Sprintf(`#!/usr/bin/env python3
+import json, os, urllib.request
+result = os.environ['AI_FLOW_RESULT']
+with open(os.path.join(os.environ['PI_CODING_AGENT_DIR'], 'models.json')) as f:
+    url = json.load(f)['providers']['ai-flow']['baseUrl']
+request = urllib.request.Request(url + '/chat/completions',
+    data=b'{"messages":[{"role":"user","content":"continue the audit"}]}',
+    headers={'Content-Type': 'application/json'})
+def dispatch():
+    with urllib.request.urlopen(request, timeout=2) as response:
+        return json.load(response)['usage']['prompt_tokens']
+used = sum(dispatch() for _ in range(%d))
+with open(result + '.boundary', 'x') as f:
+    json.dump(used, f)
+dispatch()
+with open(result, 'w') as f:
+    json.dump({'outcome': 'clean', 'summary': 'Audit completed', 'outputs': {}}, f)
+`, wantCalls)), 0o700))
+			t.Setenv("AI_FLOW_PI", pi)
+			t.Setenv(runner.EnvPodURL, srv.URL)
+			t.Setenv(runner.EnvLaunchToken, token)
+			t.Setenv(runner.EnvWorkDir, work)
+			must(t, runner.Main(ctx))
+			h.ticks(3)
+
+			marker, err := os.ReadFile(filepath.Join(work, "flow", "result.json.boundary"))
+			must(t, err)
+			if string(marker) != fmt.Sprint(wantUsed) {
+				t.Errorf("input usage before boundary attempt = %s; want %d", marker, wantUsed)
+			}
+			gotCalls := int(calls.Load())
+			if gotCalls != wantCalls {
+				t.Errorf("fake provider call count after boundary attempt = %d; want unchanged at %d", gotCalls, wantCalls)
+			}
+			r = h.run(r.ID)
+			v, err = h.st.GetVisit(ctx, r.ID, v.Seq)
+			must(t, err)
+			if r.Status != store.RunFailed || r.TerminalCause != flow.LimitBudgetExceeded || v.Status != store.VisitError || v.Error != wantErr {
+				t.Errorf("want %q: run=%s cause=%q visit=%s error=%q", wantErr, r.Status, r.TerminalCause, v.Status, v.Error)
+			}
+			var out map[string]any
+			must(t, json.Unmarshal(v.Outputs, &out))
+			want := map[string]any{"limit": flow.LimitBudgetExceeded, "step_id": audit, limitKey: float64(wantLimit)}
+			if !reflect.DeepEqual(out, want) {
+				t.Errorf("want typed budget result %v, got %s", want, v.Outputs)
+			}
+			t.Logf("effective caps: calls=%d input=%d; boundary attempt %d, provider calls=%d, result=%s", callCap, inputCap, wantCalls+1, gotCalls, v.Outputs)
+		})
+	}
+}
