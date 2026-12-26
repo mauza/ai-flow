@@ -1,0 +1,22 @@
+title: Guard embedded continuous-audit dispatch limits
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 18
+persona: ai-flow
+story: As ai-flow I want the embedded continuous-audit configuration's finite runtime limits checked by an offline test so that future catalog edits cannot silently remove the safeguards.
+description: The project map records finite model-call and cumulative input-token limits in deploy/config/catalog.yaml for continuous-audit. Add a focused configuration regression test that resolves the embedded catalog and asserts those positive caps are present on the intended audit step, without relying on prompt instructions or live provider behavior.
+acceptance:
+  - A focused test loads or resolves the embedded catalog and identifies the continuous-audit trace step.
+  - The test asserts that the intended step has positive model-call and cumulative input-token dispatch limits.
+  - The test fails if either limit is removed or the limits are attached to a different step.
+  - The test uses no live provider calls and passes with the repository's focused Go test command.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: A configuration-level regression test will catch accidental removal or misplacement of the embedded audit limits before scheduled runs can overrun them.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ""

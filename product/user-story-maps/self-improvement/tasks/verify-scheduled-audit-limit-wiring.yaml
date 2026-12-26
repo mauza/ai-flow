@@ -1,0 +1,22 @@
+title: Verify configured audit limits survive the scheduled execution path
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 17
+persona: ai-flow
+story: As ai-flow I want scheduled continuous-audit limits verified through the scheduler and flow-resolution path so that limits proven by engine fixtures are actually applied to scheduled work.
+description: The shipped call- and input-limit fixtures seed a schedule-sourced task and invoke the saved continuous-audit template, but do not execute scheduler/planner routing. Add a bounded offline fixture that follows the real scheduled execution path and proves the configured limits reach dispatch, without live providers or changes to budget semantics.
+acceptance:
+  - A focused offline fixture starts from scheduled work through scheduler/planner routing and exercises the resolved continuous-audit step through provider dispatch.
+  - Scripted calls prove the configured model-call and cumulative input-token ceilings prevent subsequent dispatch after each limit is reached.
+  - The fixture asserts typed limit rejection and that no extra provider request is dispatched after rejection.
+  - The test has explicit time bounds, uses no live provider calls, and does not duplicate retry or reservation accounting coverage.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: Verifying scheduled routing to dispatch will expose wiring gaps that seeded engine invocation fixtures cannot detect.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ""
