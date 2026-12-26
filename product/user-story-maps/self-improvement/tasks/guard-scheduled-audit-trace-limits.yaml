@@ -1,0 +1,22 @@
+title: Guard embedded scheduled audit trace dispatch limits
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 19
+persona: ai-flow
+story: As ai-flow I want the embedded scheduled audit trace configuration's runtime limits checked so that catalog edits cannot silently restore unbounded audit work.
+description: Add a focused configuration regression test for the scheduled audit trace step implicated by recent over-limit grades. Resolve the embedded catalog and assert the intended step carries positive runtime model-call and cumulative input-token limits. Keep this separate from dispatch behavior tests and avoid live provider calls.
+acceptance:
+  - A focused test resolves the embedded catalog and identifies the scheduled audit trace step.
+  - The test asserts positive model-call and cumulative input-token dispatch limits on that exact step.
+  - The test fails if either limit is removed or attached to another step.
+  - The test uses no live provider calls and passes with a focused Go test command.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: A configuration-level regression test will catch accidental removal or misplacement of the scheduled trace limits before future runs can overrun them.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ""
