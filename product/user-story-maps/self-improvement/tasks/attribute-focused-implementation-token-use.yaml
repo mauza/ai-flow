@@ -13,11 +13,11 @@ acceptance:
   - Any proposed follow-up names a concrete, unaddressed implementation-step seam and a focused regression test; otherwise the work records the evidence and stops.
 metrics:
   - self-r1-done
-status: todo
+status: blocked
 depends_on: []
 hypothesis: The persisted run record may explain whether the unusually high input usage came from implementation calls, verification, or a missing runtime bound.
 open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ""
+outcome_note: "Attempt exhausted in r-e49cb6996a: the requested run ID was not found in the checkout's persisted records, and investigation used 11 calls and 220568 input tokens despite an eight-call bound. No per-step usage or concrete runtime seam was established. Blocked pending authorized access to the run record or equivalent evidence; do not retry unchanged."

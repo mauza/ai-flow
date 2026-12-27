@@ -13,11 +13,11 @@ acceptance:
   - Any follow-up implementation is proposed only if the record establishes a specific unaddressed runtime seam.
 metrics:
   - self-r1-done
-status: todo
+status: blocked
 depends_on: []
 hypothesis: The latest audit's persisted run record may identify a specific step responsible for excess input usage and show whether an existing runtime cap applied.
 open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: ""
+outcome_note: "Attempt exhausted in r-f69c0ca44d at the eight-call investigation limit before attributing usage to a step or establishing a runtime seam. Blocked pending an externally available persisted run record and a narrower evidence path; do not retry unchanged."
