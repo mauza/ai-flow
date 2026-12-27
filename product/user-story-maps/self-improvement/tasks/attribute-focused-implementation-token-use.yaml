@@ -1,0 +1,23 @@
+title: Attribute token use in a focused implementation run
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 18
+persona: ai-flow
+story: As ai-flow I want token use for a focused implementation run attributed to its recorded work so that avoidable implementation cost can be addressed without weakening verification.
+description: Run r-8831cd1de1 used 489578 input tokens across 19 calls for a focused test-only change. Inspect only the persisted run record and grade for this run to determine whether usage is attributable to implementation steps and whether those steps had runtime limits. Do not infer a general regression from this single run or duplicate audit-investigation limit coverage.
+acceptance:
+  - A focused offline test or fixture reads the available record for r-8831cd1de1 and reports input-token and call usage by step where those fields exist.
+  - The result identifies the recorded implementation and verification usage separately where possible, or explicitly documents which record fields prevent that distinction.
+  - Runtime limits are reported from recorded configuration when available; instructions alone are not counted as enforcement.
+  - The test uses no live provider calls, has an explicit time or input bound, and passes.
+  - Any proposed follow-up names a concrete, unaddressed implementation-step seam and a focused regression test; otherwise the work records the evidence and stops.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: The persisted run record may explain whether the unusually high input usage came from implementation calls, verification, or a missing runtime bound.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ""

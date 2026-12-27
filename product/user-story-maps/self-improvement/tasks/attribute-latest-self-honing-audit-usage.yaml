@@ -1,0 +1,23 @@
+title: Attribute token use in the latest self-honing audit run
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 17
+persona: ai-flow
+story: As ai-flow I want the latest self-honing audit run's recorded token use attributed to its steps so that excessive investigation can be distinguished from other work before proposing a fix.
+description: Run r-783086cc51 used 145129 input tokens across six calls despite bounded-investigation instructions. Use the existing run record and grade fields to identify where that usage occurred and whether the relevant step had a runtime dispatch limit. Keep the work to this one run and its existing records; do not repeat broad repository tracing or propose a fix without a demonstrated seam.
+acceptance:
+  - A focused offline test or fixture reads the available record for r-783086cc51 and reports input-token and call usage by step where those fields exist.
+  - The result distinguishes recorded per-step usage from any aggregate-only fields and states when attribution is unavailable.
+  - The relevant step's configured runtime dispatch limits are reported from recorded configuration or identified as unavailable; prompt instructions are not treated as enforcement.
+  - The test uses no live provider calls, has an explicit time or input bound, and passes.
+  - Any follow-up implementation is proposed only if the record establishes a specific unaddressed runtime seam.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: The latest audit's persisted run record may identify a specific step responsible for excess input usage and show whether an existing runtime cap applied.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: ""
