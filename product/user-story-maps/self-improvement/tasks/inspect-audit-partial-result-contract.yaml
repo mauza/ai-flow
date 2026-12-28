@@ -1,24 +1,23 @@
-title: Establish the continuous-audit partial-result contract at budget rejection
+title: Verify continuous-audit result handling after budget rejection
 activity: efficient-honing
 release: r1-measure-and-stop-waste
 order: 14
 persona: ai-flow
-story: As ai-flow I want the existing continuous-audit result contract verified at budget rejection so that any exhaustion handling preserves findings without inventing new output semantics.
-description: "Repeated focused attempts failed before establishing the result contract: r-ef9d3f0224 exceeded a 300,000-token budget after 14 calls, and r-cf9ff6f08c used 99,681 input tokens across six calls before exceeding a 100,000-token budget. Further unchanged investigation is not scheduler-actionable; retain this card as blocked pending a smaller externally actionable evidence path."
+story: As ai-flow I want a bounded offline check of the continuous-audit result path after budget rejection so that the existing terminal status and prior findings behavior are established without an expensive repository investigation.
+description: The runner returns its stored step result when a dispatch-budget stop is recorded, and dispatch admission rejects requests that cannot fit the remaining input budget. Verify the continuous-audit result path with scripted responses and a rejected next request; do not change result semantics or repeat broad tracing.
 acceptance:
-  - A focused offline check scripts one successful audit response followed by rejection of a request that cannot fit the remaining input-token budget.
-  - The check records the exact existing terminal status and whether prior findings are preserved, without changing the result contract.
-  - The check asserts no provider dispatch occurs after budget rejection and has an explicit timeout.
-  - The focused check uses no live provider calls and passes.
-  - The outcome note identifies the concrete result type or handling path needed by a follow-up implementation.
-  - Investigation stays within eight model calls and 100,000 cumulative input tokens; stop and record partial evidence if either bound is reached.
+  - A deterministic offline test scripts one successful continuous-audit response followed by a request rejected for insufficient remaining input-token budget.
+  - The test records the exact terminal status and whether findings from completed work are preserved by the existing result contract.
+  - The test proves the rejected request is not dispatched and no retry follows the rejection.
+  - The test has an explicit timeout, uses no live provider calls, and passes.
+  - The implementation change, if any, is limited to a focused test; any uncovered behavior gap is recorded with the precise result-handling seam and is not silently assigned new output semantics.
 metrics:
   - self-r1-done
-status: blocked
+status: todo
 depends_on: []
-hypothesis: A narrowly scoped offline check of the existing result path will identify how to preserve completed findings after budget rejection without repeating an unbounded investigation.
+hypothesis: A direct scripted test at the continuous-audit result path can establish current budget-rejection behavior without repeating the failed broad investigations.
 open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: "Attempt-exhausted after repeated failures: r-ef9d3f0224 used 14 calls and 277,851 recorded input tokens; r-cf9ff6f08c used 99,681 input tokens across six calls and still exceeded the remaining 100,000-token budget. The specified investigation bounds were not viable in the supplied runs; do not retry unchanged."
+outcome_note: "Re-scoped from attempt-exhausted broad contract investigations using the documented runner stop/result path and dispatch rejection behavior."
