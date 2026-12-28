@@ -1,0 +1,22 @@
+title: Inspect audit result handoff after dispatch budget rejection
+activity: efficient-honing
+release: r1-measure-and-stop-waste
+order: 19
+persona: ai-flow
+story: As ai-flow I want a bounded check of the audit runner's terminal result handoff after budget rejection so that useful completed work is not discarded and no unsupported behavior is assumed.
+description: The project map identifies the runner stop path returning st.result before normal readResult as relevant to exhaustion handling. Inspect only that path and its nearest existing focused test coverage. Do not broaden into scheduled trace identity, provider behavior, or unrelated audit accounting.
+acceptance:
+  - Inspect the runner budget-stop return path and its nearest directly relevant existing test or fixture.
+  - Report the concrete returned result behavior and whether previously collected findings are asserted to survive; distinguish code behavior from test coverage.
+  - Confirm from the direct path whether another provider dispatch or retry occurs after the hard budget stop.
+  - Make no code changes, use no live provider calls, and stop without proposing an implementation unless a specific uncovered assertion is evidenced.
+metrics:
+  - self-r1-done
+status: todo
+depends_on: []
+hypothesis: The already identified runner stop path can be checked locally to clarify result handoff without repeating broad audit-budget investigation.
+open_questions: []
+value: high
+confidence: medium
+outcome: inconclusive
+outcome_note: "This is a fresh, bounded inspection of a code path already identified in the persisted project map; it is independent of the exhausted multi-fixture investigation."

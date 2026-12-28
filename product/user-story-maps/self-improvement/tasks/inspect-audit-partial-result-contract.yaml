@@ -1,22 +1,22 @@
-title: Inspect existing coverage for audit budget-rejection results
+title: Inspect audit budget-rejection behavior in the dispatch reservation fixture
 activity: efficient-honing
 release: r1-measure-and-stop-waste
 order: 14
 persona: ai-flow
-story: As ai-flow I want a bounded inspection of existing offline tests to establish continuous-audit result behavior after budget rejection so that the contract can be verified without an expensive new investigation.
-description: Prior attempts exhausted their input-token budgets before establishing the result contract. Use only the named existing runner and engine fixtures plus their directly exercised result path; do not add tests or change semantics. Report exact coverage and identify any uncovered assertion as a separate follow-up only if it is supported by this evidence.
+story: As ai-flow I want one focused fixture to establish audit behavior after budget rejection so that any follow-up targets an evidenced gap without an expensive broad inspection.
+description: The prior multi-fixture inspection exhausted its input budget twice. Inspect only TestAuditDispatchInputReservation and the directly exercised result-handling code. Do not trace other fixtures or change code; report only what this bounded seam establishes and what it leaves unknown.
 acceptance:
-  - Inspect TestAuditDispatchInputReservation, TestAuditInputBudgetRetryBoundary, TestAuditRetryUsageAccounting, TestShimInputTokenCapBlocksRedispatch, and the existing continuous-audit budget-result coverage identified by those tests.
-  - Record the exact observed terminal status, prior-findings behavior, and whether a rejected request is dispatched or retried, citing the specific fixture assertions; state explicitly when a property is not covered.
-  - The inspection is limited to the named tests and directly called result-handling code, with no live provider calls and no repository-wide tracing.
-  - No code or test changes are made; any remaining gap is expressed as a small follow-up grounded in an identified code/test seam.
+  - Inspect TestAuditDispatchInputReservation and only the directly called result-handling code.
+  - Record exact assertions, if present, about terminal status, prior findings, and redispatch or retry; explicitly label unasserted properties as unknown.
+  - Make no code or test changes and use no live provider calls.
+  - Stop after this fixture and its direct result path; if this fixture cannot establish the contract, record that limitation without broadening the search.
 metrics:
   - self-r1-done
-status: todo
+status: blocked
 depends_on: []
-hypothesis: Existing focused fixtures may already establish the budget-rejection result contract, allowing the dependent regression task to target only an evidenced gap.
+hypothesis: A single fixture and its direct result path can establish at least one part of the budget-rejection contract within a bounded inspection.
 open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: "Re-scoped after two attempts exhausted input-token budgets before contract evidence was established. Inspection is now limited to existing named fixtures and their direct result path; do not retry the broad investigation."
+outcome_note: "The former broad inspection exhausted its 100K and 300K input-token budgets twice. This task is narrowed to one named fixture; it is blocked because the scheduler marks the prior todo attempt-exhausted. Re-scope to a fresh task ID rather than retrying this card unchanged."
