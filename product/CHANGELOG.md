@@ -2,6 +2,45 @@
 
 <!-- Written by ai-flow from its own records, newest entry first. Do not edit by hand: the whole file is regenerated. -->
 
+## 2026-12-21 to 2026-12-27
+
+This period shipped six linked changes that enforce and verify audit model-call and cumulative input-token limits across continuous and scheduled execution paths. That advances the north star by making self-improvement work more bounded and reducing quota waste, with tests checking that configured limits survive dispatch. The record also shows repeated investigation stalls and one repair blocked because evidence does not cover the required trace path. The biggest problem to fix next is that audit handoff and trace-identity work: current evidence is insufficient to establish the end-to-end behavior, and bounded attempts have stalled.
+
+### Shipped
+
+- [Enforce a cumulative input-token budget for audit investigations](https://github.com/mauza/ai-flow/pull/104) (card self-improvement/enforce-audit-investigation-input-token-budget)
+- [Verify continuous audits stop at their configured model-call limit](https://github.com/mauza/ai-flow/pull/105) (card self-improvement/verify-continuous-audit-call-limit)
+- [Verify scheduled continuous audits enforce the configured input-token limit](https://github.com/mauza/ai-flow/pull/106) (card self-improvement/verify-continuous-audit-input-limit)
+- [Guard embedded continuous-audit dispatch limits](https://github.com/mauza/ai-flow/pull/107) (card self-improvement/guard-continuous-audit-configured-limits)
+- [Verify configured audit limits survive the scheduled execution path](https://github.com/mauza/ai-flow/pull/108) (card self-improvement/verify-scheduled-audit-limit-wiring)
+- [Guard embedded scheduled audit trace dispatch limits](https://github.com/mauza/ai-flow/pull/109) (card self-improvement/guard-scheduled-audit-trace-limits)
+
+### Failed runs, by cause
+
+- inspect_contract: budget_exceeded: model-call limit # reached (1 run(s): r-5b28b9d535)
+- inspect_contract: budget_exceeded: request exceeds remaining input-token budget (limit #) (2 run(s): r-ef9d3f0224, r-cf9ff6f08c)
+- locate_evidence## → blocked: Searched only for r-# and traced its persistence schema; the ID occurs only in its task card, with no DB/fixt… (truncated) (1 run(s): r-e49cb6996a)
+- locate_evidence: budget_exceeded: model-call limit # reached (1 run(s): r-f69c0ca44d)
+- locate_trace: budget_exceeded: model-call limit # reached (1 run(s): r-4eb24191ad)
+- repair## → stuck: Both reviews found the same blocking gap: the fixture verifies `sweep_audit`, but there is no evidence that it is the tr… (truncated) (1 run(s): r-f9c2ba009c)
+- trace_route: budget_exceeded: model-call limit # reached (1 run(s): r-813ebf5d10)
+
+### Stalled schedules (state when written)
+
+- hone-storymaps: No changes. The remaining audit handoff and trace-identity work is explicitly blocked after repeated bounded attempts, and the supplied evidence does not establ… (truncated)
+- storymap-self-improvement: no ready todo user tasks in storymap
+
+### Improvement ledger
+
+- [applied] Check regression tests against the exact acceptance requirements: In r-46c8340ef2, tests omitted the required card-restoration assertions; in r-2566cdb3a6, cancellation occurred before selection rather than during it; in r-a4eee60ad6, reconstructed fixtures substituted for required archived source pages. These runs share a mismatch between the required test scenar… (truncated) (proposal imp-46b29f0e77 on preset:implement, hash 90d8ba33f0 -> 3b4513fe92)
+- [insufficient evidence] Check regression tests against the exact acceptance requirements: frozen baseline has too few graded runs (proposal imp-46b29f0e77: graded runs 0 -> 0 (need 2 per cohort); success rate unknown -> unknown; targeted failure rate (tests-miss-required-scenarios) unknown -> unknown; mean tokens per graded run unknown -> unknown (usage known for 0 -> 0))
+- [shipped] Guard embedded scheduled audit trace dispatch limits https://github.com/mauza/ai-flow/pull/109
+- [shipped] Verify configured audit limits survive the scheduled execution path https://github.com/mauza/ai-flow/pull/108
+- [shipped] Guard embedded continuous-audit dispatch limits https://github.com/mauza/ai-flow/pull/107
+- [shipped] Verify scheduled continuous audits enforce the configured input-token limit https://github.com/mauza/ai-flow/pull/106
+- [shipped] Verify continuous audits stop at their configured model-call limit https://github.com/mauza/ai-flow/pull/105
+- [shipped] Enforce a cumulative input-token budget for audit investigations https://github.com/mauza/ai-flow/pull/104
+
 ## 2026-12-14 to 2026-12-20
 
 This period focused on making self-audits safer and less wasteful: the shipped changes measure and bound audit context, reserve and account for input-token budgets across dispatches and retries, and report overruns honestly. That advances ai-flow’s goal of shipping verified improvements while reducing quota waste and preventing unbounded work. The next problem to fix is the recurring audit budget overruns shown in failed runs, by verifying that the new dispatch and accounting safeguards stop them in practice.
