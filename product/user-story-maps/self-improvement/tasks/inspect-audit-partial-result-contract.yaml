@@ -1,23 +1,22 @@
-title: Verify continuous-audit result handling after budget rejection
+title: Inspect existing coverage for audit budget-rejection results
 activity: efficient-honing
 release: r1-measure-and-stop-waste
 order: 14
 persona: ai-flow
-story: As ai-flow I want a bounded offline check of the continuous-audit result path after budget rejection so that the existing terminal status and prior findings behavior are established without an expensive repository investigation.
-description: The runner returns its stored step result when a dispatch-budget stop is recorded, and dispatch admission rejects requests that cannot fit the remaining input budget. Verify the continuous-audit result path with scripted responses and a rejected next request; do not change result semantics or repeat broad tracing.
+story: As ai-flow I want a bounded inspection of existing offline tests to establish continuous-audit result behavior after budget rejection so that the contract can be verified without an expensive new investigation.
+description: Prior attempts exhausted their input-token budgets before establishing the result contract. Use only the named existing runner and engine fixtures plus their directly exercised result path; do not add tests or change semantics. Report exact coverage and identify any uncovered assertion as a separate follow-up only if it is supported by this evidence.
 acceptance:
-  - A deterministic offline test scripts one successful continuous-audit response followed by a request rejected for insufficient remaining input-token budget.
-  - The test records the exact terminal status and whether findings from completed work are preserved by the existing result contract.
-  - The test proves the rejected request is not dispatched and no retry follows the rejection.
-  - The test has an explicit timeout, uses no live provider calls, and passes.
-  - The implementation change, if any, is limited to a focused test; any uncovered behavior gap is recorded with the precise result-handling seam and is not silently assigned new output semantics.
+  - Inspect TestAuditDispatchInputReservation, TestAuditInputBudgetRetryBoundary, TestAuditRetryUsageAccounting, TestShimInputTokenCapBlocksRedispatch, and the existing continuous-audit budget-result coverage identified by those tests.
+  - Record the exact observed terminal status, prior-findings behavior, and whether a rejected request is dispatched or retried, citing the specific fixture assertions; state explicitly when a property is not covered.
+  - The inspection is limited to the named tests and directly called result-handling code, with no live provider calls and no repository-wide tracing.
+  - No code or test changes are made; any remaining gap is expressed as a small follow-up grounded in an identified code/test seam.
 metrics:
   - self-r1-done
 status: todo
 depends_on: []
-hypothesis: A direct scripted test at the continuous-audit result path can establish current budget-rejection behavior without repeating the failed broad investigations.
+hypothesis: Existing focused fixtures may already establish the budget-rejection result contract, allowing the dependent regression task to target only an evidenced gap.
 open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: "Re-scoped from attempt-exhausted broad contract investigations using the documented runner stop/result path and dispatch rejection behavior."
+outcome_note: "Re-scoped after two attempts exhausted input-token budgets before contract evidence was established. Inspection is now limited to existing named fixtures and their direct result path; do not retry the broad investigation."
