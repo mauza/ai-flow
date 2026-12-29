@@ -12,11 +12,11 @@ acceptance:
   - Make no code changes, use no live provider calls, and stop without proposing an implementation unless a specific uncovered assertion is evidenced.
 metrics:
   - self-r1-done
-status: todo
+status: blocked
 depends_on: []
 hypothesis: The already identified runner stop path can be checked locally to clarify result handoff without repeating broad audit-budget investigation.
 open_questions: []
 value: high
 confidence: medium
 outcome: inconclusive
-outcome_note: "This is a fresh, bounded inspection of a code path already identified in the persisted project map; it is independent of the exhausted multi-fixture investigation."
+outcome_note: "Run r-11c301e84c exhausted the eight-call limit and consumed 236,130 input tokens on this explicitly bounded inspection without returning findings. Do not retry unchanged; resume only with a smaller evidence path that can complete within the configured call and input budgets."
